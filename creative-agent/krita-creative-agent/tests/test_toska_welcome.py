@@ -90,14 +90,15 @@ def configure(folder, android):
               'configure_file("${REPO}/libs/global/config-app-identity.h.cmake" "${OUT}/config-app-identity.h")\n'
               'include("${OUT}/block.cmake")\n'
               'message("RESULT|${KRITA_APP_OWN_WELCOME}|${KRITA_APP_OWN_SPLASH}|${krita_welcome_qrc}")\n', encoding='utf-8')
-        run = subprocess.run([CMAKE, f'-DREPO={REPO}', f'-DOUT={out}', f'-DKRITA_APP_SETTINGS_FOLDER={folder}',
+        # CMake paths use forward slashes (a backslash is an escape in its strings), on Windows too.
+        run = subprocess.run([CMAKE, f'-DREPO={REPO.as_posix()}', f'-DOUT={out.as_posix()}', f'-DKRITA_APP_SETTINGS_FOLDER={folder}',
                               '-P', str(out / 'probe.cmake')], capture_output=True, text=True, timeout=60)
         assert run.returncode == 0, run.stderr
         line = next(l for l in run.stderr.splitlines() if l.startswith('RESULT|'))
         _, own, splash, qrc = line.split('|')
         header = (out / 'config-app-identity.h').read_text(encoding='utf-8')
         define = re.search(r'#define KRITA_APP_OWN_WELCOME (\S+)', header)
-        return own, splash, define.group(1) if define else None, qrc
+        return own, splash, define.group(1) if define else None, str(pathlib.Path(qrc)) if qrc else ''
 
 
 class WelcomeFilesTest(unittest.TestCase):

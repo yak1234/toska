@@ -111,7 +111,12 @@ def unpack(archive, directory):
                     raise ValueError('The Node archive contains an unsafe path: ' + member)
             bundle.extractall(directory)
         return
-    tar = '/usr/bin/tar' if Path('/usr/bin/tar').is_file() else shutil.which('tar')
+    if os.name == 'nt':
+        # Windows' own bsdtar (System32\tar.exe); another tar on the PATH, such as Git's GNU tar, reads "C:" as a host.
+        bundled = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'tar.exe'
+        tar = str(bundled) if bundled.is_file() else None
+    else:
+        tar = '/usr/bin/tar' if Path('/usr/bin/tar').is_file() else shutil.which('tar')
     if tar:
         subprocess.run([tar, '-xf', str(archive), '-C', str(directory)], check=True, capture_output=True)
         return

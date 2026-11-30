@@ -114,7 +114,7 @@ def read_shape(spec, folder, width, height):
     if '..' in path.split(os.sep) or os.path.realpath(os.path.dirname(path)) != os.path.join(os.path.realpath(folder), FOLDER):
         raise refused
     try:
-        handle = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+        handle = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
     except FileNotFoundError:
         raise ValueError('The shape file is no longer there: find the shape again.') from None
     except OSError:

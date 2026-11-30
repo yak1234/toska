@@ -1,8 +1,70 @@
-"""MCP access to the existing companion's local diagnostic socket."""
+"""MCP access to the existing companion's local diagnostic socket (a named pipe on Windows)."""
+import http.client
+import io
 import json
 import os
 from pathlib import Path
+import time
+from urllib.parse import urlencode
 import httpx
+
+
+class _PipeReader(io.RawIOBase):
+    """A pipe's read end for http.client: the server closing the pipe (a broken pipe on Windows) is the end of the data."""
+    def __init__(self, stream):
+        self.stream = stream
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        try:
+            return self.stream.readinto(buffer) or 0
+        except BrokenPipeError:
+            return 0
+
+
+class _PipeSocket:
+    """The little of a socket http.client uses, over a duplex byte stream (a Windows named pipe opened as a file)."""
+    def __init__(self, stream):
+        self.stream = stream
+
+    def sendall(self, data):
+        self.stream.write(data)
+
+    def makefile(self, *_args, **_kwargs):
+        return io.BufferedReader(_PipeReader(self.stream))
+
+    def close(self):
+        self.stream.close()
+
+
+def open_pipe(path, timeout=30):
+    """Opens a named pipe, waiting while all its instances are busy (ERROR_PIPE_BUSY)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return open(path, 'r+b', buffering=0)
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 231 or time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+
+
+def pipe_request(stream, method, route, params=None, timeout=30, body=None):
+    """One HTTP request over a duplex stream (a JSON body if given); returns (status, decoded JSON body)."""
+    connection = http.client.HTTPConnection('localhost', timeout=timeout)
+    connection.sock = _PipeSocket(stream)                 # already connected: http.client never dials
+    headers = {'Connection': 'close'}
+    payload = None
+    if body is not None:
+        payload, headers['Content-Type'] = json.dumps(body).encode('utf-8'), 'application/json'
+    try:
+        connection.request(method, route + ('?' + urlencode(params) if params else ''), body=payload, headers=headers)
+        response = connection.getresponse()
+        return response.status, json.loads(response.read().decode('utf-8'))
+    finally:
+        connection.close()
 
 
 def state_directory(value=""):
@@ -24,6 +86,11 @@ def diagnostic_request(route, state_directory_path="", method="GET", params=None
     try:
         directory = state_directory(state_directory_path)
         endpoint = json.loads((directory / "diagnostics-endpoint.json").read_text(encoding='utf-8'))
+        if os.name == "nt":                                  # the companion listens on a named pipe (live-diagnostics.mjs)
+            status, body = pipe_request(open_pipe(endpoint["socket"]), method, route, params)
+            if status == 409 or 200 <= status < 300:          # 409: a refusal (the agent is painting), not a lost companion
+                return body
+            raise ValueError("diagnostics answered %d" % status)
         transport = httpx.HTTPTransport(uds=endpoint["socket"])
         with httpx.Client(transport=transport, timeout=30, trust_env=False) as client:
             response = client.request(method, "http://localhost" + route, params=params)
@@ -31,7 +98,7 @@ def diagnostic_request(route, state_directory_path="", method="GET", params=None
                 return response.json()
             response.raise_for_status()
             return response.json()
-    except (OSError, ValueError, KeyError, httpx.HTTPError):
+    except (OSError, ValueError, KeyError, httpx.HTTPError, http.client.HTTPException):
         result = {"error_code": "diagnostics_unavailable", "live": False,
                   "error": "Cannot reach the live companion diagnostics. Open the updated Creative Agent panel, or supply its project's .creative-agent directory."}
         if directory:

@@ -32,7 +32,7 @@ test('the panel\'s selection becomes the chat\'s area: a mask in the chat folder
     assert.equal(area.name, 'the sky');
     assert.deepEqual(area.bounds, [10, 0, 40, 20]);
     assert.ok(Math.abs(area.share - 400 / 5000) < 1e-9, 'the selected pixels, not the bounds');
-    assert.match(area.mask_path, /\/\.shapes\/paint-only-[0-9a-f]{24}\.png$/, 'where the plugin reads shapes (shape_mask.py)');
+    assert.match(area.mask_path, /[\\/]\.shapes[\\/]paint-only-[0-9a-f]{24}\.png$/, 'where the plugin reads shapes (shape_mask.py)');
     const written = decodePlane(await readFile(area.mask_path));
     assert.equal(written.width, 40); assert.equal(written.data[0], 255); assert.equal(written.data[40 * 15], 0);
     assert.equal(areaLabel(area), 'the sky');

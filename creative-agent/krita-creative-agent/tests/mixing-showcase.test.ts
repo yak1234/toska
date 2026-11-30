@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { outputFolder, buildLayout, VARIANTS, CANVAS, COLOURS, composeSheet, encodePng, hsvl, intersect, lineStroke, rng, strokesBounds, zoneStats, panelMetrics, MODELS, PRESETS, reading } from '../scripts/mixing-showcase.ts';
 import type { Image, Rect, Results } from '../scripts/mixing-showcase.ts';
 import { decodeRgba } from '../src/png-rgba.ts';
@@ -144,5 +144,5 @@ test('the output folder defaults to a fresh folder under the OS temp dir, never 
   assert.ok(folder.startsWith(tmpdir()), folder);
   assert.ok(!folder.includes('local-notes'), folder);
   assert.match(folder, /202611020300/);
-  assert.equal(outputFolder({ out: '/private/tmp/mine' }, 'x'), '/private/tmp/mine');
+  assert.equal(outputFolder({ out: '/private/tmp/mine' }, 'x'), resolve('/private/tmp/mine'));   // D:\private\tmp\mine on Windows
 });

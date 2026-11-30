@@ -24,10 +24,10 @@ def write_bundle(directory, content='current plugin', managed=False):
         hashes[name] = hashlib.sha256(file.read_bytes()).hexdigest()
     build_id = hashlib.sha256(json.dumps(hashes, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     info = {'version': '1.0.0', 'protocol_version': 2, 'build_id': build_id, 'platform': 'darwin',
-            'architecture': {'arm64':'arm64','aarch64':'arm64','x86_64':'x64'}[platform.machine()]}
+            'architecture': {'arm64':'arm64','aarch64':'arm64','x86_64':'x64','amd64':'x64'}[platform.machine().lower()]}
     for name in ('companion/build-info.json', 'plugin/kritamcp/build-info.json'):
         file = directory / name; file.write_text(json.dumps(info), encoding='utf-8'); hashes[name] = hashlib.sha256(file.read_bytes()).hexdigest()
-    key = 'darwin-' + {'arm64':'arm64','aarch64':'arm64','x86_64':'x64'}[platform.machine()]
+    key = 'darwin-' + {'arm64':'arm64','aarch64':'arm64','x86_64':'x64','amd64':'x64'}[platform.machine().lower()]
     extra = {'architecture': 'any', 'node_runtime': {'version': '22.23.2', 'archives': {key: {'file': 'node-v22.23.2-%s.tar.gz' % key, 'sha256': 'a' * 64}}}} if managed else {}
     (directory / 'release-manifest.json').write_text(json.dumps({**info, **extra, 'files': hashes}), encoding='utf-8')
     return info

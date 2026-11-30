@@ -195,7 +195,7 @@ test('a proposal is found only when it asks the artist nothing; Autopilot adopts
     assert.deepEqual(proposal.bounds, [0, 0, 768, 256]);
     const area = await h.runtime.adoptFoundArea(proposal, 'the sky', 'step-key');
     assert.equal(h.runtime.goal.paint_only_here.name, 'the sky'); assert.equal(h.runtime.goal.paint_only_here.auto, 'step-key');
-    assert.match(area.mask_path, /\/\.shapes\/paint-only-[0-9a-f]{24}\.png$/);
+    assert.match(area.mask_path, /[\\/]\.shapes[\\/]paint-only-[0-9a-f]{24}\.png$/);
     const sent = h.calls.filter(c => c.operation === 'paint_only_here').at(-1);
     assert.deepEqual([sent.params.action, sent.params.mask_path, sent.params.name], ['set', area.mask_path, 'the sky']);
     assert.equal(h.events.filter(e => e.type === 'goal').at(-1).goal.paint_only_here.name, 'the sky', 'the panel shows the chip');

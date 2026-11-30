@@ -404,7 +404,11 @@ def check_goal(spec, folder, width, height):
     if not folder or not isinstance(path, str) or not os.path.isabs(path) or '..' in path.split(os.sep):
         raise refused
     root = os.path.realpath(folder)
-    if os.path.commonpath([root, os.path.realpath(path)]) != root or os.path.islink(path):
+    try:
+        inside = os.path.commonpath([root, os.path.realpath(path)]) == root
+    except ValueError:                                     # on another drive (Windows): outside
+        inside = False
+    if not inside or os.path.islink(path):
         raise refused
     if not isinstance(spec['sha256'], str) or len(spec['sha256']) != 64:
         raise ValueError('goal sha256 is the file’s hash.')
@@ -431,7 +435,7 @@ def read_goal(spec):
     import hashlib
     refused = ValueError('The goal image must be a file in the chat folder.')
     try:
-        handle = os.open(spec['path'], os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+        handle = os.open(spec['path'], os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
     except FileNotFoundError:
         raise ValueError('The goal image is no longer in the chat folder.') from None
     except OSError:

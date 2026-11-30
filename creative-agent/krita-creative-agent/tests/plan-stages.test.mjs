@@ -226,7 +226,7 @@ test('the union of found areas is one mask in the chat’s .shapes, measured on 
     assert.deepEqual(union.bounds, [0, 0, 8, 6]);
     assert.deepEqual(union.canvas, [10, 10]);
     assert.equal(union.share, 0.06);
-    assert.match(union.mask_path, /\.shapes\/found-[0-9a-f]{24}\.png$/);
+    assert.match(union.mask_path, /\.shapes[\\/]found-[0-9a-f]{24}\.png$/);
     const plane = decodePlane(await readFile(union.mask_path), { width: 8, height: 6 });
     assert.equal(plane.data.filter(v => v === 255).length, 6);
     assert.equal(plane.data[5 * 8 + 5], 255); assert.equal(plane.data[5 * 8 + 6], 0);

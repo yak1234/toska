@@ -59,7 +59,12 @@ jobs:
         run: agent/ci.sh --no-cpp
       - name: Failures grouped by error
         if: failure()
-        run: uv run -q --no-project python agent/summarize-failures.py "$RUNNER_TEMP/ci-logs" --examples 4
+        run: uv run -q --no-project python agent/summarize-failures.py "$RUNNER_TEMP/ci-logs" --examples 4 --details 40
+      - name: Why creative operations were not ok (Windows port)
+        if: failure() && runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run -q --no-project --with pyqt5 --with pillow --with numpy --with httpx --with opencv-python-headless python agent/windows-probe.py
       - name: Keep the group logs
         if: failure()
         uses: actions/upload-artifact@v4

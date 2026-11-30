@@ -12,6 +12,23 @@ SOURCE = pathlib.Path(__file__).resolve().parents[2] / 'krita-mcp/krita-plugin/k
 package = types.ModuleType('creative_test_package')
 package.__path__ = [str(SOURCE)]
 sys.modules[package.__name__] = package
+
+
+# Windows refuses to delete a file that is open, and a session's journal (journal.sqlite) stays open until the chat ends,
+# which a test never reaches: close the journals inside a temporary folder before it is removed (every loaded copy of the
+# plugin's journal_store, since tests load the plugin under several package names). Elsewhere this changes nothing.
+def _close_journals_then(cleanup):
+    def run(self):
+        for name, loaded in list(sys.modules.items()):
+            if name.rsplit('.', 1)[-1] == 'journal_store' and hasattr(loaded, 'close_under'):
+                loaded.close_under(self.name)
+        return cleanup(self)
+    run.closes_journals = True
+    return run
+
+
+if not getattr(tempfile.TemporaryDirectory.cleanup, 'closes_journals', False):
+    tempfile.TemporaryDirectory.cleanup = _close_journals_then(tempfile.TemporaryDirectory.cleanup)
 krita = types.ModuleType('krita')
 krita.Krita = types.SimpleNamespace(instance=lambda: types.SimpleNamespace(resources=lambda _kind: {'b) Basic-1': 1}))
 class Selection:

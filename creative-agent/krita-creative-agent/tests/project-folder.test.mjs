@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, truncate, symlink, readdir, readFile, stat, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { scanFolder, FOLDER_LIMITS, elementGuess, defaultFolderSteps, elementStep, folderStepKind, elementsNamed, goalNamed, goalChoices, isUnderpaintingName, layoutPlanSteps, LAYOUT_STEP } from '../src/project-folder.ts';
 
 /** A PNG signature and IHDR: enough for imageInfo (files.mjs) to read the size. */
@@ -75,7 +75,7 @@ test('a messy parent folder: elements in a subfolder, loose images listed as oth
     assert.match(reasons['foreground_finish_candidate.png.kra'], /Krita document/);
     assert.match(reasons['foreground_finish_candidate.png~'], /backup/);
     assert.ok(!('.DS_Store' in reasons), 'hidden system files are passed over silently');
-    assert.ok(index.root.endsWith(root.split('/').at(-1)));
+    assert.ok(index.root.endsWith(basename(root)));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -193,18 +193,21 @@ test('file names like constructor or __proto__ do not break the scan; control ch
   const root = await mkdtemp(join(tmpdir(), 'project-folder-'));
   try {
     for (const name of ['01-constructor.png', 'constructor.png', 'toString.png', '__proto__.png', 'hasOwnProperty.png']) await writeFile(join(root, name), tinyPng());
-    await writeFile(join(root, '02-bad\nname.png'), tinyPng());
+    // Windows allows no control characters in a file name: the skip is checked where one can exist.
+    const controlNames = process.platform !== 'win32';
+    if (controlNames) await writeFile(join(root, '02-bad\nname.png'), tinyPng());
     await writeFile(join(root, 'prompts.json'), JSON.stringify({ assets: [{ name: '__proto__', prompt: 'Subject: odd' }, { name: 'constructor', prompt: 42 }] }));
     const index = await scanFolder(root);
     assert.deepEqual(index.elements.map(e => e.name), ['01-constructor.png']);
     assert.equal(index.elements[0].prompt, undefined);
     assert.deepEqual(index.others.map(o => o.name).sort(), ['__proto__.png', 'constructor.png', 'hasOwnProperty.png', 'toString.png']);
     assert.equal(index.others.find(o => o.name === '__proto__.png')?.prompt, 'odd');
-    assert.match(index.skipped.find(s => s.name.startsWith('02-bad'))?.reason ?? '', /control characters/);
+    if (controlNames) assert.match(index.skipped.find(s => s.name.startsWith('02-bad'))?.reason ?? '', /control characters/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('a subfolder that cannot be read is listed as skipped, the scan goes on', async () => {
+// chmod cannot take read access away on Windows, nor from root.
+test('a subfolder that cannot be read is listed as skipped, the scan goes on', { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'no unreadable folders here' : false }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'project-folder-'));
   const locked = join(root, 'locked');
   try {

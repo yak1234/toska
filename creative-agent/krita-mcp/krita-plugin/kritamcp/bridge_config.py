@@ -28,5 +28,5 @@ def bridge_port(config_path, organization=''):
 def output_dir(environ, organization=''):
     """Where canvas exports go (KRITA_MCP_OUTPUT, else ~/krita-mcp-output): in a subfolder named for an app with its own
     settings folder, so the fork never overwrites stock Krita's canvas.png while both run."""
-    base = os.path.expanduser(environ.get('KRITA_MCP_OUTPUT', '~/krita-mcp-output'))
+    base = os.path.normpath(os.path.expanduser(environ.get('KRITA_MCP_OUTPUT', '~/krita-mcp-output')))   # the OS's own separators
     return os.path.join(base, organization) if organization else base

@@ -52,7 +52,11 @@ class EffectCraft:
             raise ValueError('%s must be a file in the chat folder.' % label)
         root = os.path.realpath(folder)
         real = os.path.realpath(path)
-        if os.path.commonpath([root, real]) != root or real == root:
+        try:
+            inside = real != root and os.path.commonpath([root, real]) == root
+        except ValueError:                                 # on another drive (Windows): outside
+            inside = False
+        if not inside:
             raise ValueError('%s must be a file in the chat folder.' % label)
         return real
 

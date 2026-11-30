@@ -1,6 +1,7 @@
 """Native Qt panel; model traffic and Pi dependencies run in a companion process."""
 import json
 import os
+import sys
 import html
 import re
 import time
@@ -4441,7 +4442,13 @@ class CreativeAgentDocker(DockWidget):
         canvas_file = (self.canvas_context.get('canvas') or {}).get('filename')
         file_path = self.saved_path or canvas_file
         if file_path and os.path.isfile(file_path):
-            QProcess.startDetached('/usr/bin/open', ['-R', file_path])
+            # The file selected in the system's file manager: Finder, Explorer; elsewhere its folder opens.
+            if sys.platform == 'darwin':
+                QProcess.startDetached('/usr/bin/open', ['-R', file_path])
+            elif sys.platform == 'win32':
+                QProcess.startDetached('explorer.exe', ['/select,' + os.path.normpath(file_path)])
+            else:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(file_path)))
         elif getattr(self, 'paintings_directory', None):
             QDesktopServices.openUrl(QUrl.fromLocalFile(self.paintings_directory))
 

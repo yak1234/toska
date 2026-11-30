@@ -16,7 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIREMENTS = ROOT.parent / 'krita-mcp/krita-plugin/python-packages.txt'
-UV_PLATFORMS = {('darwin', 'arm64'): 'aarch64-apple-darwin', ('darwin', 'x86_64'): 'x86_64-apple-darwin'}
+UV_PLATFORMS = {('darwin', 'arm64'): 'aarch64-apple-darwin', ('darwin', 'x86_64'): 'x86_64-apple-darwin',
+                ('win32', 'amd64'): 'x86_64-pc-windows-msvc', ('win32', 'arm64'): 'aarch64-pc-windows-msvc'}
 
 
 def krita_python(app):

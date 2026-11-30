@@ -9,9 +9,21 @@ and only the pass rows that changed. The JSON files were rewritten whole twice p
 import json
 import os
 import sqlite3
+import weakref
 
 SCHEMA = 1
 FILENAME = 'journal.sqlite'
+_OPEN = weakref.WeakSet()                                  # every journal not yet closed (see close_under)
+
+
+def close_under(directory):
+    """Closes every open journal inside `directory`. Windows refuses to delete or move a file that is open, and SQLite
+    keeps journal.sqlite (and its -wal and -shm files) open for as long as the connection lives: close them first."""
+    root = os.path.normcase(os.path.realpath(directory))
+    for journal in list(_OPEN):
+        here = os.path.normcase(os.path.realpath(os.path.dirname(journal.path)))
+        if here == root or here.startswith(root.rstrip(os.sep) + os.sep):
+            journal.close()
 
 
 class Journal:
@@ -20,12 +32,13 @@ class Journal:
         # Autocommit; transactions are explicit. Krita runs the plugin on its main thread, but the
         # connection may be closed from another one at shutdown.
         self.db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        _OPEN.add(self)
         self.db.execute('PRAGMA journal_mode = WAL')
         self.db.execute('PRAGMA synchronous = FULL')
         self.db.execute('PRAGMA busy_timeout = 5000')
         version = self.db.execute('PRAGMA user_version').fetchone()[0]
         if version > SCHEMA:
-            self.db.close()
+            self.close()
             raise RuntimeError('This chat\'s journal was written by a newer Creative Agent. Update the agent to continue it.')
         if version < 1:
             with self._transaction():
@@ -48,6 +61,7 @@ class Journal:
         return Transaction()
 
     def close(self):
+        _OPEN.discard(self)
         try:
             self.db.close()
         except sqlite3.Error:

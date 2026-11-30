@@ -37,6 +37,9 @@ def _driver_environment(endpoint):
 
 def _request(method, route, body=None, params=None, timeout=75):
     endpoint = json.loads(_endpoint_path().read_text(encoding='utf-8'))
+    if os.name == 'nt':                                   # the driver listens on a named pipe (test-driver-server.ts)
+        from diagnostics_client import open_pipe, pipe_request
+        return pipe_request(open_pipe(endpoint['socket'], timeout), method, route, params, timeout, body)[1]
     transport = httpx.HTTPTransport(uds=endpoint['socket'])
     with httpx.Client(transport=transport, timeout=timeout, trust_env=False) as client:
         response = client.request(method, 'http://localhost' + route, json=body, params=params)

@@ -8,7 +8,7 @@
 //   node scripts/test-driver.ts            (writes <project>/benchmark-runs/test-driver.json with its socket)
 //   KRITA_CREATIVE_CONFIG=<fork pykrita>/kritamcp/creative-agent-config.json TEST_DRIVER_ENDPOINT=… (the fork)
 import { readFile, mkdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TestCompanion, httpBridge, type Base, type StartOptions } from '../src/test-companion.ts';
 import { serveDriver } from '../src/test-driver-server.ts';
@@ -27,7 +27,7 @@ await mkdir(runs, { recursive: true });
 let count = 0;
 
 const driver = await serveDriver({
-  directory: '/tmp',                                            // unix socket paths are length-limited
+  directory: process.platform === 'win32' ? tmpdir() : '/tmp',  // unix socket paths are length-limited (Windows: a named pipe)
   endpoint: process.env.TEST_DRIVER_ENDPOINT || join(runs, 'test-driver.json'),
   assets: new TestAssets(join(runs, 'test-assets')),
   // Read only. In Toska the config's project root is Toska's paintings folder: the artist's folder is stock Krita's.

@@ -2,7 +2,7 @@
 // MCP's creative_test_* tools call (krita-creative-agent/test_driver_client.py). The socket is private to the user.
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { methodsOf, type Call, type Canvas } from './tool-choice.ts';
 import type { StartOptions, Started, TestState } from './test-companion.ts';
 import { ASSETS_PREFIX, type TestAssets } from './test-fixtures.ts';
@@ -41,7 +41,8 @@ async function body(req: IncomingMessage): Promise<Record<string, any>> {
 
 export async function serveDriver(options: DriverOptions): Promise<{ socket: string; close: () => Promise<void> }> {
   const folder = await mkdtemp(join(options.directory, 'driver-'));
-  const socket = join(folder, 'socket');
+  // Windows has no unix sockets: a named pipe named after the private folder (as live-diagnostics.mjs does).
+  const socket = process.platform === 'win32' ? '\\\\.\\pipe\\' + basename(folder) : join(folder, 'socket');
   let chat: Driven | null = null, canvas: Canvas = { width: 1, height: 1 };
   const current = () => { if (!chat) throw new Refusal('No test chat is running: start one with creative_test_start.', 409); return chat; };
   const routes: Record<string, (input: Record<string, any>, url: URL) => Promise<unknown>> = {
@@ -127,7 +128,7 @@ export async function serveDriver(options: DriverOptions): Promise<{ socket: str
     }
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socket, () => resolve()); });
-  await chmod(socket, 0o600);
+  if (process.platform !== 'win32') await chmod(socket, 0o600);   // a named pipe has no file mode
   if (options.endpoint) await writeFile(options.endpoint, JSON.stringify({ socket, pid: process.pid }), { mode: 0o600 });
   return {
     socket,

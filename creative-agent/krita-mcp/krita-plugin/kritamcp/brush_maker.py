@@ -180,7 +180,11 @@ def inside(folder, path, label):
     if not folder or not isinstance(path, str) or not os.path.isabs(path) or '..' in path.split(os.sep):
         raise ValueError(message)
     root, real = os.path.realpath(folder), os.path.realpath(path)
-    if real == root or os.path.commonpath([root, real]) != root:
+    try:
+        inside = real != root and os.path.commonpath([root, real]) == root
+    except ValueError:                                     # on another drive (Windows): outside
+        inside = False
+    if not inside:
         raise ValueError(message)
     return real
 

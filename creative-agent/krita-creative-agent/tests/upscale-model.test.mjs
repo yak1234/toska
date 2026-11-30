@@ -52,7 +52,7 @@ test('the sharpening model is pinned: Real-ESRGAN x4plus, BSD-3-Clause, one zip 
   assert.deepEqual(UPSCALE_MODEL.files.map(f => f.name), ['real_esrgan_x4plus.onnx', 'real_esrgan_x4plus.data']);
   for (const pin of [UPSCALE_MODEL.archive, ...UPSCALE_MODEL.files]) { assert.match(pin.sha256, /^[0-9a-f]{64}$/); assert.ok(pin.size > 0); }
   assert.equal(Math.round(downloadBytes(UPSCALE_MODEL) / 1e6), 62);
-  assert.equal(modelDirectory('/data', UPSCALE_MODEL), '/data/models/real-esrgan-x4plus/qai-hub-models-v0.65.0');
+  assert.equal(modelDirectory('/data', UPSCALE_MODEL), join('/data', 'models', 'real-esrgan-x4plus', 'qai-hub-models-v0.65.0'));
 });
 
 test('first use downloads the zip, takes each pinned file out of it, removes the zip and marks the folder ready', async t => {

@@ -1,0 +1,7 @@
+# The companion's skills, prompts, fixtures and scripts are LF-sensitive data (front matter is matched on "---\n", hashes
+# cover exact bytes): keep LF in every checkout, Windows included (git's core.autocrlf would otherwise give CRLF).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.kra binary
+*.onnx binary

@@ -52,7 +52,7 @@ test('the model is pinned: base-plus at one revision, four files with their size
   for (const file of SHAPES_MODEL.files) { assert.match(file.sha256, /^[0-9a-f]{64}$/); assert.ok(file.size > 0); }
   const mb = modelBytes(SHAPES_MODEL) / 1e6;
   assert.ok(mb > 320 && mb < 340, String(mb));
-  assert.equal(modelDirectory('/data'), '/data/models/sam2.1-hiera-base-plus/bab18593f44e652f04cf18b60b3690f60e8996b0');
+  assert.equal(modelDirectory('/data'), join('/data', 'models', 'sam2.1-hiera-base-plus', 'bab18593f44e652f04cf18b60b3690f60e8996b0'));
 });
 
 test('first use downloads every file from the pinned revision, checks it and marks the folder ready; then nothing more', async t => {

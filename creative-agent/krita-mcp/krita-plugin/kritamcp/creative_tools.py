@@ -1987,7 +1987,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             item = dict(entry)
             for key in ('before_path', 'after_path'):
                 if item.get(key):
-                    item[key] = os.path.relpath(item[key], session['output']) if os.path.isabs(item[key]) else item[key]
+                    item[key] = self._creative_operation_paths(item[key], session['output'], True, key)   # forward slashes; another drive stays absolute
             entries.append(item)
         journal.sync_passes(entries)                       # only the rows that changed
 
@@ -2042,7 +2042,12 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             return [self._creative_operation_paths(v, directory, encode) for v in value]
         if isinstance(value, str) and value and key in ('path', 'image_path', 'before_path', 'after_path', 'checkpoint', 'filename'):
             if encode and os.path.isabs(value):
-                return os.path.relpath(value, directory)
+                # Stored with forward slashes on every OS (the companion and a chat moved between machines read it); a
+                # file on another drive than the chat (Windows) keeps its absolute path.
+                try:
+                    return os.path.relpath(value, directory).replace(os.sep, '/')
+                except ValueError:
+                    return value
             if not encode and not os.path.isabs(value):
                 return os.path.realpath(os.path.join(directory, value))
         return value
