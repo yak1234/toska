@@ -69,7 +69,7 @@ def shadowed_bundled_plugin(destination, krita, home=None, applications=None):
 
 
 def verify_bundle(bundle):
-    manifest = json.loads((bundle / 'release-manifest.json').read_text())
+    manifest = json.loads((bundle / 'release-manifest.json').read_text(encoding='utf-8'))
     if manifest.get('version') != '1.0.0' or manifest.get('protocol_version') != 2:
         raise ValueError('Unsupported release manifest.')
     if not re.fullmatch(r'[a-f0-9]{64}', manifest.get('build_id', '')):
@@ -87,7 +87,7 @@ def verify_bundle(bundle):
         if name not in manifest['files']: raise ValueError('Incomplete release: ' + name)
     if not manifest.get('node_runtime') and 'runtime/' + node_file() not in manifest['files']: raise ValueError('Incomplete release: runtime/' + node_file())
     for name in ('companion/build-info.json', 'plugin/kritamcp/build-info.json'):
-        info = json.loads((bundle / name).read_text())
+        info = json.loads((bundle / name).read_text(encoding='utf-8'))
         if any(info.get(key) != manifest.get(key) for key in ('build_id','protocol_version','version')):
             raise ValueError('Component build identity mismatch.')
     payload = {name: checksum for name, checksum in manifest['files'].items()
@@ -161,14 +161,14 @@ def install(bundle, destination, runtime_destination, project, krita='stock', al
         }
         previous_config = destination / 'kritamcp' / 'creative-agent-config.json'
         if previous_config.exists():
-            previous = json.loads(previous_config.read_text())
+            previous = json.loads(previous_config.read_text(encoding='utf-8'))
             for key in ('bridge_url', 'model_idle_timeout_ms'):
                 if key in previous: settings[key] = previous[key]
             legacy = previous.get('legacy_output') or previous.get('output')
             if legacy and Path(legacy).resolve() != Path(settings['output']).resolve(): settings['legacy_output'] = legacy
         if target['settings_folder']: seed_settings(runtime_destination.parent / 'data', data)
         config = staged_plugin / 'creative-agent-config.json'
-        config.write_text(json.dumps(settings, indent=2) + '\n'); config.chmod(0o600)
+        config.write_text(json.dumps(settings, indent=2) + '\n', encoding='utf-8'); config.chmod(0o600)
         backup.mkdir(parents=True)
         moved, installed = [], []
         try:

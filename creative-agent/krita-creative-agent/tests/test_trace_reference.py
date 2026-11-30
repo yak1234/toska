@@ -75,9 +75,9 @@ print(json.dumps(out))
 print(json.dumps([r.REFERENCE_FILE_BYTES, r.REFERENCE_ENCODED]))
 ''')
         self.assertEqual(out[0], 64 * 1024 * 1024)
-        align = int(eval(re.search(r'^MAX_FILE = (.+?)\s+#', (PLUGIN / 'closeup_align.py').read_text(), re.M).group(1)))
+        align = int(eval(re.search(r'^MAX_FILE = (.+?)\s+#', (PLUGIN / 'closeup_align.py').read_text(encoding='utf-8'), re.M).group(1)))
         self.assertEqual(align, out[0], 'close-up alignment reads the same goal')
-        body = int(eval(re.search(r'^MAX_BODY_BYTES = (.+?)\s+#', (PLUGIN / '__init__.py').read_text(), re.M).group(1)))
+        body = int(eval(re.search(r'^MAX_BODY_BYTES = (.+?)\s+#', (PLUGIN / '__init__.py').read_text(encoding='utf-8'), re.M).group(1)))
         self.assertGreater(body, out[1] + 1024 * 1024, 'a whole reference in base64 fits one bridge request')
 
 if __name__ == '__main__':

@@ -68,7 +68,7 @@ def banner_parts():
 
 def splash_qrc_block():
     """The if()...endif() block of krita/CMakeLists.txt that sets krita_splash_qrc, found by the assignment."""
-    lines = KRITA_CMAKE.read_text().splitlines()
+    lines = KRITA_CMAKE.read_text(encoding='utf-8').splitlines()
     sets = [i for i, line in enumerate(lines) if re.match(r'\s*set\(krita_splash_qrc\b', line)]
     assert sets, 'krita/CMakeLists.txt no longer sets krita_splash_qrc'
     start = next(i for i in range(sets[0], -1, -1) if re.match(r'if\s*\(', lines[i]))
@@ -107,7 +107,7 @@ def configure(folder, android):
     script mode. Returns (display name, KRITA_APP_OWN_SPLASH, the header's define, krita_splash_qrc)."""
     with tempfile.TemporaryDirectory(prefix='toska-splash-') as out:
         out = pathlib.Path(out)
-        (out / 'block.cmake').write_text(splash_qrc_block() + '\n')
+        (out / 'block.cmake').write_text(splash_qrc_block() + '\n', encoding='utf-8')
         (out / 'probe.cmake').write_text(
             'set(CMAKE_SCRIPT_MODE_FILE "")\n'
             'set(CMAKE_BINARY_DIR "${OUT}")\n'
@@ -115,13 +115,13 @@ def configure(folder, android):
             + 'include("${REPO}/cmake/modules/KritaAppIdentity.cmake")\n'
               'configure_file("${REPO}/libs/global/config-app-identity.h.cmake" "${OUT}/config-app-identity.h")\n'
               'include("${OUT}/block.cmake")\n'
-              'message("RESULT|${KRITA_APP_DISPLAY_NAME}|${KRITA_APP_OWN_SPLASH}|${krita_splash_qrc}")\n')
+              'message("RESULT|${KRITA_APP_DISPLAY_NAME}|${KRITA_APP_OWN_SPLASH}|${krita_splash_qrc}")\n', encoding='utf-8')
         run = subprocess.run([CMAKE, f'-DREPO={REPO}', f'-DOUT={out}', f'-DKRITA_APP_SETTINGS_FOLDER={folder}',
                               '-P', str(out / 'probe.cmake')], capture_output=True, text=True, timeout=60)
         assert run.returncode == 0, run.stderr
         line = next(l for l in run.stderr.splitlines() if l.startswith('RESULT|'))
         _, name, own, qrc = line.split('|')
-        header = (out / 'config-app-identity.h').read_text()
+        header = (out / 'config-app-identity.h').read_text(encoding='utf-8')
         define = re.search(r'#define KRITA_APP_OWN_SPLASH (\S+)', header)
         return name, own, define.group(1) if define else None, qrc
 
@@ -143,7 +143,7 @@ class ToskaQrcTest(unittest.TestCase):
             self.assertTrue(path.is_file(), f'{key}: {path}')
         self.assertEqual(files[('/splash', 'banner.svg')], BANNER)
         # KisSplashScreen asks for exactly these two (and :/krita-branding.svgz, which it hides for an identity build)
-        code = SPLASH_CPP.read_text()
+        code = SPLASH_CPP.read_text(encoding='utf-8')
         self.assertIn('":/splash/0.png"', code)
         self.assertIn('":/splash/banner.svg"', code)
 
@@ -164,20 +164,20 @@ class ToskaQrcTest(unittest.TestCase):
         self.assertLess(kinds.index(b'sRGB'), kinds.index(b'IDAT'))
 
     def test_artwork_is_marked_as_the_artists_without_a_licence(self):
-        readme = (TOSKA_DIR / 'README.md').read_text()
+        readme = (TOSKA_DIR / 'README.md').read_text(encoding='utf-8')
         self.assertIn('owned by the artist', readme)
         self.assertIn('licence to be decided', readme)
-        self.assertNotIn('SPDX-License-Identifier', BANNER.read_text())
-        self.assertIn('SPDX-License-Identifier: GPL-3.0-or-later', (TOSKA_DIR / 'make_banner.py').read_text())
-        fork = AGENT_FORK.read_text()
+        self.assertNotIn('SPDX-License-Identifier', BANNER.read_text(encoding='utf-8'))
+        self.assertIn('SPDX-License-Identifier: GPL-3.0-or-later', (TOSKA_DIR / 'make_banner.py').read_text(encoding='utf-8'))
+        fork = AGENT_FORK.read_text(encoding='utf-8')
         self.assertIn('artwork owned by the artist, licence to be decided', fork)
 
     def test_stock_qrc_is_upstreams(self):
         files = qrc_files(STOCK_QRC)
         self.assertIn(('/splash', 'banner.svg'), files)
         self.assertRegex(files[('/splash', '0.png')].name, r'^electrichearts_.*_4K\.png$')
-        self.assertNotIn('toska', STOCK_QRC.read_text().lower())
-        self.assertNotIn('toska', (SPLASH / 'banner.svg').read_text().lower())
+        self.assertNotIn('toska', STOCK_QRC.read_text(encoding='utf-8').lower())
+        self.assertNotIn('toska', (SPLASH / 'banner.svg').read_text(encoding='utf-8').lower())
 
 
 class ToskaBannerTest(unittest.TestCase):
@@ -194,7 +194,7 @@ class ToskaBannerTest(unittest.TestCase):
         self.assertIn(b'sRGB', kinds, 'the logo is sRGB: tag the embedded PNG')
         self.assertLess(kinds.index(b'sRGB'), kinds.index(b'IDAT'))
         # no Krita lettering left over, nothing fetched from outside
-        self.assertNotIn('KRITA', BANNER.read_text())
+        self.assertNotIn('KRITA', BANNER.read_text(encoding='utf-8'))
         self.assertEqual(sum(1 for e in root.iter() if (e.get(XLINK + 'href') or '').startswith('http')), 0)
 
     def test_logo_frame_is_inside_the_view_box_and_3_to_1(self):
@@ -253,14 +253,14 @@ class ToskaSplashSelectionTest(unittest.TestCase):
         block = splash_qrc_block()
         self.assertIn('KRITA_APP_OWN_SPLASH', block)
         self.assertNotIn('KRITA_APP_SETTINGS_FOLDER', block, 'the folder name must not decide the splash')
-        self.assertIn('${CMAKE_SOURCE_DIR}/krita/data/splash/${krita_splash_qrc}', KRITA_CMAKE.read_text())
+        self.assertIn('${CMAKE_SOURCE_DIR}/krita/data/splash/${krita_splash_qrc}', KRITA_CMAKE.read_text(encoding='utf-8'))
 
     def test_the_define_is_computed_with_strequal_and_reaches_the_header(self):
-        text = IDENTITY_CMAKE.read_text()
+        text = IDENTITY_CMAKE.read_text(encoding='utf-8')
         self.assertRegex(text, r'set\(KRITA_APP_OWN_SPLASH 0\)')
         self.assertRegex(text, r'STREQUAL "KritaAgent"')
         self.assertRegex(text, r'NOT ANDROID')
-        self.assertIn('#define KRITA_APP_OWN_SPLASH @KRITA_APP_OWN_SPLASH@', IDENTITY_HEADER_IN.read_text())
+        self.assertIn('#define KRITA_APP_OWN_SPLASH @KRITA_APP_OWN_SPLASH@', IDENTITY_HEADER_IN.read_text(encoding='utf-8'))
 
     def test_cmake_and_the_header_agree_for_every_identity(self):
         if not CMAKE:
@@ -283,19 +283,19 @@ class ToskaSplashSelectionTest(unittest.TestCase):
 
     def test_the_fork_configures_with_a_settings_folder(self):
         # Pins "KritaAgent": the later migration (AGENT-FORK.md, "Product name: Toska") renames it here too
-        text = IDENTITY_CMAKE.read_text()
+        text = IDENTITY_CMAKE.read_text(encoding='utf-8')
         match = re.search(r'set\(KRITA_APP_SETTINGS_FOLDER "([^"]*)" CACHE STRING', text)
         self.assertIsNotNone(match)
         self.assertEqual(match.group(1), 'KritaAgent')
         # krita/CMakeLists.txt reads the define after the identity module set it
-        top = (REPO / 'CMakeLists.txt').read_text()
+        top = (REPO / 'CMakeLists.txt').read_text(encoding='utf-8')
         self.assertLess(top.index('KritaAppIdentity'), top.index('add_subdirectory(krita)'))
-        self.assertIn('test_the_fork_configures_with_a_settings_folder', AGENT_FORK.read_text())
+        self.assertIn('test_the_fork_configures_with_a_settings_folder', AGENT_FORK.read_text(encoding='utf-8'))
 
     def test_every_cpp_splash_branch_reads_has_own_splash(self):
-        self.assertIn('bool hasOwnSplash()', IDENTITY_H.read_text())
-        self.assertRegex(IDENTITY_CPP.read_text(), r'return KRITA_APP_OWN_SPLASH != 0;')
-        code = SPLASH_CPP.read_text()
+        self.assertIn('bool hasOwnSplash()', IDENTITY_H.read_text(encoding='utf-8'))
+        self.assertRegex(IDENTITY_CPP.read_text(encoding='utf-8'), r'return KRITA_APP_OWN_SPLASH != 0;')
+        code = SPLASH_CPP.read_text(encoding='utf-8')
         self.assertNotIn('settingsFolder()', code, 'the splash must not decide by the folder name')
         # the title, the layout and the credit (getImageSource) each ask
         self.assertGreaterEqual(code.count('KisAppIdentity::hasOwnSplash()'), 3)
@@ -308,20 +308,20 @@ class ToskaSplashSelectionTest(unittest.TestCase):
         self.assertRegex(code, r'ownSplash \? new QSvgWidget\(m_lblSplash\)\s*: new QSvgWidget\(QStringLiteral\(":/krita-branding.svgz"\)')
 
     def test_android_and_stock_stay_upstream(self):
-        code = SPLASH_CPP.read_text()
+        code = SPLASH_CPP.read_text(encoding='utf-8')
         for upstream in ('addDropShadow(m_bannerSvg);', 'i18nc("Normal splash artist name", "Tyson Tan")',
                          'm_brandingSvg->move(m_bannerSvg->x() - m_brandingSvg->width(), marginTop);',
                          'QStringLiteral(":/splash/hd.jpg")', 'i18n("Krita")'):
             self.assertIn(upstream, code)
         self.assertEqual(splash_qrc_for(android=True, own_splash=False), 'splash-android.qrc')
-        self.assertRegex(IDENTITY_CMAKE.read_text(), r'NOT ANDROID')
+        self.assertRegex(IDENTITY_CMAKE.read_text(encoding='utf-8'), r'NOT ANDROID')
 
     def test_layout_numbers_and_test_main(self):
-        layout = LAYOUT_H.read_text()
+        layout = LAYOUT_H.read_text(encoding='utf-8')
         numbers = dict(re.findall(r'constexpr qreal (k\w+) = ([\d.]+);', layout))
         self.assertEqual(numbers, {'kLeft': '0.035', 'kTop': '0.30', 'kWidth': '0.36'})
-        self.assertIn('"toska-logo"', SPLASH_CPP.read_text())
-        test = LAYOUT_TEST.read_text()
+        self.assertIn('"toska-logo"', SPLASH_CPP.read_text(encoding='utf-8'))
+        test = LAYOUT_TEST.read_text(encoding='utf-8')
         self.assertIn('QTEST_MAIN(KisSplashBannerLayoutTest)', test)
         self.assertNotIn('QTEST_GUILESS_MAIN', test)
         # compared with CMake's rule (the folder), not the display name a builder may choose

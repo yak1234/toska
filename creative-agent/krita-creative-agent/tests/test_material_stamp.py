@@ -58,7 +58,7 @@ class MakeMaterialTests(MaterialSetup, unittest.TestCase):
         self.assertEqual((result['material'], result['kind'], result['tips'], result['size']), ('Disc', 'shape', 1, 64))
         folder = os.path.dirname(result['sheet_path'])
         self.assertTrue(os.path.isfile(result['sheet_path']))
-        self.assertEqual(json.load(open(os.path.join(folder, 'material.json')))['tips'], 1)
+        self.assertEqual(json.load(open(os.path.join(folder, 'material.json'), encoding='utf-8'))['tips'], 1)
         self.assertNotIn('image_path', result, 'the sheet is not the canvas view')
         self.assertEqual((self.h.doc.pixelData(0, 0, 4, 4), len(self.h.doc.root.children)), before)
         self.assertEqual(self.h._creative_session['passes'], [], 'not a pass')

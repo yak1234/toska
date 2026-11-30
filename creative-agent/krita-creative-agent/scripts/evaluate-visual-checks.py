@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 spec = importlib.util.spec_from_file_location("defects", HERE / "evaluate-luna-defects.py")
 defects = importlib.util.module_from_spec(spec); spec.loader.exec_module(defects)
-Q = json.loads((HERE.parent / "src/visual-check-questions.json").read_text())
+Q = json.loads((HERE.parent / "src/visual-check-questions.json").read_text(encoding='utf-8'))
 FAILURES = Q["pass"]["failures"]; THRESHOLD = Q["pass"]["threshold"]
 # Cells where each injection is visible (see inject() in evaluate-luna-defects.py).
 ACCEPT = {"splice": {"middle_left", "center", "middle_right", "bottom_left", "bottom_center", "bottom_right"},
@@ -149,7 +149,7 @@ def main():
     refused = sum(1 for x in cases if x.get("refused"))
     if refused: print(f"refused pass checks: {refused}")
     (out / "results.json").write_text(json.dumps({"model": defects.MODEL, "threshold": THRESHOLD, "question_version": Q["version"],
-                                                  "summary": summary, "cases": cases, "progress": progress, "cost": cost}, indent=2))
+                                                  "summary": summary, "cases": cases, "progress": progress, "cost": cost}, indent=2), encoding='utf-8')
     print(f"\nSaved {out.relative_to(ROOT)}/ (images + results.json)")
 
 

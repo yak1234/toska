@@ -19,6 +19,6 @@ class BrushControlsTests(unittest.TestCase):
         with self.assertRaises(ValueError): control_changes({'unknown':.5},self.props)
     def test_new_commands_are_exposed_over_http(self):
         import ast
-        tree=ast.parse((Path(__file__).resolve().parents[1]/'krita-plugin/kritamcp/__init__.py').read_text())
+        tree=ast.parse((Path(__file__).resolve().parents[1]/'krita-plugin/kritamcp/__init__.py').read_text(encoding='utf-8'))
         allowed=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='ALL_COMMANDS' for t in n.targets))
         self.assertTrue({'brush_controls','brush_probe','selection','curve_stroke','compare_region','duplicate_document','layer_settings','duplicate_layer','move_layer','modify_selection'} <= set(allowed))

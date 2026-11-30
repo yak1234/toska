@@ -32,7 +32,7 @@ AGENT = 'krita_creative_agent'
 # right area), so every docker id Krita ships is listed: the stock Default workspace's ids and the ids kritarc knows.
 def hidden_dockers():
     names = {n for n in state_names(state_of(DEFAULT)) if n not in TOOLBARS}
-    names |= set(re.findall(r'^\[(?:krita|MainWindow)\]\[DockWidget (.+)\]$', KRITARC.read_text(), re.M))
+    names |= set(re.findall(r'^\[(?:krita|MainWindow)\]\[DockWidget (.+)\]$', KRITARC.read_text(encoding='utf-8'), re.M))
     return sorted(names | set(python_docker_ids()))
 
 
@@ -40,7 +40,7 @@ def python_docker_ids():
     """Every docker id the bundled Python plugins register (plugins/python, DockWidgetFactory("id", ...) or a DOCKER_ID constant)."""
     ids = set()
     for path in (ROOT / 'plugins/python').rglob('*.py'):
-        text = path.read_text(errors='replace')
+        text = path.read_text(errors='replace', encoding='utf-8')
         if 'DockWidgetFactory(' not in text:
             continue
         ids |= set(re.findall(r'DockWidgetFactory\(\s*["\']([^"\'{}]+)["\']', text))
@@ -67,7 +67,7 @@ def state_names(blob):
 
 
 def state_of(path):
-    text = Path(path).read_text()
+    text = Path(path).read_text(encoding='utf-8')
     return base64.b64decode(re.search(r'<state><!\[CDATA\[(.*?)\]\]', text, re.S).group(1))
 
 
@@ -133,17 +133,17 @@ def build_state():
 def main():
     blob = build_state()
     if '--check' in sys.argv:                       # reproducibility: the committed blob is what this script builds
-        same = blob == state_of(OUT) and base64.b64encode(blob).decode() in KRITARC.read_text()
+        same = blob == state_of(OUT) and base64.b64encode(blob).decode() in KRITARC.read_text(encoding='utf-8')
         print('same' if same else 'DIFFERENT: run agent/make_agent_workspace.py')
         sys.exit(0 if same else 1)
     head = '<Workspace version="1" name="%s">\n    <state><![CDATA[%s]]></state>\n</Workspace>\n'
-    OUT.write_text(head % (NAME, base64.b64encode(blob).decode()))
-    text = KRITARC.read_text()
+    OUT.write_text(head % (NAME, base64.b64encode(blob).decode()), encoding='utf-8')
+    text = KRITARC.read_text(encoding='utf-8')
     state_line = 'State=' + base64.b64encode(blob).decode()
     text, count = re.subn(r'(?m)^(\[MainWindow\]\n)State=.*$', lambda m: m.group(1) + state_line, text)
     if count != 1:
         sys.exit('kritarc has no single [MainWindow] State line')
-    KRITARC.write_text(text)
+    KRITARC.write_text(text, encoding='utf-8')
     print('wrote', OUT, len(blob), 'bytes;', sorted(state_names(blob)))
 
 

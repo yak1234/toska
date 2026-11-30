@@ -12,7 +12,7 @@ SOURCE = pathlib.Path(__file__).resolve().parents[2] / 'krita-mcp/krita-plugin/k
 
 
 def write(folder, name, body):
-    with open(os.path.join(folder, name + '.py'), 'w') as stream:
+    with open(os.path.join(folder, name + '.py'), 'w', encoding='utf-8') as stream:
         stream.write(textwrap.dedent(body))
 
 

@@ -31,7 +31,7 @@ class PanelTextTests(unittest.TestCase):
     ALLOWED = ("'Krita paintings (*.kra)'",)
 
     def test_no_artist_visible_string_in_the_panel_hardcodes_krita(self):
-        source = (PLUGIN / 'creative_docker.py').read_text()
+        source = (PLUGIN / 'creative_docker.py').read_text(encoding='utf-8')
         shown = re.compile(r"(setText|setToolTip|setPlaceholderText|setWindowTitle|setStatusTip|QLabel|QPushButton|RuntimeError)\(([^\n]*)")
         offenders = []
         for number, line in enumerate(source.splitlines(), 1):

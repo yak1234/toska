@@ -30,7 +30,7 @@ AUDIT_CHECKS_MS = (300, 1500)
 
 def load_actions(path=None):
     try:
-        with open(path or ACTIONS_PATH) as stream:
+        with open(path or ACTIONS_PATH, encoding='utf-8') as stream:
             table = json.load(stream)
     except (OSError, ValueError):
         return {}

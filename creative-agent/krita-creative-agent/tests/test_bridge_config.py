@@ -19,7 +19,7 @@ class BridgePortTests(unittest.TestCase):
         self.config = os.path.join(folder.name, 'creative-agent-config.json')
 
     def write(self, settings):
-        with open(self.config, 'w') as stream:
+        with open(self.config, 'w', encoding='utf-8') as stream:
             stream.write(settings if isinstance(settings, str) else json.dumps(settings))
 
     def test_stock_krita_without_a_config_keeps_5678(self):
@@ -53,14 +53,14 @@ class OutputDirTests(unittest.TestCase):
         self.assertEqual(bridge_config.output_dir({'KRITA_MCP_OUTPUT': '/exports'}, 'KritaAgent'), '/exports/KritaAgent')
 
     def test_the_plugin_exports_there(self):
-        init = (PLUGIN / '__init__.py').read_text()
+        init = (PLUGIN / '__init__.py').read_text(encoding='utf-8')
         self.assertIn('CANVAS_OUTPUT_DIR = output_dir(os.environ, QCoreApplication.organizationName())', init)
-        self.assertNotIn("'~/krita-mcp-output'", (PLUGIN / 'precision_tools.py').read_text())
+        self.assertNotIn("'~/krita-mcp-output'", (PLUGIN / 'precision_tools.py').read_text(encoding='utf-8'))
 
 
 class PluginWiringTests(unittest.TestCase):
     def test_the_bridge_starts_on_the_running_apps_port(self):
-        tree = ast.parse((PLUGIN / '__init__.py').read_text())
+        tree = ast.parse((PLUGIN / '__init__.py').read_text(encoding='utf-8'))
         functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
         port = ast.unparse(functions['server_port'])
         self.assertIn('bridge_port(', port); self.assertIn('creative-agent-config.json', port)

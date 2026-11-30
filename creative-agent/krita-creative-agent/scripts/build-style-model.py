@@ -57,7 +57,7 @@ def main(out_dir):
     data = path.read_bytes()
     report = {'graph': GRAPH, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'tile': TILE,
               'outputs': [list(g.shape) for g in got], 'largest_relative_difference_from_pytorch': worst, 'source': 'timm/vgg19.tv_in1k'}
-    (out / 'build.json').write_text(json.dumps(report, indent=1) + '\n')
+    (out / 'build.json').write_text(json.dumps(report, indent=1) + '\n', encoding='utf-8')
     print(json.dumps(report))
 
 

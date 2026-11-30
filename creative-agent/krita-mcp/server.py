@@ -21,7 +21,7 @@ def krita_url(environ=os.environ) -> str:
     if environ.get("KRITA_URL"):
         return environ["KRITA_URL"]
     try:
-        with open(environ["KRITA_CREATIVE_CONFIG"]) as stream:
+        with open(environ["KRITA_CREATIVE_CONFIG"], encoding='utf-8') as stream:
             return str(json.load(stream)["bridge_url"])
     except (KeyError, OSError, ValueError, TypeError):
         return "http://localhost:5678"

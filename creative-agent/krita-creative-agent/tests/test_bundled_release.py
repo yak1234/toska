@@ -32,12 +32,12 @@ def make_release(root, extra_files=None, build_id=BUILD_ID, built_at='2026-10-19
         if name.startswith('companion/'):
             path = bundled / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            path.write_text(text, encoding='utf-8')
         manifest_files[name] = hashlib.sha256(text.encode()).hexdigest()
     manifest = {'version': '1.0.0', 'protocol_version': 2, 'build_id': build_id,
                 'node_runtime': {'version': '22.23.2', 'archives': {}}, 'files': manifest_files, **(manifest_extra or {})}
-    (bundled / 'release-manifest.json').write_text(json.dumps(manifest))
-    (bundled / 'bundle-info.json').write_text(json.dumps({'built_at': built_at}))
+    (bundled / 'release-manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    (bundled / 'bundle-info.json').write_text(json.dumps({'built_at': built_at}), encoding='utf-8')
     return bundled, manifest
 
 
@@ -72,7 +72,7 @@ class BundledReleaseTests(unittest.TestCase):
         self.assertIsNone(bundled_release.bundled_dir(dev))
         # the AppData folder of build copies has another name, so a dev layout can never mistake it for the bundle
         (self.root / 'x' / 'creative-agent' / 'companion').mkdir(parents=True)
-        (self.root / 'x' / 'creative-agent' / 'release-manifest.json').write_text('{}')
+        (self.root / 'x' / 'creative-agent' / 'release-manifest.json').write_text('{}', encoding='utf-8')
         (self.root / 'x' / 'a' / 'b' / 'kritamcp').mkdir(parents=True)
         self.assertIsNone(bundled_release.bundled_dir(self.root / 'x' / 'a' / 'b' / 'kritamcp'))
 
@@ -85,10 +85,10 @@ class BundledReleaseTests(unittest.TestCase):
         plugin = self.root / 'checkout' / 'kritamcp'
         plugin.mkdir(parents=True)
         self.app_data.mkdir(parents=True)
-        (self.app_data / bundled_release.CONFIG_NAME).write_text('{}')
+        (self.app_data / bundled_release.CONFIG_NAME).write_text('{}', encoding='utf-8')
         self.assertEqual(bundled_release.resolve_config(plugin, self.app_data), str(self.app_data / bundled_release.CONFIG_NAME),
                          'no plugin-folder config (the packaged app): the AppData one')
-        (plugin / bundled_release.CONFIG_NAME).write_text('{}')
+        (plugin / bundled_release.CONFIG_NAME).write_text('{}', encoding='utf-8')
         self.assertEqual(bundled_release.resolve_config(plugin, self.app_data), str(plugin / bundled_release.CONFIG_NAME),
                          'dev fork and install.py --krita fork write one next to the plugin: it wins')
         (self.app_data / bundled_release.CONFIG_NAME).unlink()
@@ -101,11 +101,11 @@ class BundledReleaseTests(unittest.TestCase):
     def test_first_use_copies_the_companion_and_writes_the_config(self):
         config = self.install()
         self.assertEqual(config, self.config_file)
-        self.assertEqual((self.release() / 'companion' / 'src' / 'main.mjs').read_text(), 'console.log(1)\n')
+        self.assertEqual((self.release() / 'companion' / 'src' / 'main.mjs').read_text(encoding='utf-8'), 'console.log(1)\n')
         self.assertTrue((self.release() / 'release-manifest.json').is_file())
         self.assertTrue((self.release() / bundled_release.COMPLETE).is_file())
         self.assertFalse((self.release() / 'plugin').exists())                       # only the companion is copied out
-        settings = json.loads(config.read_text())
+        settings = json.loads(config.read_text(encoding='utf-8'))
         self.assertEqual(settings['companion'], str(self.release() / 'companion' / 'src' / 'main.mjs'))
         self.assertEqual(settings['node_runtimes'], str(self.runtimes))
         self.assertEqual(settings['node_runtime']['version'], '22.23.2')
@@ -119,10 +119,10 @@ class BundledReleaseTests(unittest.TestCase):
 
     def test_it_is_idempotent_and_an_existing_complete_install_is_left_alone(self):
         self.install()
-        (self.release() / 'companion' / 'src' / 'main.mjs').write_text('local edit')
+        (self.release() / 'companion' / 'src' / 'main.mjs').write_text('local edit', encoding='utf-8')
         before = self.config_file.stat().st_mtime_ns
         self.install()
-        self.assertEqual((self.release() / 'companion' / 'src' / 'main.mjs').read_text(), 'local edit')
+        self.assertEqual((self.release() / 'companion' / 'src' / 'main.mjs').read_text(encoding='utf-8'), 'local edit')
         self.assertEqual(self.config_file.stat().st_mtime_ns, before)
 
     def test_the_bundle_is_hashed_only_when_installing(self):
@@ -138,25 +138,25 @@ class BundledReleaseTests(unittest.TestCase):
         self.assertEqual(len(calls), 1, 'verified once, when copying; a later Start press reads the manifest only')
 
     def test_a_tampered_file_extra_file_or_manifest_is_refused_and_nothing_is_installed(self):
-        (self.bundled / 'companion' / 'src' / 'main.mjs').write_text('tampered')
+        (self.bundled / 'companion' / 'src' / 'main.mjs').write_text('tampered', encoding='utf-8')
         with self.assertRaises(bundled_release.BundledReleaseError):
             self.install()
         self.assertFalse((self.app_data / 'creative-agent').exists() and any((self.app_data / 'creative-agent').iterdir()))
         self.assertFalse(self.config_file.exists())
-        (self.bundled / 'companion' / 'src' / 'main.mjs').write_text('console.log(1)\n')
-        (self.bundled / 'companion' / 'extra.js').write_text('x')                        # not in the manifest
+        (self.bundled / 'companion' / 'src' / 'main.mjs').write_text('console.log(1)\n', encoding='utf-8')
+        (self.bundled / 'companion' / 'extra.js').write_text('x', encoding='utf-8')                        # not in the manifest
         with self.assertRaises(bundled_release.BundledReleaseError):
             self.install()
         (self.bundled / 'companion' / 'extra.js').unlink()
-        (self.bundled / 'release-manifest.json').write_text('{not json')
+        (self.bundled / 'release-manifest.json').write_text('{not json', encoding='utf-8')
         with self.assertRaises(bundled_release.BundledReleaseError):
             self.install()
 
     def test_a_manifest_entry_that_climbs_out_of_the_companion_folder_is_refused(self):
-        (self.root / 'secret.txt').write_text('outside')
-        manifest = json.loads((self.bundled / 'release-manifest.json').read_text())
+        (self.root / 'secret.txt').write_text('outside', encoding='utf-8')
+        manifest = json.loads((self.bundled / 'release-manifest.json').read_text(encoding='utf-8'))
         manifest['files']['companion/../../../secret.txt'] = hashlib.sha256(b'outside').hexdigest()
-        (self.bundled / 'release-manifest.json').write_text(json.dumps(manifest))
+        (self.bundled / 'release-manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
         with self.assertRaises(bundled_release.BundledReleaseError):
             self.install()
         self.assertFalse(self.config_file.exists())
@@ -186,52 +186,52 @@ class BundledReleaseTests(unittest.TestCase):
     def test_a_copy_without_its_completion_marker_is_broken_and_replaced(self):
         broken = self.release()
         (broken / 'companion' / 'src').mkdir(parents=True)
-        (broken / 'companion' / 'src' / 'main.mjs').write_text('half a file')
+        (broken / 'companion' / 'src' / 'main.mjs').write_text('half a file', encoding='utf-8')
         self.install()
-        self.assertEqual((self.release() / 'companion' / 'src' / 'main.mjs').read_text(), 'console.log(1)\n')
+        self.assertEqual((self.release() / 'companion' / 'src' / 'main.mjs').read_text(encoding='utf-8'), 'console.log(1)\n')
         self.assertTrue((self.release() / bundled_release.COMPLETE).is_file())
 
     def test_old_build_copies_and_leftovers_are_pruned_but_never_the_one_in_use_or_data(self):
         old = self.app_data / 'creative-agent' / hashlib.sha256(b'old').hexdigest()
         (old / 'companion').mkdir(parents=True)
-        (old / 'companion' / 'x').write_text('x')
+        (old / 'companion' / 'x').write_text('x', encoding='utf-8')
         (self.app_data / 'creative-agent' / 'data').mkdir()
-        (self.app_data / 'creative-agent' / 'data' / 'chats.json').write_text('keep')
+        (self.app_data / 'creative-agent' / 'data' / 'chats.json').write_text('keep', encoding='utf-8')
         stale = self.app_data / 'creative-agent' / '.release-abc'
         stale.mkdir()
         recent = self.app_data / 'creative-agent' / '.release-fresh'
         recent.mkdir()
         old_config_temp = self.app_data / '.config-xyz'
-        old_config_temp.write_text('x')
+        old_config_temp.write_text('x', encoding='utf-8')
         day_ago = time.time() - 2 * 86400
         for path in (stale, old_config_temp):
             os.utime(path, (day_ago, day_ago))
         self.install()
         names = sorted(p.name for p in (self.app_data / 'creative-agent').iterdir())
         self.assertEqual(names, sorted(['data', '.release-fresh', self.manifest['build_id']]))   # old build and the day-old stage are gone
-        self.assertEqual((self.app_data / 'creative-agent' / 'data' / 'chats.json').read_text(), 'keep')
+        self.assertEqual((self.app_data / 'creative-agent' / 'data' / 'chats.json').read_text(encoding='utf-8'), 'keep')
         self.assertFalse(old_config_temp.exists())
         self.assertTrue(self.release().is_dir())
 
     def test_a_build_folder_an_unmanaged_config_still_points_at_is_not_pruned(self):
         old = self.app_data / 'creative-agent' / hashlib.sha256(b'old').hexdigest()
         (old / 'companion' / 'src').mkdir(parents=True)
-        (old / 'companion' / 'src' / 'main.mjs').write_text('theirs')
+        (old / 'companion' / 'src' / 'main.mjs').write_text('theirs', encoding='utf-8')
         self.config_file.parent.mkdir(parents=True, exist_ok=True)
-        self.config_file.write_text(json.dumps({'companion': str(old / 'companion' / 'src' / 'main.mjs')}))
+        self.config_file.write_text(json.dumps({'companion': str(old / 'companion' / 'src' / 'main.mjs')}), encoding='utf-8')
         self.install()
         self.assertTrue(old.is_dir())
 
     # -- the config (I2, I4, M4)
     def test_a_config_the_artist_or_the_installer_made_is_not_replaced(self):
         self.app_data.mkdir(parents=True)
-        self.config_file.write_text(json.dumps({'companion': '/their/main.mjs', 'build_id': 'old'}))
+        self.config_file.write_text(json.dumps({'companion': '/their/main.mjs', 'build_id': 'old'}), encoding='utf-8')
         self.install()
-        self.assertEqual(json.loads(self.config_file.read_text())['companion'], '/their/main.mjs')
+        self.assertEqual(json.loads(self.config_file.read_text(encoding='utf-8'))['companion'], '/their/main.mjs')
 
     def test_an_unreadable_config_is_left_alone_and_reported_by_name(self):
         self.app_data.mkdir(parents=True)
-        self.config_file.write_text(json.dumps({'companion': '/their/main.mjs'}))
+        self.config_file.write_text(json.dumps({'companion': '/their/main.mjs'}), encoding='utf-8')
         self.config_file.chmod(0)
         try:
             with self.assertRaises(bundled_release.BundledReleaseError) as raised:
@@ -239,16 +239,16 @@ class BundledReleaseTests(unittest.TestCase):
             self.assertIn('creative-agent-config.json', str(raised.exception))
         finally:
             self.config_file.chmod(0o600)
-        self.assertEqual(json.loads(self.config_file.read_text())['companion'], '/their/main.mjs')   # not overwritten
+        self.assertEqual(json.loads(self.config_file.read_text(encoding='utf-8'))['companion'], '/their/main.mjs')   # not overwritten
 
     def test_a_corrupt_or_empty_config_gets_a_message_that_names_the_file(self):
         self.app_data.mkdir(parents=True)
         for text in ('', '{not json', '[1, 2]'):
-            self.config_file.write_text(text)
+            self.config_file.write_text(text, encoding='utf-8')
             with self.assertRaises(bundled_release.BundledReleaseError) as raised:
                 bundled_release.load_config(self.config_file)
             self.assertIn('creative-agent-config.json', str(raised.exception))
-        self.config_file.write_text('{"companion": "x"}')
+        self.config_file.write_text('{"companion": "x"}', encoding='utf-8')
         self.assertEqual(bundled_release.load_config(self.config_file), {'companion': 'x'})
         with self.assertRaises(bundled_release.BundledReleaseError) as raised:
             bundled_release.load_config(self.app_data / 'nothing-here.json')
@@ -256,13 +256,13 @@ class BundledReleaseTests(unittest.TestCase):
 
     def test_a_newer_build_updates_what_it_owns_and_keeps_everything_else(self):
         self.install()
-        settings = json.loads(self.config_file.read_text())
+        settings = json.loads(self.config_file.read_text(encoding='utf-8'))
         settings.update({'paintings_dir': '/Volumes/Art/paintings', 'project_root': '/Volumes/Art/paintings', 'bridge_url': 'http://127.0.0.1:6000',
                          'model_idle_timeout_ms': 5, 'something_new': {'a': 1}})
-        self.config_file.write_text(json.dumps(settings))
+        self.config_file.write_text(json.dumps(settings), encoding='utf-8')
         self.replace_release(BUILD_ID_2, '2026-11-01T00:00:00Z')
         self.install()
-        updated = json.loads(self.config_file.read_text())
+        updated = json.loads(self.config_file.read_text(encoding='utf-8'))
         self.assertEqual(updated['build_id'], BUILD_ID_2)
         self.assertIn(BUILD_ID_2, updated['companion'])
         self.assertEqual(updated['built_at'], '2026-11-01T00:00:00Z')
@@ -275,27 +275,27 @@ class BundledReleaseTests(unittest.TestCase):
     def test_an_older_app_opened_after_a_newer_one_does_not_flip_the_config_back(self):
         self.replace_release(BUILD_ID_2, '2026-11-01T00:00:00Z')
         self.install()
-        before = self.config_file.read_text()
+        before = self.config_file.read_text(encoding='utf-8')
         newer_mtime = self.config_file.stat().st_mtime_ns
         self.replace_release(BUILD_ID, '2026-10-19T12:00:00Z')                           # the older app starts
         self.install()
-        self.assertEqual(self.config_file.read_text(), before)
+        self.assertEqual(self.config_file.read_text(encoding='utf-8'), before)
         self.assertEqual(self.config_file.stat().st_mtime_ns, newer_mtime)
         self.assertTrue(self.release(BUILD_ID_2).is_dir(), 'the newer copy it points at is kept')
 
     def test_a_config_from_before_build_times_is_treated_as_older(self):
         self.install()
-        settings = json.loads(self.config_file.read_text())
+        settings = json.loads(self.config_file.read_text(encoding='utf-8'))
         del settings['built_at']
-        self.config_file.write_text(json.dumps(settings))
+        self.config_file.write_text(json.dumps(settings), encoding='utf-8')
         self.replace_release(BUILD_ID_2, '2020-01-01T00:00:00Z')
         self.install()
-        self.assertEqual(json.loads(self.config_file.read_text())['build_id'], BUILD_ID_2)
+        self.assertEqual(json.loads(self.config_file.read_text(encoding='utf-8'))['build_id'], BUILD_ID_2)
 
     def test_the_paintings_folder_can_be_given_and_is_made(self):
         folder = self.root / 'paintings here'
         config = self.install(paintings_dir=folder)
-        self.assertEqual(json.loads(config.read_text())['paintings_dir'], str(folder))
+        self.assertEqual(json.loads(config.read_text(encoding='utf-8'))['paintings_dir'], str(folder))
         self.assertTrue(folder.is_dir())
 
 
@@ -320,11 +320,11 @@ class StaleProfileCopyTests(unittest.TestCase):
                            'chats/deep/companion.lock': 'x'}.items():
             path = self.old_data / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            path.write_text(text, encoding='utf-8')
 
     def old_config(self, where, data_dir=None):
         (where).mkdir(parents=True, exist_ok=True)
-        (where / bundled_release.CONFIG_NAME).write_text(json.dumps({'data_dir': str(data_dir or self.old_data), 'companion': '/old/main.mjs'}))
+        (where / bundled_release.CONFIG_NAME).write_text(json.dumps({'data_dir': str(data_dir or self.old_data), 'companion': '/old/main.mjs'}), encoding='utf-8')
 
     def shadowed(self, name='pykrita-shadowed-2026-10-20'):
         return self.app_data / 'krita' / name / 'kritamcp'
@@ -333,7 +333,7 @@ class StaleProfileCopyTests(unittest.TestCase):
         return bundled_release.ensure_installed(self.bundled, self.app_data, self.runtimes, self.runtimes / 'node')
 
     def tree(self, root):
-        return {str(p.relative_to(root)): p.read_text() for p in sorted(pathlib.Path(root).rglob('*')) if p.is_file()}
+        return {str(p.relative_to(root)): p.read_text(encoding='utf-8') for p in sorted(pathlib.Path(root).rglob('*')) if p.is_file()}
 
     def test_the_data_of_the_moved_copy_is_copied_not_moved_and_the_runtime_files_are_skipped(self):
         self.make_old_data()
@@ -343,7 +343,7 @@ class StaleProfileCopyTests(unittest.TestCase):
         self.assertEqual(self.tree(self.old_data), before)                       # the original is exactly as it was
         copied = self.tree(self.new_data)
         self.assertEqual(copied, {k: v for k, v in before.items() if not k.endswith(('companion.lock', 'active-session.json'))})
-        self.assertEqual(json.loads(self.config_file.read_text())['data_dir'], str(self.new_data))
+        self.assertEqual(json.loads(self.config_file.read_text(encoding='utf-8'))['data_dir'], str(self.new_data))
         note = bundled_release.carried_data_note(self.app_data)
         self.assertEqual((note['result'], note['from'], note['to']), ('copied', str(self.old_data), str(self.new_data)))
         self.assertEqual(sorted(p.name for p in (self.app_data / 'creative-agent').iterdir()),
@@ -353,7 +353,7 @@ class StaleProfileCopyTests(unittest.TestCase):
         self.make_old_data()
         other = self.root / 'other' / 'data'
         (other / 'chats').mkdir(parents=True)
-        (other / 'chats' / 'x.json').write_text('older')
+        (other / 'chats' / 'x.json').write_text('older', encoding='utf-8')
         self.old_config(self.shadowed(), other)
         self.old_config(self.app_data / 'krita' / 'pykrita' / 'kritamcp')
         self.install()
@@ -371,7 +371,7 @@ class StaleProfileCopyTests(unittest.TestCase):
         self.make_old_data()
         self.old_config(self.shadowed())
         self.new_data.mkdir(parents=True)
-        (self.new_data / 'mine.json').write_text('new')
+        (self.new_data / 'mine.json').write_text('new', encoding='utf-8')
         self.install()
         self.assertEqual(self.tree(self.new_data), {'mine.json': 'new'})                      # never merged into, never replaced
         self.assertIsNone(bundled_release.carried_data_note(self.app_data))
@@ -386,18 +386,18 @@ class StaleProfileCopyTests(unittest.TestCase):
         self.make_old_data()
         self.old_config(self.shadowed())
         self.install()
-        (self.old_data / 'chats' / 'two.json').write_text('later')
+        (self.old_data / 'chats' / 'two.json').write_text('later', encoding='utf-8')
         self.install()
         self.assertNotIn('chats/two.json', self.tree(self.new_data))
 
     def test_damaged_or_odd_old_configs_are_ignored(self):
         self.make_old_data()
         (self.shadowed()).mkdir(parents=True)
-        (self.shadowed() / bundled_release.CONFIG_NAME).write_text('{nope')
+        (self.shadowed() / bundled_release.CONFIG_NAME).write_text('{nope', encoding='utf-8')
         for value in (None, 7, '', [], {}):
             folder = self.shadowed('pykrita-shadowed-2026-10-1%d' % len(str(value)))
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / bundled_release.CONFIG_NAME).write_text(json.dumps({'data_dir': value}))
+            (folder / bundled_release.CONFIG_NAME).write_text(json.dumps({'data_dir': value}), encoding='utf-8')
         self.install()                                                                        # does not raise
         self.assertFalse(self.new_data.exists())
 
@@ -407,7 +407,7 @@ class StaleProfileCopyTests(unittest.TestCase):
         self.install()
         self.assertFalse(self.new_data.exists())
         file = self.root / 'a-file'
-        file.write_text('x')
+        file.write_text('x', encoding='utf-8')
         self.old_config(self.shadowed('pykrita-shadowed-2026-10-21'), file)
         self.install()
         self.assertFalse(self.new_data.exists())
@@ -440,7 +440,7 @@ class StaleProfileCopyTests(unittest.TestCase):
         self.make_old_data()
         crowded = self.root / 'bigdir'
         (crowded / 'data').mkdir(parents=True)
-        (crowded / 'data' / 'records.sqlite').write_text('x')
+        (crowded / 'data' / 'records.sqlite').write_text('x', encoding='utf-8')
         (crowded / 'data' / 'chats').mkdir()
         looks_ok_but_named = self.root / 'notes'
         (looks_ok_but_named / 'chats').mkdir(parents=True)
@@ -461,7 +461,7 @@ class StaleProfileCopyTests(unittest.TestCase):
     def test_a_folder_that_is_not_data_by_content_is_not_copied(self):
         empty = self.root / 'x' / 'data'
         empty.mkdir(parents=True)
-        (empty / 'photo.png').write_text('x')
+        (empty / 'photo.png').write_text('x', encoding='utf-8')
         self.old_config(self.shadowed(), empty)
         self.install()
         self.assertFalse(self.new_data.exists())
@@ -507,7 +507,7 @@ class StaleProfileCopyTests(unittest.TestCase):
         self.make_old_data()
         folder = self.shadowed()
         folder.mkdir(parents=True)
-        (folder / 'build-info.json').write_text(json.dumps({'build_id': 'ec6fec2c' + '0' * 56}))
+        (folder / 'build-info.json').write_text(json.dumps({'build_id': 'ec6fec2c' + '0' * 56}), encoding='utf-8')
         self.old_config(folder)
         self.install()
         lines = bundled_release.shadow_notices(self.app_data)
@@ -527,17 +527,17 @@ class StaleProfileCopyTests(unittest.TestCase):
     def test_a_plugin_running_from_the_profile_while_the_app_has_its_own_is_reported(self):
         app_plugin = self.root / 'Toska.app' / 'Contents' / 'Resources' / 'krita' / 'pykrita' / 'kritamcp'
         app_plugin.mkdir(parents=True)
-        (app_plugin / '__init__.py').write_text('x')
-        (app_plugin / 'build-info.json').write_text(json.dumps({'build_id': 'b' * 64}))
+        (app_plugin / '__init__.py').write_text('x', encoding='utf-8')
+        (app_plugin / 'build-info.json').write_text(json.dumps({'build_id': 'b' * 64}), encoding='utf-8')
         profile_plugin = self.app_data / 'krita' / 'pykrita' / 'kritamcp'
         profile_plugin.mkdir(parents=True)
-        (profile_plugin / 'build-info.json').write_text(json.dumps({'build_id': 'a' * 64}))
+        (profile_plugin / 'build-info.json').write_text(json.dumps({'build_id': 'a' * 64}), encoding='utf-8')
         text = bundled_release.profile_plugin_notice(profile_plugin, self.app_data, app_plugin)
         self.assertIn('aaaaaaaaaaaa', text)
         self.assertIn('bbbbbbbbbbbb', text)
         self.assertIn('profile', text)
         self.assertIsNone(bundled_release.profile_plugin_notice(app_plugin, self.app_data, app_plugin))        # running the app's own
-        (profile_plugin / 'build-info.json').write_text(json.dumps({'build_id': 'b' * 64}))
+        (profile_plugin / 'build-info.json').write_text(json.dumps({'build_id': 'b' * 64}), encoding='utf-8')
         self.assertIsNone(bundled_release.profile_plugin_notice(profile_plugin, self.app_data, app_plugin))    # same build: no shadow
         self.assertIsNone(bundled_release.profile_plugin_notice(profile_plugin, None, app_plugin))             # stock Krita
         self.assertIsNone(bundled_release.profile_plugin_notice(profile_plugin, self.app_data, self.root / 'none'))   # no app plugin

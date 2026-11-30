@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[2] / 'krita-mcp/krita-plugin/kritamcp/creative_tools.py'
-tree = ast.parse(SOURCE.read_text())
+tree = ast.parse(SOURCE.read_text(encoding='utf-8'))
 helper = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'merge_pass_record_error')
 namespace = {}
 exec(compile(ast.Module(body=[helper], type_ignores=[]), str(SOURCE), 'exec'), namespace)
@@ -23,7 +23,7 @@ class PassRecordError(unittest.TestCase):
         self.assertEqual(merged, {'status': 'partial', 'error_code': 'partial_change', 'error': 'Pass record could not be saved: disk full'})
 
     def test_removed_contribution_is_not_recorded(self):
-        source = SOURCE.read_text()
+        source = SOURCE.read_text(encoding='utf-8')
         self.assertIn("result.pop('layer_id', None); result.pop('group_id', None)", source)
         self.assertIn("if result.get('contribution_removed'): layer_id = None", source)
 

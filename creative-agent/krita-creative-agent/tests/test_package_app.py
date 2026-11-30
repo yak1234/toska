@@ -42,7 +42,7 @@ def run(*command, **kwargs):
 
 def compile_c(directory, name, source, *flags):
     path = pathlib.Path(directory) / (name + '.c')
-    path.write_text(source)
+    path.write_text(source, encoding='utf-8')
     out = pathlib.Path(directory) / name
     # clang leaves an empty krita-XXXXXX / u-XXXXXX folder in $TMPDIR when it builds a universal binary: keep it in the test's own folder
     scratch = pathlib.Path(directory) / '.cc-tmp'
@@ -204,7 +204,7 @@ class SigningTests(unittest.TestCase):
 
     def test_a_changed_file_breaks_the_seal(self):
         self.fake.sign()
-        (self.fake.contents / 'Frameworks' / 'new-file.txt').write_text('x')
+        (self.fake.contents / 'Frameworks' / 'new-file.txt').write_text('x', encoding='utf-8')
         self.assertFalse(package_app.verify_signature(self.fake.app)[0])
 
     def test_nothing_is_run_from_a_bundle_whose_signature_is_invalid(self):
@@ -265,12 +265,12 @@ class LayoutTests(unittest.TestCase):
                      'Resources/krita-python-libs/PyKrita/krita.so', 'PlugIns/platforms/libqcocoa.dylib', 'PlugIns/kritapykrita.so',
                      'Frameworks/Python.framework/Versions/3.13/lib/x', 'Frameworks/QtCore.framework/Versions/A/QtCore'):
             (contents / path).parent.mkdir(parents=True, exist_ok=True)
-            (contents / path).write_text('x')
+            (contents / path).write_text('x', encoding='utf-8')
         release = pathlib.Path(root) / 'rel'
         bundled, manifest = make_release(release, extra_files=onnx_files(onnx))          # a valid companion in Resources/creative-agent
         shutil.copytree(bundled, contents / 'Resources' / 'creative-agent-bundle')
         (contents / 'Resources/krita/pykrita/kritamcp/build-info.json').write_text(
-            json.dumps({'build_id': manifest['build_id'], 'protocol_version': manifest.get('protocol_version', 2)}))
+            json.dumps({'build_id': manifest['build_id'], 'protocol_version': manifest.get('protocol_version', 2)}), encoding='utf-8')
         os.symlink('3.13', contents / 'Frameworks/Python.framework/Versions/Current')
         os.symlink('Resources', contents / 'share')
         os.symlink('Resources/etc', contents / 'etc')
@@ -292,7 +292,7 @@ class LayoutTests(unittest.TestCase):
             self.assertIn('Contents/share should be a symlink to Resources', problems)
             self.assertIn("CFBundleIdentifier is 'org.krita'", problems)
             self.assertIn('no KritaAgentBuild', problems)
-            (bundle / 'Contents/Resources/creative-agent-bundle/companion/src/main.mjs').write_text('tampered')   # the companion must match its manifest
+            (bundle / 'Contents/Resources/creative-agent-bundle/companion/src/main.mjs').write_text('tampered', encoding='utf-8')   # the companion must match its manifest
             self.assertIn('the bundled companion', ' | '.join(package_app.layout_problems(bundle)))
 
     def test_a_plugin_that_does_not_carry_the_companions_build_id_is_a_problem(self):
@@ -302,7 +302,7 @@ class LayoutTests(unittest.TestCase):
             bundle = self.make_complete(root)
             info = bundle / 'Contents/Resources/krita/pykrita/kritamcp/build-info.json'
             self.assertEqual(package_app.layout_problems(bundle), [])
-            info.write_text(json.dumps({'build_id': 'f' * 64, 'protocol_version': 2}))
+            info.write_text(json.dumps({'build_id': 'f' * 64, 'protocol_version': 2}), encoding='utf-8')
             self.assertIn('plugin build id', ' | '.join(package_app.layout_problems(bundle)))
             info.unlink()
             self.assertIn('plugin build id', ' | '.join(package_app.layout_problems(bundle)))
@@ -341,10 +341,10 @@ class OnnxRuntimeReleaseTests(unittest.TestCase):
             modules = pathlib.Path(root) / 'node_modules'
             for name, text in onnx_files(('darwin/arm64', 'darwin/x64', 'linux/x64', 'linux/arm64', 'win32/x64')).items():
                 path = modules / name.removeprefix('companion/node_modules/')
-                path.parent.mkdir(parents=True, exist_ok=True); path.write_text(text)
-            (modules / 'onnxruntime-node/script').mkdir(); (modules / 'onnxruntime-node/script/install.js').write_text('downloads CUDA')
+                path.parent.mkdir(parents=True, exist_ok=True); path.write_text(text, encoding='utf-8')
+            (modules / 'onnxruntime-node/script').mkdir(); (modules / 'onnxruntime-node/script/install.js').write_text('downloads CUDA', encoding='utf-8')
             arm = modules / 'onnxruntime-node/bin/napi-v6/darwin/arm64'
-            (arm / 'libonnxruntime.1.30.0.dylib').write_text('binary libonnxruntime.1.dylib')           # npm ships the library twice, as two identical files
+            (arm / 'libonnxruntime.1.30.0.dylib').write_text('binary libonnxruntime.1.dylib', encoding='utf-8')           # npm ships the library twice, as two identical files
             companion = pathlib.Path(root) / 'companion'; companion.mkdir()
             kept = build_release.copy_onnxruntime(modules, companion, 'darwin', 'arm64')
             folders = sorted(str(p.relative_to(companion / 'node_modules/onnxruntime-node/bin/napi-v6')) for p in
@@ -391,13 +391,13 @@ class OnnxRuntimeReleaseTests(unittest.TestCase):
                 build_release.validate_upscale_worker(pathlib.Path(shutil.which('node')), companion)
 
     def test_the_release_names_the_architecture_its_node_reported(self):
-        text = (REPO / 'creative-agent' / 'krita-creative-agent' / 'scripts' / 'build-release.py').read_text()
+        text = (REPO / 'creative-agent' / 'krita-creative-agent' / 'scripts' / 'build-release.py').read_text(encoding='utf-8')
         self.assertNotIn("'architecture': 'any'", text)
         self.assertIn("'architecture': details['architecture']", text)
         self.assertNotIn('platform.machine()', text, 'the architecture comes from the pinned Node, not the machine (Rosetta)')
 
     def test_the_release_bundles_the_shape_worker_beside_the_companion(self):
-        text = (REPO / 'creative-agent' / 'krita-creative-agent' / 'scripts' / 'build-release.py').read_text()
+        text = (REPO / 'creative-agent' / 'krita-creative-agent' / 'scripts' / 'build-release.py').read_text(encoding='utf-8')
         self.assertIn("src/shapes/worker.ts", text)
         self.assertIn("src/shapes-worker.mjs", text)
         self.assertIn("src/upscale/worker.ts", text)
@@ -599,29 +599,29 @@ class ShadowingPluginTests(unittest.TestCase):
         if manifest:
             release = folder.parents[1] / 'creative-agent-bundle'
             release.mkdir(parents=True, exist_ok=True)
-            (release / 'release-manifest.json').write_text('{}')
+            (release / 'release-manifest.json').write_text('{}', encoding='utf-8')
         (folder / 'kritamcp').mkdir(parents=True)
-        (folder / 'kritamcp' / '__init__.py').write_text('bundled\n')
-        (folder / 'kritamcp.desktop').write_text('[Desktop Entry]\n')
+        (folder / 'kritamcp' / '__init__.py').write_text('bundled\n', encoding='utf-8')
+        (folder / 'kritamcp.desktop').write_text('[Desktop Entry]\n', encoding='utf-8')
         if info:
-            (folder / 'kritamcp' / 'build-info.json').write_text(json.dumps({'version': '1', 'build_id': build_id}))
+            (folder / 'kritamcp' / 'build-info.json').write_text(json.dumps({'version': '1', 'build_id': build_id}), encoding='utf-8')
         return folder
 
     def user_plugin(self, build_id='a' * 64, info=True, desktop=True):
         folder = self.user / 'kritamcp'
         folder.mkdir()
-        (folder / '__init__.py').write_text('old\n')
-        (folder / 'creative-agent-config.json').write_text('{"data_dir": "/old"}\n')
+        (folder / '__init__.py').write_text('old\n', encoding='utf-8')
+        (folder / 'creative-agent-config.json').write_text('{"data_dir": "/old"}\n', encoding='utf-8')
         if info:
-            (folder / 'build-info.json').write_text('{\n  "build_id" :  "%s"\n}\n' % build_id)
+            (folder / 'build-info.json').write_text('{\n  "build_id" :  "%s"\n}\n' % build_id, encoding='utf-8')
         if desktop:
-            (self.user / 'kritamcp.desktop').write_text('[Desktop Entry]\nName=old\n')
+            (self.user / 'kritamcp.desktop').write_text('[Desktop Entry]\nName=old\n', encoding='utf-8')
         return folder
 
     def other_plugin(self):
         (self.user / 'scripter').mkdir()
-        (self.user / 'scripter' / '__init__.py').write_text('theirs\n')
-        (self.user / 'scripter.desktop').write_text('[Desktop Entry]\nName=theirs\n')
+        (self.user / 'scripter' / '__init__.py').write_text('theirs\n', encoding='utf-8')
+        (self.user / 'scripter.desktop').write_text('[Desktop Entry]\nName=theirs\n', encoding='utf-8')
 
     def start(self, **extra):
         env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.home), 'CFFIXED_USER_HOME': str(self.home), **extra}
@@ -647,9 +647,9 @@ class ShadowingPluginTests(unittest.TestCase):
         self.assertRegex(names[0], r'^pykrita-shadowed-\d{4}-\d{2}-\d{2}$')
         moved = self.profile / names[0]
         self.assertEqual({str(p.relative_to(moved / 'kritamcp')): p.read_bytes() for p in (moved / 'kritamcp').rglob('*') if p.is_file()}, before)
-        self.assertEqual((moved / 'kritamcp.desktop').read_text(), '[Desktop Entry]\nName=old\n')
+        self.assertEqual((moved / 'kritamcp.desktop').read_text(encoding='utf-8'), '[Desktop Entry]\nName=old\n')
         self.assertEqual(sorted(p.name for p in moved.iterdir()), ['kritamcp', 'kritamcp.desktop'])
-        self.assertEqual((self.user / 'scripter' / '__init__.py').read_text(), 'theirs\n')          # another plugin: untouched
+        self.assertEqual((self.user / 'scripter' / '__init__.py').read_text(encoding='utf-8'), 'theirs\n')          # another plugin: untouched
         self.assertTrue((self.user / 'scripter.desktop').exists())
         self.assertIn('a' * 64, result.stderr)                                                          # logged, with the old build
         self.assertIn(names[0], result.stderr)
@@ -664,7 +664,7 @@ class ShadowingPluginTests(unittest.TestCase):
     def test_a_damaged_build_info_counts_as_no_build_id(self):
         self.bundle_plugin()
         old = self.user_plugin()
-        (old / 'build-info.json').write_text('{"build_id": "abc')
+        (old / 'build-info.json').write_text('{"build_id": "abc', encoding='utf-8')
         self.start()
         self.assertEqual(len(self.shadowed()), 1)
 
@@ -680,19 +680,19 @@ class ShadowingPluginTests(unittest.TestCase):
         self.bundle_plugin()
         checkout = self.root / 'checkout' / 'kritamcp'
         checkout.mkdir(parents=True)
-        (checkout / '__init__.py').write_text('dev\n')
+        (checkout / '__init__.py').write_text('dev\n', encoding='utf-8')
         os.symlink(checkout, self.user / 'kritamcp')                                                    # a developer's link
         before = self.snapshot()
         self.start()
         self.assertEqual(self.snapshot(), before)
         os.unlink(self.user / 'kritamcp')
-        (self.user / 'kritamcp').write_text('a file\n')
+        (self.user / 'kritamcp').write_text('a file\n', encoding='utf-8')
         before = self.snapshot()
         self.start()
         self.assertEqual(self.snapshot(), before)
         os.unlink(self.user / 'kritamcp')
         (self.user / 'kritamcp').mkdir()
-        (self.user / 'kritamcp' / 'notes.txt').write_text('no package\n')
+        (self.user / 'kritamcp' / 'notes.txt').write_text('no package\n', encoding='utf-8')
         before = self.snapshot()
         self.start()
         self.assertEqual(self.snapshot(), before)
@@ -728,7 +728,7 @@ class ShadowingPluginTests(unittest.TestCase):
         result = self.start()
         names = self.shadowed()
         self.assertEqual(len(names), 2)
-        ids = sorted(json.loads((self.profile / n / 'kritamcp' / 'build-info.json').read_text())['build_id'] for n in names)
+        ids = sorted(json.loads((self.profile / n / 'kritamcp' / 'build-info.json').read_text(encoding='utf-8'))['build_id'] for n in names)
         self.assertEqual(ids, ['1' * 64, '2' * 64])
         self.start()                                                                                    # nothing left to move
         self.assertEqual(self.shadowed(), names)
@@ -752,7 +752,7 @@ class ShadowingPluginTests(unittest.TestCase):
                 shutil.rmtree(self.root / 'Toska.app' / 'Contents' / 'Resources', ignore_errors=True)
                 folder = self.bundle_plugin(info=False)
                 if text is not None:
-                    (folder / 'kritamcp' / 'build-info.json').write_text(text)
+                    (folder / 'kritamcp' / 'build-info.json').write_text(text, encoding='utf-8')
                 shutil.rmtree(self.user, ignore_errors=True)
                 self.user.mkdir(parents=True)
                 self.user_plugin()
@@ -802,7 +802,7 @@ class ShadowingPluginTests(unittest.TestCase):
         self.start()
         self.assertEqual(self.snapshot(), before)                                # the app's id unreadable: nothing moves
         bundle.unlink()
-        bundle.write_text(json.dumps({'build_id': 'b' * 64, 'pad': 'x' * 70000}))
+        bundle.write_text(json.dumps({'build_id': 'b' * 64, 'pad': 'x' * 70000}), encoding='utf-8')
         self.start()
         self.assertEqual(self.snapshot(), before)                                # over 64 KB: not read, so no id, so nothing moves
 
@@ -847,7 +847,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         installed = self.target / 'Toska.app'
         self.assertTrue((installed / 'Contents/MacOS/krita').exists())
-        (installed / 'OLD-MARK').write_text('old')                                   # something only the old copy has
+        (installed / 'OLD-MARK').write_text('old', encoding='utf-8')                                   # something only the old copy has
         result = self.install('--to', self.target, self.fake.app)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((installed / 'OLD-MARK').exists())
@@ -864,7 +864,7 @@ class InstallScriptTests(unittest.TestCase):
             shutil.copy2(source / name, plugin / name)
         bundled, manifest = _helpers.make_release(resources.parent)
         if break_manifest:
-            (bundled / 'release-manifest.json').write_text('{ not json')
+            (bundled / 'release-manifest.json').write_text('{ not json', encoding='utf-8')
         self.fake.sign()
         return manifest['build_id']
 
@@ -882,7 +882,7 @@ class InstallScriptTests(unittest.TestCase):
         result = self.install('--to', self.target, self.fake.app)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.app_data() / 'creative-agent' / build_id / '.complete').is_file())
-        config = json.loads((self.app_data() / 'creative-agent-config.json').read_text())
+        config = json.loads((self.app_data() / 'creative-agent-config.json').read_text(encoding='utf-8'))
         self.assertEqual(config['build_id'], build_id)
         self.assertEqual(config['bridge_url'], 'http://127.0.0.1:5679')
         self.assertIn(build_id, result.stdout)
@@ -907,7 +907,7 @@ class InstallScriptTests(unittest.TestCase):
         (old / 'Contents').mkdir(parents=True)
         with open(old / 'Contents' / 'Info.plist', 'wb') as stream:
             plistlib.dump({'CFBundleIdentifier': 'local.kritaagent'}, stream)
-        (self.target / 'Notes.txt').write_text('mine')
+        (self.target / 'Notes.txt').write_text('mine', encoding='utf-8')
         result = self.install('--to', self.target, self.fake.app)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(p.name for p in self.target.iterdir()), ['Notes.txt', 'Toska.app'])   # one app with the bundle id
@@ -918,13 +918,13 @@ class InstallScriptTests(unittest.TestCase):
         system_old = self.make_old_app(self.system_apps)
         stock = self.system_apps / 'krita.app'
         (stock / 'Contents').mkdir(parents=True)
-        (stock / 'MARK').write_text('stock')
+        (stock / 'MARK').write_text('stock', encoding='utf-8')
         result = self.install('--to', self.target, self.fake.app)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.target / 'Toska.app').is_dir())
         self.assertFalse(user_old.exists())
         self.assertFalse(system_old.exists())
-        self.assertEqual((stock / 'MARK').read_text(), 'stock')                       # never the stock Krita
+        self.assertEqual((stock / 'MARK').read_text(encoding='utf-8'), 'stock')                       # never the stock Krita
 
     def test_the_old_app_in_another_folder_that_is_not_ours_stays(self):
         other = self.make_old_app(self.home / 'Applications', bundle_id='org.example.other')
@@ -1024,12 +1024,12 @@ class InstallScriptTests(unittest.TestCase):
     def test_a_folder_with_stock_krita_is_left_alone_except_the_applications_folders(self):
         self.target.mkdir()
         (self.target / 'krita.app').mkdir()
-        (self.target / 'krita.app' / 'MARK').write_text('stock')
+        (self.target / 'krita.app' / 'MARK').write_text('stock', encoding='utf-8')
         result = self.install('--to', self.target, self.fake.app)
         self.assertEqual(result.returncode, 2)
         self.assertIn('krita.app', result.stderr)
         self.assertEqual(sorted(p.name for p in self.target.iterdir()), ['krita.app'])
-        self.assertEqual((self.target / 'krita.app' / 'MARK').read_text(), 'stock')
+        self.assertEqual((self.target / 'krita.app' / 'MARK').read_text(encoding='utf-8'), 'stock')
         user_apps = self.home / 'Applications'                                          # the user's Applications is fine
         (user_apps / 'krita.app').mkdir(parents=True)
         self.assertEqual(self.install('--to', user_apps, self.fake.app).returncode, 0)
@@ -1074,12 +1074,12 @@ class InstallScriptTests(unittest.TestCase):
         self.target.mkdir()
         interrupted = self.target / '.krita-agent-install.999999' / 'old.app'         # a pid that is not running
         (interrupted / 'Contents').mkdir(parents=True)
-        (interrupted / 'Contents' / 'MARK').write_text('the old app')
-        (self.fake.contents / 'Frameworks' / 'extra.txt').write_text('breaks the seal, so the install itself stops')
+        (interrupted / 'Contents' / 'MARK').write_text('the old app', encoding='utf-8')
+        (self.fake.contents / 'Frameworks' / 'extra.txt').write_text('breaks the seal, so the install itself stops', encoding='utf-8')
         result = self.install('--to', self.target, self.fake.app)
         self.assertEqual(result.returncode, 4)
         self.assertIn('interrupted install', result.stderr)
-        self.assertEqual((self.target / 'Toska.app' / 'Contents' / 'MARK').read_text(), 'the old app')   # restored, not lost
+        self.assertEqual((self.target / 'Toska.app' / 'Contents' / 'MARK').read_text(encoding='utf-8'), 'the old app')   # restored, not lost
         self.assertEqual(sorted(p.name for p in self.target.iterdir()), ['Toska.app'])
 
     def test_refuses_something_that_is_not_the_packaged_app(self):
@@ -1089,7 +1089,7 @@ class InstallScriptTests(unittest.TestCase):
 
     def test_refuses_a_copy_that_does_not_verify_and_keeps_the_old_app(self):
         self.assertEqual(self.install('--to', self.target, self.fake.app).returncode, 0)
-        (self.fake.contents / 'Frameworks' / 'extra.txt').write_text('breaks the seal')
+        (self.fake.contents / 'Frameworks' / 'extra.txt').write_text('breaks the seal', encoding='utf-8')
         result = self.install('--to', self.target, self.fake.app)
         self.assertEqual(result.returncode, 4)
         self.assertTrue((self.target / 'Toska.app' / 'Contents/MacOS/krita').exists())
@@ -1112,11 +1112,11 @@ def make_repo(root):
     def git(*args):
         return subprocess.run(['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@t', *args], capture_output=True, text=True, check=True).stdout.strip()
     git('init', '-q', '-b', 'main')
-    (root / 'a.txt').write_text('1')
+    (root / 'a.txt').write_text('1', encoding='utf-8')
     git('add', '.')
     git('commit', '-q', '-m', 'one')
     first = git('rev-parse', 'HEAD')
-    (root / 'a.txt').write_text('2')
+    (root / 'a.txt').write_text('2', encoding='utf-8')
     git('commit', '-q', '-am', 'two')
     second = git('rev-parse', 'HEAD')
     return git, first, second
@@ -1133,7 +1133,7 @@ class BuildRecordTests(unittest.TestCase):
 
     def publish(self, local, public=None):
         public = public or local
-        (self.root / '.git' / 'publish-map').write_text('%s %s\n' % (local, public))
+        (self.root / '.git' / 'publish-map').write_text('%s %s\n' % (local, public), encoding='utf-8')
         self.git('update-ref', 'refs/remotes/public/main', public)
 
     def record(self, built_from=None, **flags):
@@ -1153,7 +1153,7 @@ class BuildRecordTests(unittest.TestCase):
 
     def test_a_dirty_tree_is_refused_unless_allowed_and_then_stamped(self):
         self.publish(self.second)
-        (self.root / 'a.txt').write_text('changed')
+        (self.root / 'a.txt').write_text('changed', encoding='utf-8')
         record, problems = self.record()
         self.assertTrue(any('uncommitted' in p for p in problems), problems)
         record, problems = self.record(allow_dirty=True)
@@ -1162,7 +1162,7 @@ class BuildRecordTests(unittest.TestCase):
 
     def test_a_dirty_packaging_checkout_is_refused_too(self):
         self.publish(self.second)
-        (self.packaging / 'a.txt').write_text('changed')
+        (self.packaging / 'a.txt').write_text('changed', encoding='utf-8')
         self.assertTrue(any('packaging' in p for p in self.record()[1]))
 
     def test_a_build_that_is_not_head_is_refused_unless_allowed_and_both_commits_are_stamped(self):
@@ -1230,12 +1230,12 @@ class DerivedNoticeTests(unittest.TestCase):
             expression = 'BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 AND LicenseRef-' + 'x' * 200
             dist = root / 'numpy-2.5.4.dist-info'
             (dist / 'licenses').mkdir(parents=True)
-            (dist / 'METADATA').write_text('Metadata-Version: 2.4\nName: numpy\nVersion: 2.5.4\nLicense-Expression: %s\n\nbody' % expression)
-            (dist / 'licenses' / 'LICENSE.txt').write_text('BSD')
-            (dist / 'licenses' / 'LICENSES_bundled.txt').write_text('bundled')
+            (dist / 'METADATA').write_text('Metadata-Version: 2.4\nName: numpy\nVersion: 2.5.4\nLicense-Expression: %s\n\nbody' % expression, encoding='utf-8')
+            (dist / 'licenses' / 'LICENSE.txt').write_text('BSD', encoding='utf-8')
+            (dist / 'licenses' / 'LICENSES_bundled.txt').write_text('bundled', encoding='utf-8')
             (root / 'numpy' / '.dylibs').mkdir(parents=True)
-            (root / 'numpy' / '.dylibs' / 'libgfortran.5.dylib').write_text('x')
-            (root / 'numpy' / '.dylibs' / 'libscipy_openblas64_.dylib').write_text('x')
+            (root / 'numpy' / '.dylibs' / 'libgfortran.5.dylib').write_text('x', encoding='utf-8')
+            (root / 'numpy' / '.dylibs' / 'libscipy_openblas64_.dylib').write_text('x', encoding='utf-8')
             name, version, licence, files, carried = notices.python_package_notices(root)[0]
             self.assertEqual(licence, expression)                                         # not cut
             self.assertEqual(sorted(f.name for f in files), ['LICENSE.txt', 'LICENSES_bundled.txt'])
@@ -1249,10 +1249,10 @@ class DerivedNoticeTests(unittest.TestCase):
             (modules / '@visioncortex' / 'vtracer' / 'pkg').mkdir(parents=True)
             (modules / '@visioncortex' / 'vtracer' / 'package.json').write_text(json.dumps({
                 'name': '@visioncortex/vtracer', 'version': '1.0.0-alpha.4', 'license': 'MIT OR Apache-2.0',
-                'repository': {'type': 'git', 'url': 'https://github.com/visioncortex/vtracer.git', 'directory': 'nodejs'}}))
+                'repository': {'type': 'git', 'url': 'https://github.com/visioncortex/vtracer.git', 'directory': 'nodejs'}}), encoding='utf-8')
             (modules / 'pyodide').mkdir()
             (modules / 'pyodide' / 'package.json').write_text(json.dumps({'name': 'pyodide', 'version': '1.2.3', 'license': 'MPL-2.0',
-                                                                          'repository': 'github:pyodide/pyodide'}))
+                                                                          'repository': 'github:pyodide/pyodide'}), encoding='utf-8')
             (modules / 'stray').mkdir()                                     # no package.json: not a package
             found = notices.companion_package_notices(pathlib.Path(root))
             self.assertEqual(found, [('@visioncortex/vtracer', '1.0.0-alpha.4', 'MIT OR Apache-2.0', 'https://github.com/visioncortex/vtracer'),
@@ -1305,7 +1305,7 @@ class ProductNameTests(unittest.TestCase):
         self.assertTrue(text.startswith('Toska\n'))
         self.assertNotIn('Krita Agent', text)
         self.assertEqual(notices.parse_record(text)['build commit'], 'c' * 40)
-        source = (AGENT / 'package_app.py').read_text() + (AGENT / 'package_notices.py').read_text()
+        source = (AGENT / 'package_app.py').read_text(encoding='utf-8') + (AGENT / 'package_notices.py').read_text(encoding='utf-8')
         self.assertNotIn('Krita Agent', source.replace("'Krita Agent.app'", ''))   # no old name in a string, but the legacy folder name
         self.assertIn('is based on Krita (https://krita.org)', source)
 
@@ -1335,11 +1335,11 @@ class ToskaVersionTests(unittest.TestCase):
     def test_the_version_file_is_the_one_place_the_version_is_written(self):
         version = package_app.read_version(AGENT)
         self.assertRegex(version, package_app.VERSION_PATTERN)
-        self.assertEqual(version, (AGENT / 'VERSION').read_text().strip())
+        self.assertEqual(version, (AGENT / 'VERSION').read_text(encoding='utf-8').strip())
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(ValueError):
                 package_app.read_version(folder)                     # no file: never a guessed version
-            pathlib.Path(folder, 'VERSION').write_text('six point one\n')
+            pathlib.Path(folder, 'VERSION').write_text('six point one\n', encoding='utf-8')
             with self.assertRaises(ValueError):
                 package_app.read_version(folder)
 
@@ -1382,11 +1382,11 @@ class SparkleInTheAppTests(unittest.TestCase):
             (version / folder).mkdir(parents=True)
         for file in ('Sparkle', 'Autoupdate', 'Resources/Info.plist', 'Headers/Sparkle.h', 'XPCServices/Installer.xpc/Contents/MacOS/Installer',
                      'Updater.app/Contents/MacOS/Updater'):
-            (version / file).write_text(file)
+            (version / file).write_text(file, encoding='utf-8')
         os.symlink('B', version.parent / 'Current')
         for name in ('Sparkle', 'Autoupdate', 'Resources', 'Headers', 'PrivateHeaders', 'Modules', 'XPCServices', 'Updater.app'):
             os.symlink('Versions/Current/' + name, root / 'Sparkle.framework' / name)
-        (root / 'LICENSE').write_text('MIT')
+        (root / 'LICENSE').write_text('MIT', encoding='utf-8')
         (root / 'Sparkle Test App.app').mkdir()
         return root
 
@@ -1404,7 +1404,7 @@ class SparkleInTheAppTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (framework / 'Versions' / 'B').iterdir()), ['Autoupdate', 'Resources', 'Sparkle', 'Updater.app'])
         self.assertEqual(os.readlink(framework / 'Versions' / 'Current'), 'B')
         self.assertEqual(os.readlink(framework / 'Sparkle'), 'Versions/Current/Sparkle')
-        self.assertEqual((framework / 'Updater.app' / 'Contents' / 'MacOS' / 'Updater').read_text(), 'Updater.app/Contents/MacOS/Updater')
+        self.assertEqual((framework / 'Updater.app' / 'Contents' / 'MacOS' / 'Updater').read_text(encoding='utf-8'), 'Updater.app/Contents/MacOS/Updater')
         dangling = [str(p) for p in framework.rglob('*') if p.is_symlink() and not p.exists()]
         self.assertEqual(dangling, [])
         self.assertEqual(stub.sparkle_licence, self.root / '_sparkle' / 'LICENSE')
@@ -1466,10 +1466,10 @@ class UpdateFeedTests(unittest.TestCase):
                 package_app.updater_keys({}, feed, sparkle=True)
 
     def test_the_package_command_takes_the_feed(self):
-        text = (AGENT / 'package-app.sh').read_text()
+        text = (AGENT / 'package-app.sh').read_text(encoding='utf-8')
         self.assertRegex(text, r'--packages\|[^)]*--feed[^)]*\) extra\+=')                # passed through with its value
         self.assertRegex(text, r'--no-sign\|[^)]*--no-feed[^)]*\) extra\+=')                # a flag, no value
-        code = (AGENT / 'package_app.py').read_text()
+        code = (AGENT / 'package_app.py').read_text(encoding='utf-8')
         self.assertIn("'--feed'", code)
         self.assertIn("'--no-feed'", code)
         self.assertIn("chosen_feed(self.options.get('feed'), self.options.get('no_feed', False), sparkle)", code)
@@ -1479,7 +1479,7 @@ class ReleaseScriptTests(unittest.TestCase):
     """agent/release.sh (openspec app-updates, task 5.1): what can be checked without publishing anything."""
 
     def setUp(self):
-        self.text = (AGENT / 'release.sh').read_text()
+        self.text = (AGENT / 'release.sh').read_text(encoding='utf-8')
 
     def test_it_parses_and_never_skips_the_tests_or_reads_a_secret(self):
         self.assertEqual(run('bash', '-n', AGENT / 'release.sh').returncode, 0)
@@ -1510,7 +1510,7 @@ class ReleaseScriptTests(unittest.TestCase):
     def test_the_version_being_released_has_notes_for_users(self):
         notes = REPO / 'creative-agent' / 'release-notes' / (package_app.read_version(AGENT) + '.md')
         self.assertTrue(notes.is_file(), notes)
-        self.assertGreater(len(notes.read_text()), 200)
+        self.assertGreater(len(notes.read_text(encoding='utf-8')), 200)
 
 
 class OutputFolderTests(unittest.TestCase):
@@ -1692,7 +1692,7 @@ class HeadlessHelperTests(unittest.TestCase):
             home = pathlib.Path(root) / 'home'
             path = package_app.stage_helper_script(home, 'smoke_bundle', 'def __main__(a): pass\n', 'KritaAgent')
             self.assertEqual(path, home / 'Library/Application Support/KritaAgent/kritarunner/krita/pykrita/smoke_bundle.py')
-            self.assertEqual(path.read_text(), 'def __main__(a): pass\n')
+            self.assertEqual(path.read_text(encoding='utf-8'), 'def __main__(a): pass\n')
             self.assertTrue(package_app.inside(path, home))
             other = package_app.stage_helper_script(home, 'other', 'x', 'Other Folder')
             self.assertIn('Other Folder', str(other))                                  # the build's settings folder names it
@@ -1773,7 +1773,7 @@ class CompanionInTheAppTests(unittest.TestCase):
             self.arch, self.options = 'arm64', {}
             plugin = self.resources / 'krita' / 'pykrita' / 'kritamcp'                    # the app's plugin, copied before the release
             plugin.mkdir(parents=True, exist_ok=True)
-            (plugin / '__init__.py').write_text('')
+            (plugin / '__init__.py').write_text('', encoding='utf-8')
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='krita-agent-test-')
@@ -1782,7 +1782,7 @@ class CompanionInTheAppTests(unittest.TestCase):
         self.bundled, self.manifest = make_release(self.root / 'src', extra_files=onnx_files(('darwin/arm64',)))
         self.release = self.bundled                                                       # the same layout: companion/ + manifest
         (self.release / 'plugin').mkdir()                                                 # the plugin half of a release is not copied
-        (self.release / 'plugin' / 'x.py').write_text('x')
+        (self.release / 'plugin' / 'x.py').write_text('x', encoding='utf-8')
 
     def test_the_companion_and_manifest_are_copied_checked_and_the_plugin_half_is_left_out(self):
         stub = self.Stub(self.release, self.root / 'Resources')
@@ -1794,7 +1794,7 @@ class CompanionInTheAppTests(unittest.TestCase):
         self.assertFalse((target / 'plugin').exists())
         self.assertEqual(stub.release_info['build_id'], self.manifest['build_id'])
         self.assertEqual(stub.release_info['node'], '22.23.2')
-        self.assertIn('built_at', json.loads((target / 'bundle-info.json').read_text()))
+        self.assertIn('built_at', json.loads((target / 'bundle-info.json').read_text(encoding='utf-8')))
 
     def test_a_release_with_other_platforms_onnx_runtime_is_refused(self):
         bundled, _ = make_release(self.root / 'other', extra_files=onnx_files(('darwin/arm64', 'linux/x64')))
@@ -1809,7 +1809,7 @@ class CompanionInTheAppTests(unittest.TestCase):
         stub = self.Stub(self.release, self.root / 'Resources')
         plugin = stub.resources / 'krita' / 'pykrita' / 'kritamcp'
         stub.copy_release()
-        info = json.loads((plugin / 'build-info.json').read_text())
+        info = json.loads((plugin / 'build-info.json').read_text(encoding='utf-8'))
         self.assertEqual(info['build_id'], self.manifest['build_id'])
         self.assertEqual(info['protocol_version'], self.manifest.get('protocol_version', 2))
         for heavy in ('files', 'node_runtime', 'dependencies'):
@@ -1819,9 +1819,9 @@ class CompanionInTheAppTests(unittest.TestCase):
         native = 'companion/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.dylib'
         bundled, _ = make_release(self.root / 'signed', extra_files={native: FAKE_MACHO.decode('latin-1')})
         (bundled / native).write_bytes(FAKE_MACHO)                                        # make_release writes text: the real bytes
-        manifest = json.loads((bundled / 'release-manifest.json').read_text())
+        manifest = json.loads((bundled / 'release-manifest.json').read_text(encoding='utf-8'))
         manifest['files'][native] = hashlib.sha256(FAKE_MACHO).hexdigest()
-        (bundled / 'release-manifest.json').write_text(json.dumps(manifest))
+        (bundled / 'release-manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
         stub = self.Stub(bundled, self.root / 'Resources-signed')
         stub.options = {'sign_identity': DEVELOPER_ID}
         unsigned = FakeTools([(('codesign', '-dvv'), 1, '', 'code object is not signed at all')])
@@ -1831,7 +1831,7 @@ class CompanionInTheAppTests(unittest.TestCase):
         self.assertTrue(unsigned.calls[0][-1].endswith('libonnxruntime.1.dylib'))
 
     def test_a_release_that_does_not_match_its_manifest_or_is_no_release_is_refused(self):
-        (self.release / 'companion' / 'src' / 'main.mjs').write_text('tampered')
+        (self.release / 'companion' / 'src' / 'main.mjs').write_text('tampered', encoding='utf-8')
         stub = self.Stub(self.release, self.root / 'Resources')
         stub.resources.mkdir(exist_ok=True)
         with self.assertRaises(package_app.Refused):
@@ -2238,16 +2238,16 @@ class UpdateMenuTests(unittest.TestCase):
     help object's own menu, which is never shown, so the item was missing from the released apps."""
 
     def test_the_action_is_in_the_collection_and_in_the_menu_file(self):
-        window = (REPO / 'libs/ui/KisMainWindow.cpp').read_text()
+        window = (REPO / 'libs/ui/KisMainWindow.cpp').read_text(encoding='utf-8')
         start = window.index('toska_check_for_updates')
         block = window[start:window.index('#endif', start)]
         self.assertIn('actions->addAction(checkForUpdates->objectName(), checkForUpdates)', block)
         self.assertNotIn('helpMenu->menu()->addAction', block)
-        self.assertIn('<Action name="toska_check_for_updates"/>', (REPO / 'krita/krita5.xmlgui').read_text())
+        self.assertIn('<Action name="toska_check_for_updates"/>', (REPO / 'krita/krita5.xmlgui').read_text(encoding='utf-8'))
 
     def test_the_menu_file_version_is_above_upstream_on_macos(self):
         # a saved local copy of the menus (toolbar changes) hides new items unless the version is higher
-        cmake = (REPO / 'krita/CMakeLists.txt').read_text()
+        cmake = (REPO / 'krita/CMakeLists.txt').read_text(encoding='utf-8')
         apple = re.search(r'elseif\(APPLE\)[^\n]*\n(?:\s*#[^\n]*\n)*\s*set\(KRITA5_XMLGUI_VERSION (\d+)\)', cmake)
         self.assertIsNotNone(apple)
         others = [int(n) for n in re.findall(r'set\(KRITA5_XMLGUI_VERSION (\d+)\)', cmake)]

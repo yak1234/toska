@@ -69,7 +69,7 @@ class MaterialCraft:
         names = []
         for entry in (os.listdir(root) if os.path.isdir(root) else []):
             try:
-                with open(os.path.join(root, entry, 'material.json')) as handle:
+                with open(os.path.join(root, entry, 'material.json'), encoding='utf-8') as handle:
                     names.append(json.load(handle)['name'])
             except (OSError, ValueError, KeyError):
                 continue
@@ -78,7 +78,7 @@ class MaterialCraft:
     def _material_load(self, session, name):
         from . import material_raster
         folder = self._material_folder(session, name, must_exist=True)
-        with open(os.path.join(folder, 'material.json')) as handle:
+        with open(os.path.join(folder, 'material.json'), encoding='utf-8') as handle:
             record = json.load(handle)
         return record, [material_raster.load_tip(os.path.join(folder, 'tip-%d.png' % i), record['size']) for i in range(record['tips'])]
 
@@ -151,7 +151,7 @@ class MaterialCraft:
         rects = [list(rect) if origin is None else [rect[0] + origin[0], rect[1] + origin[1], rect[2], rect[3]] for _data, rect in tips]
         record = {'name': name, 'kind': kind, 'size': size, 'tips': len(tips), 'source_rects': rects,
                   'source': next(key for key in SOURCE_FIELDS if key in params['source'])}
-        with open(os.path.join(folder, 'material.json'), 'w') as handle:
+        with open(os.path.join(folder, 'material.json'), 'w', encoding='utf-8') as handle:
             json.dump(record, handle)
         return {'status': 'ok', 'material': name, 'kind': kind, 'tips': len(tips), 'size': size,
                 'source_rects': rects, 'sheet_path': sheet}

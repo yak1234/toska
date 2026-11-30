@@ -69,7 +69,7 @@ def png_size(data):
 
 def welcome_qrc_block():
     """The lines of krita/CMakeLists.txt that set krita_welcome_qrc: the empty default and the if() block after it."""
-    lines = KRITA_CMAKE.read_text().splitlines()
+    lines = KRITA_CMAKE.read_text(encoding='utf-8').splitlines()
     start = next(i for i, line in enumerate(lines) if re.match(r'set\(krita_welcome_qrc ""\)$', line))
     end = next(i for i in range(start, len(lines)) if re.match(r'endif\s*\(', lines[i]))
     return '\n'.join(lines[start:end + 1])
@@ -80,7 +80,7 @@ def configure(folder, android):
     script mode. Returns (KRITA_APP_OWN_WELCOME, KRITA_APP_OWN_SPLASH, the header's define, krita_welcome_qrc)."""
     with tempfile.TemporaryDirectory(prefix='toska-welcome-') as out:
         out = pathlib.Path(out)
-        (out / 'block.cmake').write_text(welcome_qrc_block() + '\n')
+        (out / 'block.cmake').write_text(welcome_qrc_block() + '\n', encoding='utf-8')
         (out / 'probe.cmake').write_text(
             'set(CMAKE_SCRIPT_MODE_FILE "")\n'
             'set(CMAKE_BINARY_DIR "${OUT}")\n'
@@ -89,13 +89,13 @@ def configure(folder, android):
             + 'include("${REPO}/cmake/modules/KritaAppIdentity.cmake")\n'
               'configure_file("${REPO}/libs/global/config-app-identity.h.cmake" "${OUT}/config-app-identity.h")\n'
               'include("${OUT}/block.cmake")\n'
-              'message("RESULT|${KRITA_APP_OWN_WELCOME}|${KRITA_APP_OWN_SPLASH}|${krita_welcome_qrc}")\n')
+              'message("RESULT|${KRITA_APP_OWN_WELCOME}|${KRITA_APP_OWN_SPLASH}|${krita_welcome_qrc}")\n', encoding='utf-8')
         run = subprocess.run([CMAKE, f'-DREPO={REPO}', f'-DOUT={out}', f'-DKRITA_APP_SETTINGS_FOLDER={folder}',
                               '-P', str(out / 'probe.cmake')], capture_output=True, text=True, timeout=60)
         assert run.returncode == 0, run.stderr
         line = next(l for l in run.stderr.splitlines() if l.startswith('RESULT|'))
         _, own, splash, qrc = line.split('|')
-        header = (out / 'config-app-identity.h').read_text()
+        header = (out / 'config-app-identity.h').read_text(encoding='utf-8')
         define = re.search(r'#define KRITA_APP_OWN_WELCOME (\S+)', header)
         return own, splash, define.group(1) if define else None, qrc
 
@@ -106,7 +106,7 @@ class WelcomeFilesTest(unittest.TestCase):
         self.assertEqual(set(files), {('/welcome', 'toska-welcome.jpg')})
         self.assertEqual(files[('/welcome', 'toska-welcome.jpg')], PAINTING)
         self.assertTrue(PAINTING.is_file())
-        self.assertIn('QStringLiteral("%s")' % ALIAS, WIDGET_CPP.read_text())
+        self.assertIn('QStringLiteral("%s")' % ALIAS, WIDGET_CPP.read_text(encoding='utf-8'))
 
     def test_painting_is_a_web_sized_copy_of_the_kept_source(self):
         self.assertTrue(SOURCE.is_file(), 'the artist\'s source stays in docs/branding')
@@ -118,32 +118,32 @@ class WelcomeFilesTest(unittest.TestCase):
         self.assertNotIn(b'ICC_PROFILE', data[:4096], 'untagged: Qt reads it as sRGB, as the source is')
 
     def test_artwork_is_marked_as_the_artists_without_a_licence(self):
-        readme = (PAINTING.parent / 'README.md').read_text()
+        readme = (PAINTING.parent / 'README.md').read_text(encoding='utf-8')
         self.assertIn('owned by the artist', readme)
         self.assertIn('licence to be decided', readme)
-        self.assertIn('SPDX-License-Identifier: GPL-3.0-or-later', (PAINTING.parent / 'make_welcome.py').read_text())
+        self.assertIn('SPDX-License-Identifier: GPL-3.0-or-later', (PAINTING.parent / 'make_welcome.py').read_text(encoding='utf-8'))
 
     def test_stock_has_no_welcome_art(self):
         # Only the Toska qrc mentions the painting; no other qrc in the tree ships it
         for qrc in REPO.glob('krita/**/*.qrc'):
             if qrc != QRC:
-                self.assertNotIn('toska-welcome', qrc.read_text(errors='replace'), qrc)
+                self.assertNotIn('toska-welcome', qrc.read_text(errors='replace', encoding='utf-8'), qrc)
 
 
 class WelcomeSelectionTest(unittest.TestCase):
     def test_the_define_follows_the_splash_rule_and_reaches_the_header(self):
-        text = IDENTITY_CMAKE.read_text()
+        text = IDENTITY_CMAKE.read_text(encoding='utf-8')
         self.assertRegex(text, r'set\(KRITA_APP_OWN_WELCOME 0\)\nif \(_identity_is_toska AND NOT ANDROID\)\n'
                                r'    set\(KRITA_APP_OWN_WELCOME 1\)\nendif\(\)')
-        self.assertIn('#define KRITA_APP_OWN_WELCOME @KRITA_APP_OWN_WELCOME@', IDENTITY_HEADER_IN.read_text())
-        self.assertIn('bool hasOwnWelcome()', IDENTITY_H.read_text())
-        self.assertRegex(IDENTITY_CPP.read_text(), r'return KRITA_APP_OWN_WELCOME != 0;')
+        self.assertIn('#define KRITA_APP_OWN_WELCOME @KRITA_APP_OWN_WELCOME@', IDENTITY_HEADER_IN.read_text(encoding='utf-8'))
+        self.assertIn('bool hasOwnWelcome()', IDENTITY_H.read_text(encoding='utf-8'))
+        self.assertRegex(IDENTITY_CPP.read_text(encoding='utf-8'), r'return KRITA_APP_OWN_WELCOME != 0;')
 
     def test_krita_cmake_adds_the_qrc_only_by_the_define(self):
         block = welcome_qrc_block()
         self.assertIn('if(KRITA_APP_OWN_WELCOME)', block)
         self.assertNotIn('KRITA_APP_SETTINGS_FOLDER', block, 'the folder name must not decide the welcome page')
-        text = KRITA_CMAKE.read_text()
+        text = KRITA_CMAKE.read_text(encoding='utf-8')
         qrcs = text[text.index('set(krita_QRCS'):text.index('CACHE INTERNAL "krita_QRCS"')]
         self.assertIn('    ${krita_welcome_qrc}\n', qrcs)
         self.assertNotIn('welcome-toska.qrc', qrcs, 'listed only through the variable, empty in other builds')
@@ -171,7 +171,7 @@ class WelcomeSelectionTest(unittest.TestCase):
 
 class WelcomeCodeTest(unittest.TestCase):
     def test_the_widget_loads_the_painting_only_for_the_own_welcome(self):
-        code = WIDGET_CPP.read_text()
+        code = WIDGET_CPP.read_text(encoding='utf-8')
         self.assertNotIn('settingsFolder()', code, 'the welcome page must not decide by the folder name')
         constructor = code[code.index('KisWelcomePageWidget::KisWelcomePageWidget('):]
         constructor = constructor[:constructor.index('\n}\n')]
@@ -186,7 +186,7 @@ class WelcomeCodeTest(unittest.TestCase):
                   '<QPaintEvent>', '<QTimer>'}
         found = set()
         depth = 0
-        for line in WIDGET_CPP.read_text().splitlines():
+        for line in WIDGET_CPP.read_text(encoding='utf-8').splitlines():
             directive = re.match(r'\s*#\s*(\w+)\s*(.*)', line)
             if not directive:
                 continue
@@ -201,15 +201,15 @@ class WelcomeCodeTest(unittest.TestCase):
         self.assertEqual(needed - found, set(), 'included only under a preprocessor condition, or not at all')
 
     def test_without_the_painting_the_page_paints_as_upstream(self):
-        code = WIDGET_CPP.read_text()
+        code = WIDGET_CPP.read_text(encoding='utf-8')
         body = code[code.index('void KisWelcomePageWidget::paintEvent('):]
         body = body[:body.index('\n}\n')]
         self.assertRegex(body, r'if \(m_ownBackground\.isNull\(\)\) \{\n\s+QWidget::paintEvent\(event\);\n\s+return;')
         self.assertIn('KisWelcomeBackgroundLayout::coverSourceRect(', body)
-        self.assertIn('void paintEvent(QPaintEvent *event) override;', WIDGET_H.read_text())
+        self.assertIn('void paintEvent(QPaintEvent *event) override;', WIDGET_H.read_text(encoding='utf-8'))
 
     def test_the_scaled_painting_is_dropped_when_hidden_and_smoothed_after_a_resize(self):
-        code = WIDGET_CPP.read_text()
+        code = WIDGET_CPP.read_text(encoding='utf-8')
         hide = code[code.index('void KisWelcomePageWidget::hideEvent('):]
         hide = hide[:hide.index('\n}\n')]
         self.assertIn('m_ownBackgroundScaled = QPixmap();', hide)
@@ -220,7 +220,7 @@ class WelcomeCodeTest(unittest.TestCase):
         self.assertIn('m_ownBackgroundSmoothTimer->setSingleShot(true);', code)
         self.assertIn('m_ownBackgroundSmoothTimer->setInterval(150);', code)
         self.assertIn('m_ownBackgroundResizing ? Qt::FastTransformation : Qt::SmoothTransformation', code)
-        header = WIDGET_H.read_text()
+        header = WIDGET_H.read_text(encoding='utf-8')
         self.assertIn('void hideEvent(QHideEvent *event) override;', header)
         self.assertIn('void resizeEvent(QResizeEvent *event) override;', header)
 
@@ -229,7 +229,7 @@ class WelcomeCodeTest(unittest.TestCase):
         users = set()
         for path in list((REPO / 'libs').rglob('*.cpp')) + list((REPO / 'libs').rglob('*.h')) + \
                 list((REPO / 'krita').rglob('*.cc')) + list((REPO / 'krita').rglob('*.cpp')):
-            text = path.read_text(errors='replace')
+            text = path.read_text(errors='replace', encoding='utf-8')
             if 'hasOwnWelcome' in text or 'toska-welcome' in text or 'KisWelcomeBackgroundLayout' in text:
                 users.add(path.relative_to(REPO).as_posix())
         self.assertEqual(users, {'libs/global/KisAppIdentity.h', 'libs/global/KisAppIdentity.cpp',
@@ -239,14 +239,14 @@ class WelcomeCodeTest(unittest.TestCase):
                                  'libs/ui/tests/KisWelcomeBackgroundLayoutTest.h'})
 
     def test_layout_numbers_and_test_main(self):
-        numbers = dict(re.findall(r'inline constexpr qreal (k\w+) = ([\d.]+);', LAYOUT_H.read_text()))
+        numbers = dict(re.findall(r'inline constexpr qreal (k\w+) = ([\d.]+);', LAYOUT_H.read_text(encoding='utf-8')))
         self.assertEqual(numbers, {'kAnchorX': '1.0', 'kAnchorY': '0.25', 'kVeil': '0.30', 'kVeilLight': '0.62',
                                    'kLeftShade': '0.88', 'kLeftFadeEnd': '0.45', 'kEmptyStateFill': '0.78'})
-        self.assertNotIn('static constexpr', LAYOUT_H.read_text(), 'namespace-scope constants are inline constexpr')
-        test = LAYOUT_TEST.read_text()
+        self.assertNotIn('static constexpr', LAYOUT_H.read_text(encoding='utf-8'), 'namespace-scope constants are inline constexpr')
+        test = LAYOUT_TEST.read_text(encoding='utf-8')
         self.assertIn('QTEST_MAIN(KisWelcomeBackgroundLayoutTest)', test)
         self.assertIn('QCOMPARE(KisAppIdentity::hasOwnWelcome(), toskaFolder);', test)
-        self.assertIn('TOSKA_WELCOME_DIR="${CMAKE_SOURCE_DIR}/krita/data/welcome/toska"', UI_TESTS_CMAKE.read_text())
+        self.assertIn('TOSKA_WELCOME_DIR="${CMAKE_SOURCE_DIR}/krita/data/welcome/toska"', UI_TESTS_CMAKE.read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':

@@ -34,7 +34,7 @@ def publish_map(repo):
         return mapping
     path = Path(common) if Path(common).is_absolute() else Path(repo) / common
     try:
-        for line in (path / 'publish-map').read_text().splitlines():
+        for line in (path / 'publish-map').read_text(encoding='utf-8').splitlines():
             parts = line.split()
             if len(parts) == 2:
                 mapping[parts[0]] = parts[1]
@@ -280,7 +280,7 @@ def python_package_notices(packages_dir):
     for dist in sorted(packages_dir.glob('*.dist-info')):
         metadata = {}
         try:
-            for line in (dist / 'METADATA').read_text(errors='replace').splitlines():
+            for line in (dist / 'METADATA').read_text(errors='replace', encoding='utf-8').splitlines():
                 if not line.strip():
                     break
                 key, _, value = line.partition(': ')
@@ -306,7 +306,7 @@ def companion_package_notices(companion):
     modules = Path(companion) / 'node_modules'
     for manifest in sorted(list(modules.glob('*/package.json')) + list(modules.glob('@*/*/package.json'))):
         try:
-            package = json.loads(manifest.read_text())
+            package = json.loads(manifest.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
         repository = package.get('repository') or package.get('homepage') or ''
@@ -324,7 +324,7 @@ def downloaded_model_notices(companion):
     release's companion/src/downloaded-models.json; none when it has no such file."""
     import json
     try:
-        models = json.loads((Path(companion) / 'src' / 'downloaded-models.json').read_text()).get('models') or []
+        models = json.loads((Path(companion) / 'src' / 'downloaded-models.json').read_text(encoding='utf-8')).get('models') or []
     except (OSError, ValueError):
         return []
     lines = []

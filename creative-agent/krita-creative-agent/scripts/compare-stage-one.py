@@ -37,7 +37,7 @@ def pixel_checks(before, after, region):
 def build_report(evaluation_path):
     from PIL import Image
     evaluation_path = Path(evaluation_path).resolve()
-    report = json.loads(evaluation_path.read_text())
+    report = json.loads(evaluation_path.read_text(encoding='utf-8'))
     before_record, after_record = report.get('before_full_snapshot'), report.get('final_full_snapshot')
     if not before_record or not after_record:
         raise ValueError('This run lacks both full-resolution snapshots; preserve the failed run and inspect its error.')
@@ -49,7 +49,7 @@ def build_report(evaluation_path):
                   before_sha256=hashlib.sha256(before.read_bytes()).hexdigest(),
                   after_sha256=hashlib.sha256(after.read_bytes()).hexdigest())
     output = evaluation_path.parent
-    (output/'comparison.json').write_text(json.dumps(result, indent=2)+'\n')
+    (output/'comparison.json').write_text(json.dumps(result, indent=2)+'\n', encoding='utf-8')
     images = ['data:image/png;base64,' + base64.b64encode(path.read_bytes()).decode() for path in (before,after)]
     cards = ''.join('<figure><figcaption>'+label+'</figcaption><div class="viewport"><img src="'+image+'" alt="'+label+' painting"></div></figure>' for label,image in zip(('Before','After'), images))
     protected = 'Unchanged' if result['protected_pixels_unchanged'] else str(result['outside_changed_pixels'])+' pixels changed — constraint failed'
@@ -69,7 +69,7 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:7px 20px;font-size:14p
 <div class="pair">'''+cards+'''</div><dl><dt>Outside the agreed region</dt><dd>'''+protected+'''</dd><dt>Changed inside the region</dt><dd>'''+str(result['inside_changed_pixels'])+''' pixels</dd><dt>Model</dt><dd>'''+html.escape(report['model']+' · '+report['provider'])+'''</dd><dt>Build</dt><dd><code>'''+html.escape(report['build']['build_id'])+'''</code></dd></dl>
 <p>The original painting must remain unchanged on disk and in Krita. Read comparison.json and evaluation.json for preservation checks, stopping boundaries and retained failures. No automatic artistic-success score is assigned.</p>
 <script>for(const button of document.querySelectorAll('button'))button.addEventListener('click',()=>{document.querySelector('.pair').className='pair '+button.dataset.mode;for(const peer of document.querySelectorAll('button'))peer.setAttribute('aria-pressed',String(peer===button));});</script></html>'''
-    (output/'review.html').write_text(page)
+    (output/'review.html').write_text(page, encoding='utf-8')
     return result
 
 

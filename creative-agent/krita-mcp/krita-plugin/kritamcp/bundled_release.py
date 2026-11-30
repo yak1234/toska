@@ -89,7 +89,7 @@ def resolve_config(plugin_dir, app_data):
 def load_config(path):
     """The config as a dict, or a BundledReleaseError that names the file (missing, unreadable, empty, not JSON, not an object)."""
     try:
-        with open(path) as stream:
+        with open(path, encoding='utf-8') as stream:
             data = json.load(stream)
     except FileNotFoundError:
         raise BundledReleaseError('The Creative Agent configuration %s does not exist. Run the installer or start the packaged app.' % path)
@@ -113,7 +113,7 @@ def sha256(path):
 def read_manifest(bundled):
     """The manifest (cheap: no hashing), or BundledReleaseError."""
     try:
-        manifest = json.loads((Path(bundled) / 'release-manifest.json').read_text())
+        manifest = json.loads((Path(bundled) / 'release-manifest.json').read_text(encoding='utf-8'))
         build_id = manifest['build_id']
         manifest['files']
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -127,7 +127,7 @@ def build_time(bundled, manifest):
     """When the app was built (an ISO UTC string that sorts): the packager's bundle-info.json, else the manifest's own
     `built_at`, else the manifest file's time. Used to tell a newer build from an older app opened later."""
     try:
-        stamp = json.loads((Path(bundled) / 'bundle-info.json').read_text()).get('built_at')
+        stamp = json.loads((Path(bundled) / 'bundle-info.json').read_text(encoding='utf-8')).get('built_at')
         if isinstance(stamp, str) and stamp:
             return stamp
     except (OSError, ValueError, AttributeError):
@@ -189,7 +189,7 @@ def write_atomically(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix='.config-', dir=str(path.parent))
     try:
-        with os.fdopen(descriptor, 'w') as stream:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
@@ -215,7 +215,7 @@ def read_existing_config(config):
 def read_build_id(plugin_folder):
     """The build id in a plugin folder's build-info.json, or '' (no file, damaged, not a string)."""
     try:
-        value = json.loads((Path(plugin_folder) / 'build-info.json').read_text()).get('build_id')
+        value = json.loads((Path(plugin_folder) / 'build-info.json').read_text(encoding='utf-8')).get('build_id')
         return value if isinstance(value, str) else ''
     except (OSError, ValueError, AttributeError):
         return ''
@@ -279,7 +279,7 @@ def old_data_dir(app_data, new_data):
     """The data folder an old config names that exists, is a real folder and is not `new_data`, else None."""
     for config in old_config_candidates(app_data):
         try:
-            value = json.loads(config.read_text()).get('data_dir')
+            value = json.loads(config.read_text(encoding='utf-8')).get('data_dir')
             if not isinstance(value, str) or not value.strip():
                 continue
             path = Path(os.path.expanduser(value))
@@ -329,7 +329,7 @@ def carry_old_data(app_data, parent):
 def carried_data_note(app_data):
     """What `carry_old_data` did, as a dict, or None when it did nothing."""
     try:
-        note = json.loads((Path(app_data) / 'creative-agent' / CARRIED_NOTE).read_text())
+        note = json.loads((Path(app_data) / 'creative-agent' / CARRIED_NOTE).read_text(encoding='utf-8'))
         return note if isinstance(note, dict) and note.get('result') in ('copied', 'failed') else None
     except (OSError, ValueError):
         return None
@@ -409,7 +409,7 @@ def ensure_installed(bundled, app_data, runtimes, node, paintings_dir=None, brid
         try:
             shutil.copytree(bundled / 'companion', stage / 'companion')
             shutil.copy2(bundled / 'release-manifest.json', stage / 'release-manifest.json')
-            (stage / COMPLETE).write_text(manifest['build_id'] + '\n')
+            (stage / COMPLETE).write_text(manifest['build_id'] + '\n', encoding='utf-8')
             if release.exists():                       # a copy without its marker is broken: put it aside and replace it
                 broken = Path(tempfile.mkdtemp(prefix='.release-broken-', dir=str(parent)))
                 os.rename(release, broken / 'old')

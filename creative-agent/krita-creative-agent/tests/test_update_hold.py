@@ -50,7 +50,7 @@ class UpdateHoldTests(unittest.TestCase):
         self.assertFalse(hold.set_busy(object(), False, None))        # None: asks Qt; there is no application in this test
 
     def test_the_name_is_the_one_the_app_reads(self):
-        source = (PLUGIN.parents[3] / 'libs' / 'ui' / 'KisMainWindow.cpp').read_text()
+        source = (PLUGIN.parents[3] / 'libs' / 'ui' / 'KisMainWindow.cpp').read_text(encoding='utf-8')
         self.assertIn('property("%s")' % hold.PROPERTY, source)
 
 

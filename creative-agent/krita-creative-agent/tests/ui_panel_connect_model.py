@@ -70,7 +70,7 @@ class ConnectModel(unittest.TestCase):
                                             'model': '', 'api_key': ''})
 
     def test_no_preset_endpoints_or_models_remain_in_the_panel(self):
-        source = (PLUGIN / 'creative_docker.py').read_text()
+        source = (PLUGIN / 'creative_docker.py').read_text(encoding='utf-8')
         dialog = source[source.index('class ProviderDialog'):source.index('class ElidedComboBox')]
         for preset in ('api.deepseek.com', 'openrouter.ai/api', 'deepseek-flash', "'Custom'", 'accepts images and tool calls'):
             self.assertNotIn(preset, dialog)

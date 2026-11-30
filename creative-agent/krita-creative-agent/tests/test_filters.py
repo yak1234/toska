@@ -217,7 +217,7 @@ class FilterTests(region_tests.RegionSetup, unittest.TestCase):
         session = self.h._creative_session; session.pop('passes')
         old = [{'id': 'p1', 'kind': 'paint_pass', 'layer_id': 'L1', 'title': 'Sky', 'after': {'opacity': 255, 'visible': True},
                 'strength': 1.0, 'visible': True, 'rejected': False}]
-        with open(os.path.join(session['output'], '.passes.json'), 'w') as stream: json.dump(old, stream)
+        with open(os.path.join(session['output'], '.passes.json'), 'w', encoding='utf-8') as stream: json.dump(old, stream)
         rows = self.h._creative_passes(session)
         self.assertEqual([(r['id'], r['kind'], r['title']) for r in rows if not r.get('is_stage')], [('p1', 'paint_pass', 'Sky')])
         self.assertNotIn('filter', rows[0])

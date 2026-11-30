@@ -34,7 +34,7 @@ def run_script(folder, cached=None):
             'set(CMAKE_BINARY_DIR "${OUT}")\n'
             'include("${REPO}/cmake/modules/KritaAppIdentity.cmake")\n'
             'message("RESULT|${KRITA_APP_DISPLAY_NAME}|${KRITA_MACOS_BUNDLE_NAME}|'
-            '$CACHE{KRITA_APP_DISPLAY_NAME}|$CACHE{KRITA_MACOS_BUNDLE_NAME}")\n')
+            '$CACHE{KRITA_APP_DISPLAY_NAME}|$CACHE{KRITA_MACOS_BUNDLE_NAME}")\n', encoding='utf-8')
         args = [CMAKE, f'-DREPO={REPO}', f'-DOUT={out}', f'-DKRITA_APP_SETTINGS_FOLDER={folder}']
         args += [f'-D{name}:STRING={value}' for name, value in cached.items()]
         run = subprocess.run(args + ['-P', str(out / 'probe.cmake')], capture_output=True, text=True, timeout=60)
@@ -92,7 +92,7 @@ class StaleDisplayNameTest(unittest.TestCase):
                 'cmake_minimum_required(VERSION 3.16)\n'
                 'project(toska_name_probe NONE)\n'
                 f'include("{MODULE.as_posix()}")\n'
-                'message(STATUS "RESULT|${KRITA_APP_DISPLAY_NAME}|${KRITA_MACOS_BUNDLE_NAME}")\n')
+                'message(STATUS "RESULT|${KRITA_APP_DISPLAY_NAME}|${KRITA_MACOS_BUNDLE_NAME}")\n', encoding='utf-8')
 
             def configure(*extra):
                 run = subprocess.run([CMAKE, '-S', str(source), '-B', str(build), *extra],
@@ -101,7 +101,7 @@ class StaleDisplayNameTest(unittest.TestCase):
                 output = run.stdout + run.stderr
                 result = next(l for l in output.splitlines() if 'RESULT|' in l).split('RESULT|')[1].split('|')
                 notes = [l for l in output.splitlines() if NOTE in l]
-                cache = (build / 'CMakeCache.txt').read_text()
+                cache = (build / 'CMakeCache.txt').read_text(encoding='utf-8')
                 return result, notes, cache
 
             result, notes, cache = configure('-DKRITA_APP_DISPLAY_NAME:STRING=Krita Agent',

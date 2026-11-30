@@ -535,7 +535,7 @@ class ObserveWithoutGuidesTests(GuideSetup, unittest.TestCase):
         session['unguided_views'] = True                                  # Luna is on (view_options)
         seen = observe()
         self.assertEqual(shown[1:], ['with guides', 'without guides'])
-        with open(seen['unguided_path']) as stream:
+        with open(seen['unguided_path'], encoding='utf-8') as stream:
             self.assertEqual(stream.read(), 'without guides')
         asked.clear()
         observe([0, 0, 2, 2], guides=False)

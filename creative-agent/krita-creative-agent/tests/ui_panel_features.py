@@ -588,7 +588,7 @@ class ArtistOnly(unittest.TestCase):
         self.assertTrue(self.sky.isProtected())
 
     def test_only_the_section_calls_set_feature_protected(self):
-        source = (PLUGIN / 'creative_docker.py').read_text()
+        source = (PLUGIN / 'creative_docker.py').read_text(encoding='utf-8')
         handler = re.search(r'\n    def handle_event\(self, event\):(.*?)\n    def ', source, re.S).group(1)
         for name in ('set_feature_protected', 'setProtected', 'toggle_feature', '_feature_set_protected'):
             self.assertNotIn(name, handler)
@@ -597,14 +597,14 @@ class ArtistOnly(unittest.TestCase):
         self.assertIn('toggle_feature', source)
         for path in PLUGIN.glob('*.py'):
             if path.name in ('creative_docker.py', 'feature_guard.py'): continue
-            text = path.read_text()
+            text = path.read_text(encoding='utf-8')
             self.assertNotIn('set_feature_protected', text, path.name)
             self.assertNotIn('_feature_set_protected', text, path.name)
 
     def test_the_bridge_refuses_the_panel_only_operations(self):
-        guard = (PLUGIN / 'feature_guard.py').read_text()
+        guard = (PLUGIN / 'feature_guard.py').read_text(encoding='utf-8')
         self.assertIn("PANEL_ONLY = ('feature_set_protected', 'feature_remove', 'feature_undo')", guard)
-        tools = (PLUGIN / 'creative_tools.py').read_text()
+        tools = (PLUGIN / 'creative_tools.py').read_text(encoding='utf-8')
         self.assertIn('if operation in FEATURE_PANEL_ONLY:', tools)
 
 
@@ -655,7 +655,7 @@ class ShapesModelPrompt(unittest.TestCase):
         self.assertEqual(self.commands, [])
 
     def test_the_artist_reads_shape_not_mask(self):
-        source = (PLUGIN / 'creative_docker.py').read_text()
+        source = (PLUGIN / 'creative_docker.py').read_text(encoding='utf-8')
         block = source[source.index("kind == 'shapes_model_needed'"):source.index("kind == 'shapes_model_ready'")]
         self.assertNotIn('mask', block.lower())
 

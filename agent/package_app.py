@@ -381,8 +381,8 @@ def layout_problems(bundle, arch='arm64'):
         # The companion refuses a bridge whose build id differs from its own (runtime.mjs): the plugin in the app must carry
         # the release's, or the panel says "Reload the matching Creative Agent build" on every first run.
         try:
-            expected = json.loads((contents / 'Resources/creative-agent-bundle/release-manifest.json').read_text())
-            actual = json.loads((contents / 'Resources/krita/pykrita/kritamcp/build-info.json').read_text())
+            expected = json.loads((contents / 'Resources/creative-agent-bundle/release-manifest.json').read_text(encoding='utf-8'))
+            actual = json.loads((contents / 'Resources/krita/pykrita/kritamcp/build-info.json').read_text(encoding='utf-8'))
             if actual.get('build_id') != expected.get('build_id') or actual.get('protocol_version') != expected.get('protocol_version', 2):
                 problems.append('the plugin build id %s (protocol %s) is not the companion\'s %s (protocol %s)' % (
                     str(actual.get('build_id'))[:12], actual.get('protocol_version'), str(expected.get('build_id'))[:12], expected.get('protocol_version', 2)))
@@ -448,7 +448,7 @@ def stage_helper_script(home, name, text, settings=SETTINGS_FOLDER):
     folder = helper_folder(home, settings)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (name + '.py')
-    path.write_text(text)
+    path.write_text(text, encoding='utf-8')
     return path
 
 
@@ -468,7 +468,7 @@ def sys_path_problems(entries, copy, home, poison=None):
 def settings_folder(source):
     """The build's KRITA_APP_SETTINGS_FOLDER (from its CMake cache), else the fork's default."""
     try:
-        for line in (Path(source) / '_build' / 'CMakeCache.txt').read_text().splitlines():
+        for line in (Path(source) / '_build' / 'CMakeCache.txt').read_text(encoding='utf-8').splitlines():
             if line.startswith('KRITA_APP_SETTINGS_FOLDER:'):
                 value = line.split('=', 1)[1].strip()
                 if value:
@@ -569,7 +569,7 @@ def read_version(agent_folder):
     """Toska's version from <agent_folder>/VERSION. Never guessed: a missing or malformed file is an error."""
     path = Path(agent_folder) / 'VERSION'
     try:
-        text = path.read_text().strip()
+        text = path.read_text(encoding='utf-8').strip()
     except OSError as error:
         raise ValueError('no Toska version: %s' % error)
     if not re.match(VERSION_PATTERN, text):
@@ -741,8 +741,8 @@ class Packager:
             self.copy_tree(fonts, self.resources / 'etc' / 'fonts', symlinks=False)
         fonts_conf = self.resources / 'etc' / 'fonts' / 'fonts.conf'
         if fonts_conf.exists():                # upstream's CI build folder is baked into the cache folder list: drop that one entry
-            text = fonts_conf.read_text()
-            fonts_conf.write_text(re.sub(r'[ \t]*<cachedir>/Users/[^<]*</cachedir>\n', '', text))
+            text = fonts_conf.read_text(encoding='utf-8')
+            fonts_conf.write_text(re.sub(r'[ \t]*<cachedir>/Users/[^<]*</cachedir>\n', '', text), encoding='utf-8')
         for link, target in (('share', 'Resources'), ('etc', 'Resources/etc')):
             os.symlink(target, self.contents / link)
 
@@ -1041,7 +1041,7 @@ class Packager:
         """The commit the build's own version header names (_build/libs/version/kritagitversion.h): used to refuse a stale,
         dirty or unpublished build before the copy; the executable's own answer is checked again afterwards."""
         try:
-            text = (self.source / '_build' / 'libs' / 'version' / 'kritagitversion.h').read_text()
+            text = (self.source / '_build' / 'libs' / 'version' / 'kritagitversion.h').read_text(encoding='utf-8')
         except OSError:
             return ''
         match = re.search(r'KRITA_GIT_SHA1_STRING\s+"([0-9a-f]+)"', text)
@@ -1135,7 +1135,7 @@ class Packager:
             self.copy_tree(release / 'companion', target / 'companion', symlinks=False)
             shutil.copy2(release / 'release-manifest.json', target / 'release-manifest.json')
             # When this app was built: an older app opened after a newer one must not move the user's config back (bundled_release.py).
-            (target / 'bundle-info.json').write_text(json.dumps({'built_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
+            (target / 'bundle-info.json').write_text(json.dumps({'built_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n', encoding='utf-8')
             bundled_release = load_bundled_release()
             try:
                 manifest = bundled_release.verify_companion(target)
@@ -1154,7 +1154,7 @@ class Packager:
             if not (plugin / '__init__.py').is_file():
                 raise Refused('no plugin at %s to give the release build identity to' % plugin)
             info = {key: value for key, value in manifest.items() if key not in ('files', 'node_runtime', 'dependencies')}
-            (plugin / 'build-info.json').write_text(json.dumps(info, indent=2) + '\n')
+            (plugin / 'build-info.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
             self.release_info = {'build_id': manifest['build_id'], 'version': manifest.get('version', ''),
                                  'node': (manifest.get('node_runtime') or {}).get('version', '')}
         finally:
@@ -1185,7 +1185,7 @@ def load_bundled_release():
 
 def read_licence_text(path):
     try:
-        return Path(path).read_text(errors='replace')
+        return Path(path).read_text(errors='replace', encoding='utf-8')
     except OSError:
         return ''
 
@@ -1267,7 +1267,7 @@ WHAT IS INSIDE (THIRD-PARTY-NOTICES.txt has every component and its licence)
   Qt 6, KDE Frameworks 6, Python, PyQt6, FFmpeg and the libraries Krita itself ships
   Full licence texts: the *.txt files in this folder.
 """
-    (licences / 'README.txt').write_text(readme)
+    (licences / 'README.txt').write_text(readme, encoding='utf-8')
 
     qt = notices.qt_notice(packager.frameworks, packager.source, record)
     lines = ['THIRD-PARTY NOTICES for Toska %s' % record['commit'][:12], '=' * 100, '',
@@ -1303,7 +1303,7 @@ WHAT IS INSIDE (THIRD-PARTY-NOTICES.txt has every component and its licence)
             lines += [''] + models
     lines += ['', 'Libraries Krita ships (upstream\'s list, krita/data/aboutdata/libraries.txt: name, project address, licence):']
     libraries_txt = ROOT / 'krita' / 'data' / 'aboutdata' / 'libraries.txt'
-    lines += ['  ' + line for line in (libraries_txt.read_text().splitlines() if libraries_txt.exists() else [])]
+    lines += ['  ' + line for line in (libraries_txt.read_text(encoding='utf-8').splitlines() if libraries_txt.exists() else [])]
     avutil = sorted(packager.frameworks.glob('libavutil.*.dylib'))
     lines += [''] + (notices.ffmpeg_notice(avutil[0]) if avutil else ['FFmpeg: not shipped'])
     lines += [''] + qt
@@ -1312,9 +1312,9 @@ WHAT IS INSIDE (THIRD-PARTY-NOTICES.txt has every component and its licence)
               '', 'Every native library in Contents/Frameworks (file names; versions are in the names):']
     lines += ['  ' + name for name in sorted({p.name for p in packager.frameworks.iterdir() if not p.is_symlink()})]
     lines += ['', 'Source for any library above: its project address, or ' + statement + ' for the build recipes.']
-    (licences / 'THIRD-PARTY-NOTICES.txt').write_text('\n'.join(lines) + '\n')
+    (licences / 'THIRD-PARTY-NOTICES.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
-    (packager.resources / 'BUILD.txt').write_text(notices.record_text(record))
+    (packager.resources / 'BUILD.txt').write_text(notices.record_text(record), encoding='utf-8')
 
 
 def wheel_library_licence_for(vendor_root, relative):
@@ -1834,13 +1834,13 @@ def smoke_test(bundle, log=print, deny=(), settings=None):
         denied = [d for d in deny if d and os.path.exists(d)]
         if denied and os.path.exists('/usr/bin/sandbox-exec'):
             profile = work / 'deny.sb'
-            profile.write_text(sandbox_profile(denied))
+            profile.write_text(sandbox_profile(denied), encoding='utf-8')
             command = ['/usr/bin/sandbox-exec', '-f', str(profile)] + command
         elif denied:
             log('  smoke: sandbox-exec is missing, the build trees were not made unreadable')
         run_result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=600)
         try:
-            found = json.loads(result_file.read_text())
+            found = json.loads(result_file.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return ['kritarunner produced no result (exit %d): %s' % (run_result.returncode, run_result.stderr[-300:])]
         problems = []

@@ -20,16 +20,16 @@ def write_bundle(directory, content='current plugin', managed=False):
              'install.py': 'installer fixture'}
     hashes = {}
     for name, text in files.items():
-        file = directory / name; file.parent.mkdir(parents=True, exist_ok=True); file.write_text(text)
+        file = directory / name; file.parent.mkdir(parents=True, exist_ok=True); file.write_text(text, encoding='utf-8')
         hashes[name] = hashlib.sha256(file.read_bytes()).hexdigest()
     build_id = hashlib.sha256(json.dumps(hashes, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     info = {'version': '1.0.0', 'protocol_version': 2, 'build_id': build_id, 'platform': 'darwin',
             'architecture': {'arm64':'arm64','aarch64':'arm64','x86_64':'x64'}[platform.machine()]}
     for name in ('companion/build-info.json', 'plugin/kritamcp/build-info.json'):
-        file = directory / name; file.write_text(json.dumps(info)); hashes[name] = hashlib.sha256(file.read_bytes()).hexdigest()
+        file = directory / name; file.write_text(json.dumps(info), encoding='utf-8'); hashes[name] = hashlib.sha256(file.read_bytes()).hexdigest()
     key = 'darwin-' + {'arm64':'arm64','aarch64':'arm64','x86_64':'x64'}[platform.machine()]
     extra = {'architecture': 'any', 'node_runtime': {'version': '22.23.2', 'archives': {key: {'file': 'node-v22.23.2-%s.tar.gz' % key, 'sha256': 'a' * 64}}}} if managed else {}
-    (directory / 'release-manifest.json').write_text(json.dumps({**info, **extra, 'files': hashes}))
+    (directory / 'release-manifest.json').write_text(json.dumps({**info, **extra, 'files': hashes}), encoding='utf-8')
     return info
 
 
@@ -40,7 +40,7 @@ class ManagedRuntimePackagingTests(unittest.TestCase):
             project = root / 'Art'; project.mkdir(); releases = root / 'Creative Agent/releases'
             with patch.object(installer.platform, 'system', return_value='Darwin'):
                 result = installer.install(bundle, root / 'pykrita', releases, project)
-            settings = json.loads((root / 'pykrita/kritamcp/creative-agent-config.json').read_text())
+            settings = json.loads((root / 'pykrita/kritamcp/creative-agent-config.json').read_text(encoding='utf-8'))
             self.assertEqual(Path(settings['node']).parent.parent.parent, (root / 'Creative Agent/runtimes').resolve())
             self.assertEqual(settings['node_runtime']['version'], '22.23.2')
             self.assertFalse((Path(result['release']) / 'runtime').exists())
@@ -62,7 +62,7 @@ class PackagingTests(unittest.TestCase):
             return installer.install(self.bundle, self.destination, self.runtime, self.project)
     def test_fresh_install_is_relocatable_and_does_not_modify_artwork(self):
         result = self.run_install()
-        config = json.loads((self.destination / 'kritamcp/creative-agent-config.json').read_text())
+        config = json.loads((self.destination / 'kritamcp/creative-agent-config.json').read_text(encoding='utf-8'))
         self.assertTrue(Path(config['node']).is_file()); self.assertTrue(Path(config['companion']).is_file())
         self.assertTrue(Path(config['node']).is_relative_to(self.runtime.resolve()))
         self.assertEqual(config['project_root'], str(self.project.resolve()))
@@ -76,35 +76,35 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(self.painting.read_bytes(), b'unsaved work safe fixture')
     def test_update_preserves_backup_and_legacy_records_and_reuses_intact_runtime(self):
         (self.destination / 'kritamcp').mkdir(parents=True)
-        (self.destination / 'kritamcp/old.txt').write_text('old plugin')
+        (self.destination / 'kritamcp/old.txt').write_text('old plugin', encoding='utf-8')
         old = {'output': str(self.root / 'legacy-output'), 'bridge_url':'http://127.0.0.1:5679', 'api_key':'do-not-copy'}
-        (self.destination / 'kritamcp/creative-agent-config.json').write_text(json.dumps(old))
+        (self.destination / 'kritamcp/creative-agent-config.json').write_text(json.dumps(old), encoding='utf-8')
         result = self.run_install()
-        config = json.loads((self.destination / 'kritamcp/creative-agent-config.json').read_text())
+        config = json.loads((self.destination / 'kritamcp/creative-agent-config.json').read_text(encoding='utf-8'))
         self.assertEqual(config['legacy_output'], old['output']); self.assertEqual(config['bridge_url'], old['bridge_url'])
         self.assertNotIn('api_key', config)
-        self.assertEqual((Path(result['backup']) / 'kritamcp/old.txt').read_text(), 'old plugin')
+        self.assertEqual((Path(result['backup']) / 'kritamcp/old.txt').read_text(encoding='utf-8'), 'old plugin')
         self.assertFalse((self.destination / 'kritamcp/old.txt').exists())
         second = self.run_install(); self.assertEqual(second['release'], result['release'])
     def test_modified_bundle_rejected_before_touching_profile(self):
-        (self.bundle / 'companion/src/main.mjs').write_text('tampered')
+        (self.bundle / 'companion/src/main.mjs').write_text('tampered', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'checksum'): self.run_install()
         self.assertFalse(self.destination.exists()); self.assertFalse(self.runtime.exists())
     def test_unlisted_file_and_unsafe_identifier_are_rejected(self):
-        (self.bundle / 'hidden-auth.json').write_text('private')
+        (self.bundle / 'hidden-auth.json').write_text('private', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'inventory'): self.run_install()
         (self.bundle / 'hidden-auth.json').unlink()
-        file = self.bundle / 'release-manifest.json'; manifest = json.loads(file.read_text())
-        manifest['build_id'] = '../../outside'; file.write_text(json.dumps(manifest))
+        file = self.bundle / 'release-manifest.json'; manifest = json.loads(file.read_text(encoding='utf-8'))
+        manifest['build_id'] = '../../outside'; file.write_text(json.dumps(manifest), encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'identifier'): self.run_install()
     def test_modified_installed_runtime_is_not_silently_reused(self):
         result = self.run_install()
-        (Path(result['release']) / 'companion/src/main.mjs').write_text('changed runtime')
+        (Path(result['release']) / 'companion/src/main.mjs').write_text('changed runtime', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'runtime was modified'): self.run_install()
     def test_failed_plugin_swap_rolls_back_previous_plugin(self):
         (self.destination / 'kritamcp').mkdir(parents=True)
-        (self.destination / 'kritamcp/old.txt').write_text('old plugin')
-        (self.destination / 'kritamcp.desktop').write_text('old desktop')
+        (self.destination / 'kritamcp/old.txt').write_text('old plugin', encoding='utf-8')
+        (self.destination / 'kritamcp.desktop').write_text('old desktop', encoding='utf-8')
         original = Path.rename
         def failing_rename(source, destination):
             if source.name == 'kritamcp.desktop' and source.parent.name.startswith('.creative-install-'):
@@ -112,8 +112,8 @@ class PackagingTests(unittest.TestCase):
             return original(source, destination)
         with patch.object(Path, 'rename', failing_rename):
             with self.assertRaisesRegex(OSError, 'simulated'): self.run_install()
-        self.assertEqual((self.destination / 'kritamcp/old.txt').read_text(), 'old plugin')
-        self.assertEqual((self.destination / 'kritamcp.desktop').read_text(), 'old desktop')
+        self.assertEqual((self.destination / 'kritamcp/old.txt').read_text(encoding='utf-8'), 'old plugin')
+        self.assertEqual((self.destination / 'kritamcp.desktop').read_text(encoding='utf-8'), 'old desktop')
 
 
 class ForkTargetTests(unittest.TestCase):
@@ -131,7 +131,7 @@ class ForkTargetTests(unittest.TestCase):
         with patch.object(installer.platform, 'system', return_value='Darwin'):
             return installer.install(self.bundle, self.destination, self.runtime, self.project, krita=krita)
     def config(self):
-        return json.loads((self.destination / 'kritamcp/creative-agent-config.json').read_text())
+        return json.loads((self.destination / 'kritamcp/creative-agent-config.json').read_text(encoding='utf-8'))
 
     def test_stock_is_unchanged_by_default(self):
         self.run_install('stock')
@@ -151,16 +151,16 @@ class ForkTargetTests(unittest.TestCase):
     def test_fork_starts_from_the_stock_settings_without_overwriting_its_own(self):
         stock = self.runtime.parent / 'data'; (stock / 'capabilities').mkdir(parents=True)
         for name in ('execution-settings.json', 'model-connections.json', 'capabilities/model-capabilities.json'):
-            (stock / name).write_text('stock ' + name)
-        (stock / 'records.sqlite').write_text('stock records')
+            (stock / name).write_text('stock ' + name, encoding='utf-8')
+        (stock / 'records.sqlite').write_text('stock records', encoding='utf-8')
         own = self.runtime.parent / 'KritaAgent/data'; own.mkdir(parents=True)
-        (own / 'execution-settings.json').write_text('fork settings')
+        (own / 'execution-settings.json').write_text('fork settings', encoding='utf-8')
         self.run_install('fork')
-        self.assertEqual((own / 'execution-settings.json').read_text(), 'fork settings')
-        self.assertEqual((own / 'model-connections.json').read_text(), 'stock model-connections.json')
-        self.assertEqual((own / 'capabilities/model-capabilities.json').read_text(), 'stock capabilities/model-capabilities.json')
+        self.assertEqual((own / 'execution-settings.json').read_text(encoding='utf-8'), 'fork settings')
+        self.assertEqual((own / 'model-connections.json').read_text(encoding='utf-8'), 'stock model-connections.json')
+        self.assertEqual((own / 'capabilities/model-capabilities.json').read_text(encoding='utf-8'), 'stock capabilities/model-capabilities.json')
         self.assertFalse((own / 'records.sqlite').exists(), 'chats and records stay with each app')
-        self.assertEqual((stock / 'execution-settings.json').read_text(), 'stock execution-settings.json')
+        self.assertEqual((stock / 'execution-settings.json').read_text(encoding='utf-8'), 'stock execution-settings.json')
 
     def test_unknown_target_is_refused(self):
         with self.assertRaisesRegex(ValueError, 'Krita'): self.run_install('other')

@@ -52,7 +52,7 @@ class NativeActionTests(region_tests.RegionSetup, unittest.TestCase):
         super().setUp()
         folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
         path = os.path.join(folder.name, 'krita_actions.json')
-        with open(path, 'w') as stream: json.dump(ACTIONS, stream)
+        with open(path, 'w', encoding='utf-8') as stream: json.dump(ACTIONS, stream)
         previous = native_craft.ACTIONS_PATH, native_craft.Krita, native_craft.Selection
         native_craft.ACTIONS_PATH = path
         self.krita = FakeKrita(self.h.doc)
@@ -213,7 +213,7 @@ class NativeActionTests(region_tests.RegionSetup, unittest.TestCase):
         self.assertEqual(native_craft.actions_key('5.3.3 (git 858d352)', ''), '5.3.3 (git 858d352)', 'stock: the exact build')
 
     def test_the_fork_offers_its_audited_actions_at_any_commit(self):
-        with open(native_craft.ACTIONS_PATH, 'w') as stream:
+        with open(native_craft.ACTIONS_PATH, 'w', encoding='utf-8') as stream:
             json.dump(dict(ACTIONS, **{'KritaAgent 6.1.0-prealpha': ACTIONS['5.3.3'][:1]}), stream)
         previous = native_craft.organization
         self.addCleanup(setattr, native_craft, 'organization', previous)
@@ -325,7 +325,7 @@ def fake_color_split():
     gui = sys.modules['PyQt5.QtGui']; saved = (getattr(gui, 'QImage', None), getattr(gui, 'qRgb', None))
     gui.QImage, gui.qRgb = object(), lambda *a: a
     try:
-        with open(os.path.join(os.path.dirname(native.SOURCE / 'x'), 'color_split.py')) as stream:
+        with open(os.path.join(os.path.dirname(native.SOURCE / 'x'), 'color_split.py'), encoding='utf-8') as stream:
             exec(compile(stream.read(), 'color_split.py', 'exec'), module.__dict__)
     finally:
         gui.QImage, gui.qRgb = saved
@@ -452,7 +452,7 @@ class BenchmarkCopyTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
         self.run_dir = os.path.join(folder.name, 'benchmark-runs', '202610181200-tool-choice', 'moscow-sky-1')
         os.makedirs(self.run_dir)
-        self.copy = os.path.join(self.run_dir, 'new_moscow.kra'); open(self.copy, 'w').close()
+        self.copy = os.path.join(self.run_dir, 'new_moscow.kra'); open(self.copy, 'w', encoding='utf-8').close()
         self.closed = []
         test = self
         class Doc:
@@ -475,12 +475,12 @@ class BenchmarkCopyTests(unittest.TestCase):
 
     def test_a_copy_a_session_saved_deeper_in_the_run_folder_closes_too(self):
         deeper = os.path.join(self.run_dir, '8118a08d-268e-44a6-9bcb-33965df47e26', 'painting.kra')
-        os.makedirs(os.path.dirname(deeper)); open(deeper, 'w').close()
+        os.makedirs(os.path.dirname(deeper)); open(deeper, 'w', encoding='utf-8').close()
         self.docs[0].path = deeper
         self.assertEqual(self.close(deeper), {'status': 'ok', 'closed': True})
 
     def test_an_image_copy_closes_too(self):
-        image = os.path.join(self.run_dir, 'new_moscow_flat.png'); open(image, 'w').close()
+        image = os.path.join(self.run_dir, 'new_moscow_flat.png'); open(image, 'w', encoding='utf-8').close()
         self.docs[0].path = image
         self.assertEqual(self.close(image), {'status': 'ok', 'closed': True})
 
@@ -604,7 +604,7 @@ class MergeAgentWorkTests(unittest.TestCase):
         move4.projectionPixelData = lambda x, y, w, h: bytes((4, 4, 4, 255)) * (w * h)
         node('Moon glow', parent=move4, fill=(4, 4, 4, 255))
         node('Protected areas · Creative Agent', 'grouplayer', shown=False)
-        painting = os.path.join(folder.name, 'painting.kra'); open(painting, 'w').write('kra')
+        painting = os.path.join(folder.name, 'painting.kra'); open(painting, 'w', encoding='utf-8').write('kra')
         doc.fileName = lambda: painting
         self.painting = painting
         self.h._native_merge_signature = lambda doc: 'same'
@@ -723,7 +723,7 @@ class TidyTests(unittest.TestCase):
         self.rejected = node('Sky wash', shown=False, parent=stage)
         emptied = node('Creative Agent · move-2', 'grouplayer')
         node('Rejected pass', shown=False, parent=emptied)
-        painting = os.path.join(self.folder, 'painting.kra'); open(painting, 'w').write('kra')
+        painting = os.path.join(self.folder, 'painting.kra'); open(painting, 'w', encoding='utf-8').write('kra')
         doc.fileName = lambda: painting
         self.painting = painting
 
@@ -752,7 +752,7 @@ class TidyTests(unittest.TestCase):
         self.assertIn('Protected areas · Creative Agent', names, 'the protected areas stay')
         self.assertEqual(names.count('Clouds'), 1, 'the kept copy stays, its hidden original goes')
         self.assertNotIn('Creative Agent · move-2', names, 'a group left empty goes')
-        self.assertEqual(open(self.painting.replace('.kra', '.before-tidy.kra')).read(), 'kra', 'a backup of the saved file')
+        self.assertEqual(open(self.painting.replace('.kra', '.before-tidy.kra'), encoding='utf-8').read(), 'kra', 'a backup of the saved file')
         self.assertTrue(result['backup'].endswith('painting.before-tidy.kra'))
         self.assertIn('not saved', result['note'])
 

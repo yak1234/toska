@@ -57,7 +57,7 @@ class JournalStoreTests(unittest.TestCase):
         # Krita stops between the intent row and the receipt: the restart must not repaint it.
         h = Harness(); h.fail = True
         identifier = str(uuid.uuid4()); destination = os.path.join(self.folder.name, identifier); os.mkdir(destination)
-        painting = os.path.join(self.folder.name, 'painting.kra'); open(painting, 'w').close(); h.doc.fileName = lambda: painting
+        painting = os.path.join(self.folder.name, 'painting.kra'); open(painting, 'w', encoding='utf-8').close(); h.doc.fileName = lambda: painting
         h._creative_session.update(id=identifier, output=destination)
         p = request(); p['session_id'] = identifier; h.cmd_creative(p)
         h._creative_session['journal'].close(); h._creative_session = None
@@ -67,11 +67,11 @@ class JournalStoreTests(unittest.TestCase):
 
     def test_json_journals_from_before_are_imported_once_and_removed(self):
         identifier = str(uuid.uuid4()); destination = os.path.join(self.folder.name, identifier); os.mkdir(destination)
-        with open(os.path.join(destination, '.operations.json'), 'w') as stream:
+        with open(os.path.join(destination, '.operations.json'), 'w', encoding='utf-8') as stream:
             json.dump({'old-op': ['fp', {'status': 'ok', 'image_path': '.previews/v.jpg'}]}, stream)
-        with open(os.path.join(destination, '.passes.json'), 'w') as stream:
+        with open(os.path.join(destination, '.passes.json'), 'w', encoding='utf-8') as stream:
             json.dump([{'id': 'old-op', 'kind': 'paint_pass', 'layer_id': 'L9', 'title': 'Sky', 'after': {}}], stream)
-        painting = os.path.join(self.folder.name, 'painting.kra'); open(painting, 'w').close()
+        painting = os.path.join(self.folder.name, 'painting.kra'); open(painting, 'w', encoding='utf-8').close()
         h = Harness(); h.doc.fileName = lambda: painting; h._creative_session = None
         h.cmd_creative({'operation': 'begin', 'session_id': identifier, 'params': {
             'mode': 'resume', 'name': 'Old', 'output_dir': destination, 'painting_path': painting}})
@@ -87,8 +87,8 @@ class JournalStoreTests(unittest.TestCase):
 
     def test_import_journal_converts_a_chat_outside_a_session(self):
         identifier = str(uuid.uuid4()); destination = os.path.join(self.folder.name, identifier); os.mkdir(destination)
-        with open(os.path.join(destination, '.operations.json'), 'w') as stream: json.dump({'a': ['fp', {'status': 'ok'}]}, stream)
-        with open(os.path.join(destination, '.passes.json'), 'w') as stream: json.dump([{'id': 'a', 'kind': 'paint_pass'}], stream)
+        with open(os.path.join(destination, '.operations.json'), 'w', encoding='utf-8') as stream: json.dump({'a': ['fp', {'status': 'ok'}]}, stream)
+        with open(os.path.join(destination, '.passes.json'), 'w', encoding='utf-8') as stream: json.dump([{'id': 'a', 'kind': 'paint_pass'}], stream)
         h = Harness(); h._creative_session = None
         result = h.cmd_creative({'operation': 'import_journal', 'session_id': identifier, 'params': {'output_dir': destination}})
         self.assertEqual((result['operations'], result['passes']), (1, 1))

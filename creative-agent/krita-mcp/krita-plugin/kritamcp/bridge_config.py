@@ -16,7 +16,7 @@ OWN_SETTINGS_PORT = 5679
 def bridge_port(config_path, organization=''):
     """The port named by `config_path`'s bridge_url, else the default for an app with this organization name."""
     try:
-        with open(config_path) as stream:
+        with open(config_path, encoding='utf-8') as stream:
             port = urlparse(json.load(stream)['bridge_url']).port
         if port:
             return port

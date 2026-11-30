@@ -77,7 +77,7 @@ class ReleaseSigningTests(unittest.TestCase):
         after = (self.staging / NATIVE / 'onnxruntime_binding.node').read_bytes()
         self.assertNotEqual(before, after)
         self.assertEqual(manifest['files'][NATIVE + 'onnxruntime_binding.node'], hashlib.sha256(after).hexdigest())
-        self.assertEqual(json.loads((self.staging / 'release-manifest.json').read_text())['files'], manifest['files'])
+        self.assertEqual(json.loads((self.staging / 'release-manifest.json').read_text(encoding='utf-8'))['files'], manifest['files'])
         # Not a Mach-O file: never handed to codesign.
         self.assertFalse(any(call[-1].endswith('main.mjs') for call in codesign.calls))
 

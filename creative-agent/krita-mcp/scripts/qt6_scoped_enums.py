@@ -59,13 +59,13 @@ def pyqt5_accepts(names):
 def main(paths, write):
     every = set()
     for path in paths:
-        with open(path) as handle:
+        with open(path, encoding='utf-8') as handle:
             source = handle.read()
         result, changes, unknown = rewrite(source)
         every.update(new for _old, new in changes)
         print('%s: %d names scoped%s' % (path, len(changes), '; unresolved: ' + ', '.join(sorted(unknown)) if unknown else ''))
         if write and result != source:
-            with open(path, 'w') as handle:
+            with open(path, 'w', encoding='utf-8') as handle:
                 handle.write(result)
     bad = pyqt5_accepts(every)
     if bad:

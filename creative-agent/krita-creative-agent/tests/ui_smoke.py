@@ -35,7 +35,7 @@ assert panel.profile_notice.textFormat() == Qt.TextFormat.PlainText
 assert panel.profile_notice.isHidden() and panel.refresh_profile_notice() == [], 'no profile copy found: no warning'
 _profile = Path(tempfile.mkdtemp(prefix='creative-ui-profile-'))
 (_profile / 'krita' / 'pykrita-shadowed-2026-10-20' / 'kritamcp').mkdir(parents=True)
-(_profile / 'krita' / 'pykrita-shadowed-2026-10-20' / 'kritamcp' / 'build-info.json').write_text(json.dumps({'build_id': 'ec6fec2c' + '0' * 56}))
+(_profile / 'krita' / 'pykrita-shadowed-2026-10-20' / 'kritamcp' / 'build-info.json').write_text(json.dumps({'build_id': 'ec6fec2c' + '0' * 56}), encoding='utf-8')
 panel.app_data = lambda: _profile
 _lines = panel.refresh_profile_notice()
 assert not panel.profile_notice.isHidden() and 'ec6fec2c0000' in panel.profile_notice.text() and 'not deleted' in panel.profile_notice.text(), _lines

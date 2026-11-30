@@ -96,7 +96,7 @@ def is_ready(spec, root=None, key=None):
     key = key or platform_key()
     directory = runtime_dir(spec, root, key)
     try:
-        return (directory / executable(key)).is_file() and (directory / MARKER).read_text().strip() == spec['archives'][key]['sha256']
+        return (directory / executable(key)).is_file() and (directory / MARKER).read_text(encoding='utf-8').strip() == spec['archives'][key]['sha256']
     except (OSError, KeyError):
         return False
 
@@ -171,7 +171,7 @@ def ensure(spec, root=None, progress=None, opener=None, base_url=DIST, key=None)
         unpacked = work / ('node-v%s-%s' % (spec['version'], key))
         if not (unpacked / executable(key)).is_file():
             raise ValueError('The Node archive did not contain ' + executable(key).as_posix() + '.')
-        (unpacked / MARKER).write_text(archive['sha256'] + '\n')
+        (unpacked / MARKER).write_text(archive['sha256'] + '\n', encoding='utf-8')
         destination = runtime_dir(spec, root, key)
         if destination.exists():
             shutil.rmtree(destination)          # an unverified or damaged earlier attempt

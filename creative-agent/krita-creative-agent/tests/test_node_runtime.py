@@ -100,7 +100,7 @@ class NodeRuntimeTests(unittest.TestCase):
         payload = self.root / 'payload.tar.gz'; payload.write_bytes(data)
         fake = self.root / 'curl'
         fake.write_text('#!/bin/sh\n[ -n "$SSL_CERT_FILE" ] && { echo "broken CA override leaked" >&2; exit 77; }\n'
-                        'while [ "$1" != "--output" ]; do shift; done; cp "%s" "$2"\n' % payload)
+                        'while [ "$1" != "--output" ]; do shift; done; cp "%s" "$2"\n' % payload, encoding='utf-8')
         fake.chmod(0o755)
         with mock.patch.object(node_runtime, 'CURL', str(fake)), mock.patch.dict(os.environ, {'SSL_CERT_FILE': '/nonexistent.pem'}):
             node = node_runtime.ensure(spec, self.root / 'runtimes', key=KEY)
@@ -114,7 +114,7 @@ class NodeRuntimeTests(unittest.TestCase):
         self.assertFalse(node_runtime.is_ready(spec, self.root, KEY))
 
     def test_override_and_pruning(self):
-        override = self.root / 'my-node'; override.write_text('node')
+        override = self.root / 'my-node'; override.write_text('node', encoding='utf-8')
         with mock.patch.dict(os.environ, {node_runtime.OVERRIDE: str(override)}):
             self.assertEqual(node_runtime.ensure({'version': '1.0.0', 'archives': {}}, self.root), override)
         for version in ('22.23.2', '24.1.0'): (self.root / ('node-v%s-%s' % (version, KEY))).mkdir()

@@ -127,7 +127,7 @@ class Batch(unittest.TestCase):
             return tool(server.krita_batch)(commands).splitlines(), bridge
 
     def test_native_actions_match_plugin(self):
-        source = (ROOT / 'krita-plugin/kritamcp/__init__.py').read_text()
+        source = (ROOT / 'krita-plugin/kritamcp/__init__.py').read_text(encoding='utf-8')
         method = next(n for n in ast.walk(ast.parse(source))
                       if isinstance(n, ast.FunctionDef) and n.name == 'cmd_batch')
         table = next(n.value for n in ast.walk(method)
@@ -196,11 +196,11 @@ class KritaUrlTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             config = Path(folder) / 'creative-agent-config.json'
-            config.write_text(json.dumps({'bridge_url': 'http://127.0.0.1:5679'}))
+            config.write_text(json.dumps({'bridge_url': 'http://127.0.0.1:5679'}), encoding='utf-8')
             self.assertEqual(server.krita_url({'KRITA_CREATIVE_CONFIG': str(config)}), 'http://127.0.0.1:5679')
             self.assertEqual(server.krita_url({'KRITA_CREATIVE_CONFIG': str(config), 'KRITA_URL': 'http://localhost:6000'}),
                              'http://localhost:6000')
-            config.write_text('not json')
+            config.write_text('not json', encoding='utf-8')
             self.assertEqual(server.krita_url({'KRITA_CREATIVE_CONFIG': str(config)}), 'http://localhost:5678')
         self.assertEqual(server.krita_url({'KRITA_CREATIVE_CONFIG': '/nowhere/config.json'}), 'http://localhost:5678')
 

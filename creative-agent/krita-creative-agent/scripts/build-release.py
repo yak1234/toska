@@ -247,15 +247,15 @@ def bundle_companion(root, dependency_root, companion, lock, arch):
         if not name or entry.get('dev'): continue
         folder = dependency_root.parent / name
         licenses = sorted(p for p in folder.glob('*') if p.is_file() and p.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'NOTICE')))
-        text = '\n'.join(p.read_text(errors='replace').strip() for p in licenses) or 'License: ' + str(entry.get('license', 'see package'))
+        text = '\n'.join(p.read_text(errors='replace', encoding='utf-8').strip() for p in licenses) or 'License: ' + str(entry.get('license', 'see package'))
         sections.append('%s@%s\n%s' % (name.removeprefix('node_modules/'), entry.get('version', ''), text))
-    (companion / 'THIRD_PARTY_LICENSES.txt').write_text(('\n\n' + '=' * 72 + '\n\n').join(sections) + '\n')
+    (companion / 'THIRD_PARTY_LICENSES.txt').write_text(('\n\n' + '=' * 72 + '\n\n').join(sections) + '\n', encoding='utf-8')
 
 
 def validate_companion(node, companion):
     with tempfile.TemporaryDirectory(prefix='creative-validate-') as home:
         config = Path(home) / 'config.json'
-        config.write_text(json.dumps({'output': str(Path(home) / 'out'), 'bridge_url': 'http://127.0.0.1:9', 'prevent_idle_sleep': False}))
+        config.write_text(json.dumps({'output': str(Path(home) / 'out'), 'bridge_url': 'http://127.0.0.1:9', 'prevent_idle_sleep': False}), encoding='utf-8')
         process = subprocess.Popen([str(node), str(companion / 'src/main.mjs')], cwd=companion / 'src', text=True,
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    env={'HOME': home, 'PATH': str(node.parent) + ':/usr/bin:/bin', 'KRITA_CREATIVE_CONFIG': str(config)})
@@ -327,9 +327,9 @@ def finish_release(staging, package, details, node_spec, packages):
             'krita_support': 'Krita 5.2/5.3 candidate; exact-version live compatibility validation required'}
     (staging / 'plugin/kritamcp').mkdir(parents=True, exist_ok=True)
     for target in (companion / 'build-info.json', staging / 'plugin/kritamcp/build-info.json'):
-        target.write_text(json.dumps(info, indent=2) + '\n')
+        target.write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
     manifest = {**info, 'node_runtime': node_spec, 'dependencies': packages, 'files': inventory(staging)}
-    (staging / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    (staging / 'release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     return manifest
 
 
@@ -344,10 +344,10 @@ def build(destination, node=None, root=ROOT, plugin=None, node_spec=None, depend
     details = verify_node(node)
     if details['node'].lstrip('v') != node_spec['version'] and not os.environ.get('CREATIVE_AGENT_ALLOW_NODE_MISMATCH'):
         raise ValueError('Validate with the pinned Node ' + node_spec['version'] + ', not ' + details['node'] + '.')
-    package = json.loads((root / 'package.json').read_text())
+    package = json.loads((root / 'package.json').read_text(encoding='utf-8'))
     lock_path = root / 'package-lock.json'
     if not lock_path.is_file(): raise ValueError('A registry package-lock.json is required. Run npm ci from the approved lockfile.')
-    lock = json.loads(lock_path.read_text())
+    lock = json.loads(lock_path.read_text(encoding='utf-8'))
     if lock.get('packages', {}).get('', {}).get('dependencies') != package['dependencies']:
         raise ValueError('package.json dependencies differ from the approved lockfile.')
     dependency_root = Path(dependencies).resolve() if dependencies else root / 'node_modules'
@@ -361,7 +361,7 @@ def build(destination, node=None, root=ROOT, plugin=None, node_spec=None, depend
         if not installed_manifest.is_file():
             if entry.get('optional'): continue
             raise ValueError('Locked dependency is absent: ' + name)
-        if json.loads(installed_manifest.read_text())['version'] != entry['version']:
+        if json.loads(installed_manifest.read_text(encoding='utf-8'))['version'] != entry['version']:
             raise ValueError('Installed dependency differs from the lockfile: ' + name)
     for candidate in dependency_root.rglob('*'):
         if candidate.is_symlink() and '.bin' not in candidate.parts:
@@ -375,7 +375,7 @@ def build(destination, node=None, root=ROOT, plugin=None, node_spec=None, depend
         packages = {}
         for name, version in package['dependencies'].items():
             source = dependency_root / name
-            installed = json.loads((source / 'package.json').read_text())
+            installed = json.loads((source / 'package.json').read_text(encoding='utf-8'))
             if installed['version'] != version: raise ValueError('Dependency version differs from package.json: ' + name)
             packages[name] = installed['version']
         # One bundled file instead of ~17,500 node_modules files (~180 MB → ~14 MB).
@@ -421,7 +421,7 @@ def main():
     parser.add_argument('--keep-builds', type=int, default=2, help='Release bundles to keep beside --output, including this one (default 2)')
     args = parser.parse_args()
     try:
-        spec = json.loads(args.node_spec.read_text()) if args.node_spec else None
+        spec = json.loads(args.node_spec.read_text(encoding='utf-8')) if args.node_spec else None
         result = build(args.output, args.node, node_spec=spec, dependencies=args.dependencies, identity=args.sign_identity)
         result['pruned_builds'] = prune_builds(args.output, args.keep_builds)
         print(json.dumps(result, indent=2))

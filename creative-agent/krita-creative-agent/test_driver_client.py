@@ -24,7 +24,7 @@ def _endpoint_path():
     override = os.environ.get('TEST_DRIVER_ENDPOINT')
     if override:
         return Path(override)
-    config = json.loads(panel_config().read_text())
+    config = json.loads(panel_config().read_text(encoding='utf-8'))
     port = urlparse(config.get('bridge_url') or '').port
     # A Krita on another port (the fork) has its own driver, so a stock driver already running is never reused for it.
     name = 'test-driver.json' if port in (None, 5678) else 'test-driver-%d.json' % port
@@ -36,7 +36,7 @@ def _driver_environment(endpoint):
 
 
 def _request(method, route, body=None, params=None, timeout=75):
-    endpoint = json.loads(_endpoint_path().read_text())
+    endpoint = json.loads(_endpoint_path().read_text(encoding='utf-8'))
     transport = httpx.HTTPTransport(uds=endpoint['socket'])
     with httpx.Client(transport=transport, timeout=timeout, trust_env=False) as client:
         response = client.request(method, 'http://localhost' + route, json=body, params=params)
@@ -57,7 +57,7 @@ def _ensure_driver():
         return None
     path = _endpoint_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    log = open(path.with_suffix('.log'), 'a')
+    log = open(path.with_suffix('.log'), 'a', encoding='utf-8')
     subprocess.Popen(['node', str(SCRIPT)], cwd=SCRIPT.parent.parent, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                      start_new_session=True, env=_driver_environment(path))
     for _ in range(100):

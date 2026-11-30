@@ -23,7 +23,7 @@ class ScopedTests(unittest.TestCase):
         self.assertEqual(qt_compat.scoped(mixed, 'DockPosition', 'DockRight'), 2)
 
     def test_the_docker_registers_through_it(self):
-        source = (PLUGIN / 'creative_docker.py').read_text()
+        source = (PLUGIN / 'creative_docker.py').read_text(encoding='utf-8')
         self.assertIn("scoped(DockWidgetFactoryBase, 'DockPosition', 'DockRight')", source)
         self.assertNotIn('DockWidgetFactoryBase.DockRight', source)
 

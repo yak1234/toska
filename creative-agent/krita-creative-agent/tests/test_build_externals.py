@@ -15,7 +15,7 @@ build_release = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(b
 class ExternalPackagesTests(unittest.TestCase):
     def test_vtracer_is_an_external_package_and_a_locked_dependency(self):
         self.assertIn('@visioncortex/vtracer', build_release.EXTERNAL_PACKAGES)
-        package = json.loads((pathlib.Path(build_release.ROOT) / 'package.json').read_text())
+        package = json.loads((pathlib.Path(build_release.ROOT) / 'package.json').read_text(encoding='utf-8'))
         self.assertEqual(package['dependencies']['@visioncortex/vtracer'], '1.0.0-alpha.4', 'pinned exactly')
 
     def test_external_packages_are_copied_whole_and_a_missing_one_is_refused(self):
@@ -23,10 +23,10 @@ class ExternalPackagesTests(unittest.TestCase):
             root = pathlib.Path(root)
             source = root / 'deps' / '@visioncortex' / 'vtracer'
             (source / 'pkg').mkdir(parents=True)
-            (source / 'package.json').write_text('{"name": "@visioncortex/vtracer", "version": "1.0.0-alpha.4"}')
-            (source / 'index.js').write_text('module.exports = {}')
+            (source / 'package.json').write_text('{"name": "@visioncortex/vtracer", "version": "1.0.0-alpha.4"}', encoding='utf-8')
+            (source / 'index.js').write_text('module.exports = {}', encoding='utf-8')
             (source / 'pkg' / 'vtracer_wasm_bg.wasm').write_bytes(b'\0asm')
-            (source / 'index.js.map').write_text('{}')
+            (source / 'index.js.map').write_text('{}', encoding='utf-8')
             companion = root / 'companion'; companion.mkdir()
             build_release.copy_external_packages(root / 'deps', companion, ('@visioncortex/vtracer',))
             target = companion / 'node_modules' / '@visioncortex' / 'vtracer'

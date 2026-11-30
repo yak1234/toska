@@ -47,7 +47,7 @@ SHOWN_DOCKERS = {'ToolBox', 'ColorSelectorNg', 'sharedtooldocker', 'PaletteDocke
 
 def scheme_entries():
     entries = {}
-    for line in SCHEME.read_text().splitlines():
+    for line in SCHEME.read_text(encoding='utf-8').splitlines():
         if '=' in line and not line.startswith('['):
             key, value = line.rsplit('=', 1) if line.endswith('=') else line.split('=', 1)
             assert key not in entries, 'duplicate action %s in the scheme' % key
@@ -56,7 +56,7 @@ def scheme_entries():
 
 
 def kritarc_group(name):
-    text = KRITARC.read_text()
+    text = KRITARC.read_text(encoding='utf-8')
     match = re.search(r'(?ms)^\[%s\]\n(.*?)(?=^\[|\Z)' % re.escape(name), text)
     return dict(l.split('=', 1) for l in match.group(1).splitlines() if '=' in l) if match else {}
 
@@ -112,11 +112,11 @@ class ShortcutSchemeTest(unittest.TestCase):
                                 '%s also uses %s' % (action, key))
 
     def test_the_scheme_is_installed_and_named_by_its_file(self):
-        self.assertIn('photoshop_compatible.shortcuts', (DATA / 'shortcuts/CMakeLists.txt').read_text())
+        self.assertIn('photoshop_compatible.shortcuts', (DATA / 'shortcuts/CMakeLists.txt').read_text(encoding='utf-8'))
         self.assertEqual(kritarc_group('Shortcut Schemes').get('Current Scheme'), SCHEME.stem)
 
     def test_the_panels_own_keys_do_not_clash_with_the_scheme(self):
-        source = DOCKER_PY.read_text()
+        source = DOCKER_PY.read_text(encoding='utf-8')
         statement = re.search(r"for key, callback in \[(.*?)\]:\n\s*shortcut = QShortcut\(QKeySequence\(key\)", source, re.S)
         keys = re.findall(r"\('([^']+)',", statement.group(1)) + re.findall(r"QKeySequence\('([^']+)'\)", source)
         self.assertGreaterEqual(len(keys), 3)
@@ -141,10 +141,10 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(self.root.tag, 'Workspace')
         self.assertEqual(self.root.get('name'), maker.NAME)
         self.assertEqual(self.blob[:4], struct.pack('>I', 0xFF), 'a QMainWindow state starts with its magic number')
-        self.assertIn('Photoshop_Agent.kws', (DATA / 'workspaces/CMakeLists.txt').read_text())
+        self.assertIn('Photoshop_Agent.kws', (DATA / 'workspaces/CMakeLists.txt').read_text(encoding='utf-8'))
 
     def test_agent_docker_id_is_the_registered_one(self):
-        registered = re.search(r"DockWidgetFactory\(\s*'([^']+)'", DOCKER_PY.read_text()).group(1)
+        registered = re.search(r"DockWidgetFactory\(\s*'([^']+)'", DOCKER_PY.read_text(encoding='utf-8')).group(1)
         self.assertEqual(registered, maker.AGENT)
         self.assertIn(registered, self.names)
 

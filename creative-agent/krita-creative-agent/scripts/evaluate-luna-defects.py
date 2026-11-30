@@ -220,7 +220,7 @@ def main():
         {"model": MODEL, "side": SIDE, "bases": BASES, "items": items,
          "summary": summary, "reject": {"defective": rej_inj, "clean": rej_clean},
          "refusals": refusals, "cost": cost},
-        indent=2, default=float))
+        indent=2, default=float), encoding='utf-8')
     print(f"\nSaved {out}/ (images + results.json)")
 
 

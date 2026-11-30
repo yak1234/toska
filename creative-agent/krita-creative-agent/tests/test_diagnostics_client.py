@@ -45,7 +45,7 @@ process.stdin.on('end',async()=>{await diagnostics.close();process.exit(0);});
                 events = registry.tools['creative_recent_events'](directory)
                 self.assertEqual(events['events'][0]['type'], 'diagnostics_started')
                 report = registry.tools['creative_collect_report'](directory)
-                self.assertEqual(json.loads(Path(report['path']).read_text())['live']['pid'], process.pid)
+                self.assertEqual(json.loads(Path(report['path']).read_text(encoding='utf-8'))['live']['pid'], process.pid)
                 self.assertEqual(registry.tools['creative_recent_events'](directory, limit=501)['error_code'], 'invalid_arguments')
                 self.assertEqual(registry.tools['creative_end_chat'](directory), {'status': 'ok', 'ended': '12345678-1234-1234-1234-123456789abc'})
             finally:

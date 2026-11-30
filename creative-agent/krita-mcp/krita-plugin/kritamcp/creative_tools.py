@@ -119,7 +119,7 @@ VIEW_SIDE = 1568
 VIEW_SIDE_RANGE = (512, 4096)
 
 try:
-    with open(os.path.join(os.path.dirname(__file__), 'build-info.json')) as _build_stream:
+    with open(os.path.join(os.path.dirname(__file__), 'build-info.json'), encoding='utf-8') as _build_stream:
         CREATIVE_BUILD = json.load(_build_stream)
 except (OSError, ValueError):
     CREATIVE_BUILD = {'build_id': 'development-unverified'}
@@ -1862,7 +1862,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             legacy = os.path.join(session.get('output') or '', '.passes.json')
             if not session['passes'] and journal and os.path.exists(legacy):   # a chat from before the journal database
                 try:
-                    with open(legacy) as stream:
+                    with open(legacy, encoding='utf-8') as stream:
                         session['passes'] = json.load(stream)
                 except (OSError, ValueError):
                     session['passes'] = []
@@ -2010,7 +2010,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         session['operations'] = self._creative_operation_paths(self._creative_journal(session).operations(), destination, False)
         legacy = os.path.join(destination, '.operations.json')
         if not session['operations'] and os.path.exists(legacy):
-            with open(legacy) as stream:
+            with open(legacy, encoding='utf-8') as stream:
                 session['operations'] = self._creative_operation_paths(json.load(stream), destination, False)
             self._creative_store_operations(session)
             os.remove(legacy)
@@ -2167,7 +2167,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             return
         path = os.path.join(session['output'], '.progress.json')
         try:
-            with open(path + '.tmp', 'w') as stream:
+            with open(path + '.tmp', 'w', encoding='utf-8') as stream:
                 json.dump({'operation_id': session.get('operation_id'), 'phase': phase,
                            'message': message, 'at': time.time()}, stream)
             os.replace(path + '.tmp', path)

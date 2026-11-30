@@ -49,7 +49,7 @@ def config() -> dict[str, Any]:
     if not CONFIG_PATH.exists():
         return DEFAULT_CONFIG
     try:
-        return {**DEFAULT_CONFIG, **json.loads(CONFIG_PATH.read_text())}
+        return {**DEFAULT_CONFIG, **json.loads(CONFIG_PATH.read_text(encoding='utf-8'))}
     except (OSError, json.JSONDecodeError):
         return DEFAULT_CONFIG
 
@@ -73,7 +73,7 @@ def krita_artist_health() -> dict[str, Any]:
 def artist_load_config(painting: dict[str, Any]) -> dict[str, Any]:
     """Save a reusable painting configuration: dimensions, named regions, palettes, and sample points."""
     merged = {**DEFAULT_CONFIG, **painting}
-    CONFIG_PATH.write_text(json.dumps(merged, indent=2) + "\n")
+    CONFIG_PATH.write_text(json.dumps(merged, indent=2) + "\n", encoding='utf-8')
     return merged
 
 

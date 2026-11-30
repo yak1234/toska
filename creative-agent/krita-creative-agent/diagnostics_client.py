@@ -15,7 +15,7 @@ def state_directory(value=""):
     ]
     for path in candidates:
         if path.is_file():
-            return Path(json.loads(path.read_text())["output"]).expanduser().resolve()
+            return Path(json.loads(path.read_text(encoding='utf-8'))["output"]).expanduser().resolve()
     raise ValueError("Supply state_directory: the project's .creative-agent folder.")
 
 
@@ -23,7 +23,7 @@ def diagnostic_request(route, state_directory_path="", method="GET", params=None
     directory = None
     try:
         directory = state_directory(state_directory_path)
-        endpoint = json.loads((directory / "diagnostics-endpoint.json").read_text())
+        endpoint = json.loads((directory / "diagnostics-endpoint.json").read_text(encoding='utf-8'))
         transport = httpx.HTTPTransport(uds=endpoint["socket"])
         with httpx.Client(transport=transport, timeout=30, trust_env=False) as client:
             response = client.request(method, "http://localhost" + route, params=params)

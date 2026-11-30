@@ -13,7 +13,7 @@ class PruneBuildsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             root = pathlib.Path(root)
             for index, name in enumerate(['old-1', 'old-2', 'previous', 'new']):
-                (root / name).mkdir(); (root / name / 'release-manifest.json').write_text('{}')
+                (root / name).mkdir(); (root / name / 'release-manifest.json').write_text('{}', encoding='utf-8')
                 os.utime(root / name, (1000 + index, 1000 + index))
             os.utime(root / 'new', (10, 10))          # even if older on disk, the new build is kept
             (root / 'notes').mkdir()                   # not a release bundle: never touched

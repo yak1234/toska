@@ -100,7 +100,7 @@ class TargetTests(unittest.TestCase):
 
     def config(self, port):
         path = self.root / ('config-%d.json' % port)
-        path.write_text(json.dumps({'project_root': str(self.root / 'Art'), 'bridge_url': 'http://127.0.0.1:%d' % port}))
+        path.write_text(json.dumps({'project_root': str(self.root / 'Art'), 'bridge_url': 'http://127.0.0.1:%d' % port}), encoding='utf-8')
         return path
 
     def test_stock_config_is_the_default(self):

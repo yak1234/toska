@@ -117,7 +117,7 @@ class SchemeFileTest(unittest.TestCase):
                         hex_of(value)
 
     def test_installed(self):
-        text = (THEMES / 'CMakeLists.txt').read_text()
+        text = (THEMES / 'CMakeLists.txt').read_text(encoding='utf-8')
         install = text[text.rindex('install(FILES'):]
         self.assertIn('ToskaNight.colors', install)
         self.assertIn('ToskaDay.colors', install)
@@ -125,7 +125,7 @@ class SchemeFileTest(unittest.TestCase):
 
     def test_licence_header(self):
         for path in (NIGHT, DAY):
-            head = path.read_text().splitlines()[:2]
+            head = path.read_text(encoding='utf-8').splitlines()[:2]
             self.assertEqual(head[0], '# SPDX-FileCopyrightText: 2026 Yakub Rabiutheen <yakub.rabiutheen@gmail.com>')
             self.assertEqual(head[1], '# SPDX-License-Identifier: GPL-2.0-or-later')
 
@@ -199,7 +199,7 @@ class AgentGroupTest(unittest.TestCase):
         self.assertEqual(colors(DAY, 'Selection')['BackgroundNormal'], '#c4432a')
 
     def test_theme_manager_hands_the_fill_to_the_sliders(self):
-        manager = (REPO / 'libs/ui/thememanager.cpp').read_text()
+        manager = (REPO / 'libs/ui/thememanager.cpp').read_text(encoding='utf-8')
         body = manager[manager.index('void ThemeManager::slotChangePalette()'):]
         body = body[:body.index('\n}\n')]
         self.assertIn('KConfigGroup agentGroup(config, "%s");' % AGENT_GROUP, body)
@@ -212,7 +212,7 @@ class AgentGroupTest(unittest.TestCase):
                         body.index('qApp->setPalette(palette);'))
 
     def test_the_slider_reads_the_same_property(self):
-        slider = (REPO / 'libs/widgetutils/kis_slider_spin_box_p.h').read_text()
+        slider = (REPO / 'libs/widgetutils/kis_slider_spin_box_p.h').read_text(encoding='utf-8')
         self.assertIn('qApp->property("%s").value<QColor>()' % SLIDER_FILL_PROPERTY, slider)
         body = slider[slider.index('    QColor sliderFillColor() const'):]
         body = body[:body.index('\n    }\n')]
@@ -236,7 +236,7 @@ class MacosAppearanceTest(unittest.TestCase):
         self.assertEqual(scheme(DAY)[AGENT_GROUP]['MacOSAppearance'], 'Light')
 
     def test_theme_manager_asks_for_it_on_every_switch(self):
-        manager = (REPO / 'libs/ui/thememanager.cpp').read_text()
+        manager = (REPO / 'libs/ui/thememanager.cpp').read_text(encoding='utf-8')
         self.assertRegex(manager, r'#ifdef Q_OS_MACOS\n#include "osx.h"')
         body = manager[manager.index('void ThemeManager::slotChangePalette()'):]
         body = body[:body.index('\n}\n')]
@@ -251,8 +251,8 @@ class MacosAppearanceTest(unittest.TestCase):
         self.assertLess(rest.index('setMacosApplicationAppearance('), rest.index('qApp->setPalette(palette);'))
 
     def test_the_objective_c_side(self):
-        header = (REPO / 'libs/ui/osx.h').read_text()
-        source = (REPO / 'libs/ui/osx.mm').read_text()
+        header = (REPO / 'libs/ui/osx.h').read_text(encoding='utf-8')
+        source = (REPO / 'libs/ui/osx.mm').read_text(encoding='utf-8')
         # declared extern "C" on both sides, or the names would not link
         for text in (header, source):
             block = text[text.index('extern "C" {'):]
@@ -264,7 +264,7 @@ class MacosAppearanceTest(unittest.TestCase):
         self.assertIn('NSAppearanceNameAqua', body)
         # gives back nil (the system's) only after it changed something itself
         self.assertRegex(body, r'if \(s_changed\) \{\n\s+NSApp\.appearance = nil;')
-        cmake = (REPO / 'libs/ui/CMakeLists.txt').read_text()
+        cmake = (REPO / 'libs/ui/CMakeLists.txt').read_text(encoding='utf-8')
         self.assertRegex(cmake, r'if\(APPLE\)\n    set\(kritaui_LIB_SRCS\n        \$\{kritaui_LIB_SRCS\}\n'
                                 r'        input/kis_extended_modifiers_mapper_osx\.mm\n        osx\.mm\n')
 
@@ -279,7 +279,7 @@ def configure(folder):
             'set(CMAKE_BINARY_DIR "${OUT}")\n'
             'include("${REPO}/cmake/modules/KritaAppIdentity.cmake")\n'
             'configure_file("${REPO}/libs/global/config-app-identity.h.cmake" "${OUT}/config-app-identity.h")\n'
-            'message("RESULT|${KRITA_APP_DEFAULT_THEME}|${KRITA_APP_IDENTITY_QRC}")\n')
+            'message("RESULT|${KRITA_APP_DEFAULT_THEME}|${KRITA_APP_IDENTITY_QRC}")\n', encoding='utf-8')
         run = subprocess.run([CMAKE, f'-DREPO={REPO}', f'-DOUT={out}', f'-DKRITA_APP_SETTINGS_FOLDER={folder}',
                               '-P', str(out / 'probe.cmake')], capture_output=True, text=True, timeout=60)
         assert run.returncode == 0, run.stderr
@@ -287,9 +287,9 @@ def configure(folder):
         _, theme, qrc_path = line.split('|')
         qrc = kritarc = None
         if qrc_path:
-            qrc = pathlib.Path(qrc_path).read_text()
-            kritarc = pathlib.Path(re.search(r'<file alias="kritarc">([^<]+)</file>', qrc).group(1)).read_text()
-        define = re.search(r'#define KRITA_APP_DEFAULT_THEME "([^"]*)"', (out / 'config-app-identity.h').read_text())
+            qrc = pathlib.Path(qrc_path).read_text(encoding='utf-8')
+            kritarc = pathlib.Path(re.search(r'<file alias="kritarc">([^<]+)</file>', qrc).group(1)).read_text(encoding='utf-8')
+        define = re.search(r'#define KRITA_APP_DEFAULT_THEME "([^"]*)"', (out / 'config-app-identity.h').read_text(encoding='utf-8'))
         return theme, qrc, kritarc, define.group(1) if define else None
 
 
@@ -300,16 +300,16 @@ def theme_of(kritarc_text):
 
 class DefaultThemeTest(unittest.TestCase):
     def test_stock_kritarc_keeps_krita_dark(self):
-        self.assertEqual(theme_of(KRITARC.read_text()), 'Krita dark')
-        self.assertIn('"Krita dark"', (REPO / 'libs/ui/thememanager.cpp').read_text())   # the code's own fallback
+        self.assertEqual(theme_of(KRITARC.read_text(encoding='utf-8')), 'Krita dark')
+        self.assertIn('"Krita dark"', (REPO / 'libs/ui/thememanager.cpp').read_text(encoding='utf-8'))   # the code's own fallback
 
     def test_one_value_decides_tied_to_the_toska_identity(self):
-        text = IDENTITY_CMAKE.read_text()
+        text = IDENTITY_CMAKE.read_text(encoding='utf-8')
         self.assertRegex(text, r'set\(KRITA_APP_DEFAULT_THEME ""\)\nif \(_identity_is_toska\)\n'
                                r'    set\(KRITA_APP_DEFAULT_THEME "Toska Night"\)\nendif\(\)')
-        self.assertIn('#define KRITA_APP_DEFAULT_THEME "@KRITA_APP_DEFAULT_THEME@"', IDENTITY_HEADER_IN.read_text())
+        self.assertIn('#define KRITA_APP_DEFAULT_THEME "@KRITA_APP_DEFAULT_THEME@"', IDENTITY_HEADER_IN.read_text(encoding='utf-8'))
         # stock Krita's qrc still names the source kritarc
-        self.assertIn('set(KRITARC_PATH "${CMAKE_CURRENT_SOURCE_DIR}/data/kritarc")', (REPO / 'krita/CMakeLists.txt').read_text())
+        self.assertIn('set(KRITARC_PATH "${CMAKE_CURRENT_SOURCE_DIR}/data/kritarc")', (REPO / 'krita/CMakeLists.txt').read_text(encoding='utf-8'))
 
     def test_the_default_names_an_installed_theme(self):
         names = {scheme(path)['General']['Name'] for path in THEMES.glob('*.colors')}
@@ -319,7 +319,7 @@ class DefaultThemeTest(unittest.TestCase):
     def test_every_identity(self):
         if not CMAKE:
             self.skipTest('cmake is not installed')
-        stock = KRITARC.read_text()
+        stock = KRITARC.read_text(encoding='utf-8')
         cases = {'KritaAgent': 'Toska Night', '': None, 'Other': 'Krita dark', 'Off': None, 'No': None}
         for folder, expected in cases.items():
             with self.subTest(folder=folder):
@@ -337,7 +337,7 @@ class DefaultThemeTest(unittest.TestCase):
                 else:
                     self.assertEqual(theme, '')
                     self.assertIn('krita/data/kritarc</file>', qrc)
-        self.assertEqual(KRITARC.read_text(), stock, 'configuring changed the source kritarc')
+        self.assertEqual(KRITARC.read_text(encoding='utf-8'), stock, 'configuring changed the source kritarc')
 
 
 class LineEndingTest(unittest.TestCase):
@@ -357,7 +357,7 @@ class LineEndingTest(unittest.TestCase):
                 'set(CMAKE_SCRIPT_MODE_FILE "")\n'
                 'set(CMAKE_BINARY_DIR "${OUT}")\n'
                 'include("${TREE}/cmake/modules/KritaAppIdentity.cmake")\n'
-                'message("RESULT|${KRITA_APP_IDENTITY_KRITARC}")\n')
+                'message("RESULT|${KRITA_APP_IDENTITY_KRITARC}")\n', encoding='utf-8')
             run = subprocess.run([CMAKE, f'-DTREE={tree}', f'-DOUT={out}', '-DKRITA_APP_SETTINGS_FOLDER=KritaAgent',
                                   '-P', str(out / 'probe.cmake')], capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr)
@@ -371,7 +371,7 @@ class ThemeManagerFallbackTest(unittest.TestCase):
     def test_an_unknown_theme_name_falls_back_to_krita_dark(self):
         # A name with no installed scheme (a removed .colors file, a typo in kritarc) gets Krita dark, not an empty
         # KSharedConfig whose defaults are light
-        code = (REPO / 'libs/ui/thememanager.cpp').read_text()
+        code = (REPO / 'libs/ui/thememanager.cpp').read_text(encoding='utf-8')
         self.assertIn('d->themeMap.value(theme, d->themeMap.value(QStringLiteral("Krita dark")))', code)
         self.assertNotIn('d->themeMap.value(theme);', code)
 
@@ -457,7 +457,7 @@ class PanelColoursTest(unittest.TestCase):
             self.assertLessEqual(abs(panel_theme.lightness(color) - QColor(color).lightness()), 1, color)
 
     def test_docker_uses_the_module(self):
-        source = (PLUGIN / 'creative_docker.py').read_text()
+        source = (PLUGIN / 'creative_docker.py').read_text(encoding='utf-8')
         self.assertIn('from .panel_theme import panel_colors', source)
         body = source[source.index('    def apply_theme('):]
         body = body[:body.index('\n    def ', 10)]

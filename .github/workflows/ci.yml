@@ -55,7 +55,17 @@ jobs:
       - name: Plugin Python suite, companion JS suite and typecheck
         env:
           QT_QPA_PLATFORM: offscreen      # the Qt tests that make a QApplication need a platform plugin that needs no display
+          CI_LOG_DIR: ${{ runner.temp }}/ci-logs
         run: agent/ci.sh --no-cpp
+      - name: Failures grouped by error
+        if: failure()
+        run: uv run -q --no-project python agent/summarize-failures.py "$RUNNER_TEMP/ci-logs" --examples 4
+      - name: Keep the group logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/ci-logs
 
   small-models:
     # The two local ONNX models (Real-ESRGAN sharpening, SAM 2.1 shapes) downloaded and run for real through the companion's

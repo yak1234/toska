@@ -3412,7 +3412,7 @@ class CreativeAgentDocker(DockWidget):
         app_data = self.app_data()
         if bundled is None or app_data is None:
             return
-        spec = json.loads((bundled / 'release-manifest.json').read_text()).get('node_runtime')
+        spec = json.loads((bundled / 'release-manifest.json').read_text(encoding='utf-8')).get('node_runtime')
         runtimes = node_runtime.default_root()
         node = node_runtime.node_path(spec, runtimes) if spec else ''
         bundled_release.ensure_installed(bundled, app_data, runtimes, node, bridge_url='http://127.0.0.1:%d' % bridge_port('', QCoreApplication.organizationName()),
@@ -3640,7 +3640,7 @@ class CreativeAgentDocker(DockWidget):
                 self.status.setText(event.get('bridge', {}).get('error') or 'Ready')
                 self.versions = event.get('versions') or event.get('build') or {}
                 try:
-                    with open(os.path.join(os.path.dirname(__file__), 'build-info.json')) as stream: ui_build = json.load(stream)
+                    with open(os.path.join(os.path.dirname(__file__), 'build-info.json'), encoding='utf-8') as stream: ui_build = json.load(stream)
                 except (OSError, ValueError): ui_build = {'build_id': 'development-unverified', 'version': 'development'}
                 self.render_connection(ui_build, event)
                 self.bridge_compatible = event.get('compatible', True)
