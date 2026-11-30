@@ -5,8 +5,9 @@ name: CI
 # this repository is public.
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,12 +16,15 @@ jobs:
   agent-suites:
     name: Agent suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # macOS is the supported platform; Linux is informational until the cross-platform runtime lands.
+    # macOS is the supported platform; Linux and Windows are informational until the cross-platform runtime lands.
     continue-on-error: ${{ matrix.os != 'macos-14' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-latest]
+        os: [macos-14, ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash                     # agent/ci.sh is a bash script: Git Bash on the Windows runner
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,8 +39,12 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3
+      - name: Install uv (Windows)
+        if: runner.os == 'Windows'
+        uses: astral-sh/setup-uv@v6
       - name: Install uv (runs the Python tests)
         # A virtual environment: the hosted runners' system Python refuses `pip install --user` (externally managed).
+        if: runner.os != 'Windows'
         run: |
           python3 -m venv "$RUNNER_TEMP/uv-venv"
           "$RUNNER_TEMP/uv-venv/bin/pip" install uv
@@ -48,3 +56,34 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen      # the Qt tests that make a QApplication need a platform plugin that needs no display
         run: agent/ci.sh --no-cpp
+
+  small-models:
+    # The two local ONNX models (Real-ESRGAN sharpening, SAM 2.1 shapes) downloaded and run for real through the companion's
+    # worker processes, on each OS: shows that ONNX Runtime loads there, which provider ran, and the timings. Informational.
+    name: Small models (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-14, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: creative-agent/krita-creative-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: creative-agent/krita-creative-agent/package-lock.json
+      - name: Model downloads (cached)
+        uses: actions/cache@v4
+        with:
+          path: creative-agent/krita-creative-agent/.models-smoke
+          key: small-models-${{ runner.os }}-${{ hashFiles('creative-agent/krita-creative-agent/src/shapes/model.ts', 'creative-agent/krita-creative-agent/src/upscale/model.ts') }}
+      - name: Install the companion's packages
+        run: npm ci --ignore-scripts
+      - name: Download and run the models
+        run: node scripts/models-smoke.ts --data .models-smoke
