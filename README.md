@@ -126,3 +126,5 @@ Krita is GPL-3.0-or-later (see `COPYING`), and the combined work is distributed 
 libraries keep that library's licence (LGPL-2.0-or-later in `libs/libkis`, GPL-2.0-or-later in `libs/image` and `libs/ui`),
  so that they can be offered upstream. Toska's own code (`creative-agent/`, `agent/`) is
 GPL-3.0-or-later.
+
+Toska includes Mixbox (plugins/paintops/libpaintmix/KisPaintMixMixbox*.cpp), which is © Secret Weapons and licensed separately under CC BY-NC 4.0; it is not covered by the GPL licence above.
