@@ -185,8 +185,9 @@ function boxBlur(values: Float32Array, width: number, height: number, channels: 
   return pass(pass(values, true), false);
 }
 
-/** Pieces of `value` (4-connected) smaller than `least` pixels turn into the other value. */
-function dropSmall(mask: Uint8Array, width: number, height: number, value: number, least: number): void {
+/** Pieces of `value` (4-connected) smaller than `least` pixels turn into the other value (in place). Also used by
+ * local-diff-mask.ts. */
+export function dropSmall(mask: Uint8Array, width: number, height: number, value: number, least: number): void {
   const seen = new Uint8Array(mask.length), stack = new Int32Array(mask.length), piece: number[] = [];
   for (let start = 0; start < mask.length; start++) {
     if (seen[start] || mask[start] !== value) continue;
@@ -216,8 +217,8 @@ function keepTouching(mask: Uint8Array, width: number, height: number, seeds: Ui
   }
 }
 
-/** The mask grown by `r` pixels (a chamfer 3-4 distance, near round). */
-function dilate(mask: Uint8Array, width: number, height: number, r: number): Uint8Array {
+/** The mask grown by `r` pixels (a chamfer 3-4 distance, near round). Also used by local-diff-mask.ts. */
+export function dilate(mask: Uint8Array, width: number, height: number, r: number): Uint8Array {
   const far = 1e9, d = new Float64Array(mask.length);
   for (let p = 0; p < mask.length; p++) d[p] = mask[p] ? 0 : far;
   const at = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height ? d[y * width + x]! : far;

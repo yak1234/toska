@@ -2591,12 +2591,12 @@ export class StudioRuntime extends PaintingRuntime {
         const goals = !fitted && repainted.length && seen?.width > 0 && typeof args?.reference_id === 'string' ? await this.goalReferenceIds(seen) : undefined;
         const why = !fitted && repainted.length && seen?.width > 0 ? repaintKept({tool:tool.name, args:args ?? {}, repainted, canvas:[seen.width, seen.height], area:this.goal?.paint_only_here?.bounds ?? null, goals}) : null;
         if (!fitted && this.currentMove?.repaint_refused) throw new Error(`Nothing was painted: the repaint of this part from the artist's image was refused (${this.currentMove.repaint_refused}). Do not paint it another way: call finish_move and tell the artist why.`);
-        // A move that repaints from a named picture paints through repaint_from_asset alone: the host fits the picture to the
-        // area and gives it the canvas's light (live 2026-11-23, test-13: the painter transferred the sky asset itself).
+        // A move that repaints from a named picture paints through repaint_from_asset alone: the host has the image model make
+        // a local picture of the area from it and paints only there (live 2026-11-23, test-13: the painter transferred the sky asset itself).
         const named = this.mode === 'agent' ? this.currentMove?.repaint : null;
         if (named && !fitted) {
           this.diagnostics?.record({type:'repaint_only', tool:tool.name, move:this.currentMove?.number});
-          throw new Error(`Nothing was painted: this move repaints from "${named.name}", and only repaint_from_asset does that (reference_id ${named.reference_id}): the host fits the image to the part's area and keeps the painting's light. Call it; then finish_move.`);
+          throw new Error(`Nothing was painted: this move repaints from "${named.name}", and only repaint_from_asset does that (reference_id ${named.reference_id}): the host has the image model make a local picture of the part's area from it (it needs the artist's AI image allowance) and paints only there. Call it; then finish_move.`);
         }
         if (why) { this.diagnostics?.record({type:'repaint_kept', tool:tool.name, move:this.currentMove?.number}); throw new Error(why); }
         return execute(id, args, ...rest);
@@ -2607,7 +2607,7 @@ export class StudioRuntime extends PaintingRuntime {
       tool.execute = async (id, args, ...rest) => {
         const named = this.mode === 'agent' ? this.currentMove?.repaint : null;
         if (named && !/\b(ai[- ]image|make_asset|image model|generate)/i.test(String(this.currentMove.request ?? '')))
-          throw new Error(`The artist named an attached image for this move ("${named.name}"): repaint the part from it with repaint_from_asset (reference_id ${named.reference_id}), not from a made image. If its fit was refused, tell the artist and stop; make_asset is for when they ask for an AI image.`);
+          throw new Error(`The artist named an attached image for this move ("${named.name}"): repaint the part from it with repaint_from_asset (reference_id ${named.reference_id}), not from a made image. If the repaint was refused, tell the artist and stop; make_asset is for when they ask for an AI image.`);
         return execute(id, args, ...rest);
       };
     }
@@ -3486,7 +3486,7 @@ export class StudioRuntime extends PaintingRuntime {
     if (this.layoutFolder()) {
       const part = String(this.folderGuessOf({name:file, guess:name}) || name), set = this.goal.paint_only_here;
       move.repaint = {reference_id:element.id, name:basename(file)};
-      return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}". This folder has an underpainting, not a finished goal: repaint this element from its own image. One call: repaint_from_asset with reference_id ${element.id} (${file}) and part "${part}"${set ? `; its area is set (${chipLine(set)})` : '; the host asks the artist for its area first, so stop after the question and call it again once they answer'}. The host fits the image to the area and paints only there; the underpainting\u2019s outline is kept. If the fit is refused, tell the artist what it said and call finish_move: do not paint the element another way and do not make an image. Once it has painted, call finish_move: no paint_finish, surface, edge, accent or refine passes.\n`;
+      return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}". This folder has an underpainting, not a finished goal: repaint this element from its own image. One call: repaint_from_asset with reference_id ${element.id} (${file}) and part "${part}"${set ? `; its area is set (${chipLine(set)})` : '; the host asks the artist for its area first, so stop after the question and call it again once they answer'}. The host has the image model make a local picture of the area from the element\u2019s image (it needs the artist\u2019s AI image allowance) and paints only there; the underpainting\u2019s outline is kept. If the repaint is refused (AI images off, or the redraw failed), tell the artist what it said and call finish_move: do not paint the element another way and do not make an image. Once it has painted, call finish_move: no paint_finish, surface, edge, accent or refine passes.\n`;
     }
     const area = this.goal.paint_only_here, refused = 'No split_by_color, colour selections (magic wand, colour ranges), materials or typed strokes: the host refuses them in an element step unless the artist asks for them.';
     if (area && this.wholeFinished()) return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}", the element the artist asked for, inside the Paint only here area (${chipLine(area)}). The whole picture is finished: refine the element to the goal's real detail size, never underpaint it again: 1. paint_finish with detail "fine" (2-4 px strokes from ${goalText}), which works in the area by default (an area of more than 15% of the canvas: refine_to_goal, which works in it by default); 2. paint_accents from ${goalText}, which works in the area by default. ${refused} Its look also comes from the element reference ${element.id} (${file}). Then finish_move.\n`;
@@ -4035,7 +4035,7 @@ export class StudioRuntime extends PaintingRuntime {
       }
       const answered = this.goal.question;
       if (answered) this.goal.user_updates.push('Answer to ' + answered.question + ': ' + text);
-      // The area card answered without an area (Paint everywhere): repaint_from_asset then fits into the found outline, unprotected.
+      // The area card answered without an area (Paint everywhere): repaint_from_asset then repaints the found outline, unprotected.
       if (answered?.select_area) this.goal.area_passed = text.trim() === 'Paint everywhere' ? {part:answered.select_area.part} : null;
       // paint_accents' question: a yes is the first option (the panel sends it as typed) or a plain yes, nothing else.
       if (answered?.accents) this.goal.accents_answer = {...answered.accents,
@@ -4647,7 +4647,7 @@ export class StudioRuntime extends PaintingRuntime {
         const named = await this.repaintAssetNamed(String(move.request ?? said)).catch(() => null);
         if (named) move.repaint = {reference_id:named.id, name:String(named.name ?? named.id)};
       }
-      const repaintNote = move.repaint && !guidesOnly ? `\nTHE ARTIST NAMED AN ATTACHED IMAGE for this: "${move.repaint.name}" (reference_id ${move.repaint.reference_id}). Repaint the part from it with repaint_from_asset, the part named as the artist named it: the host asks for the part\u2019s area itself, checks that the image fits it and paints only there, keeping the canvas\u2019s outline. Do not call make_asset or ask_for_selection for it. If the fit is refused, tell the artist what it said and stop. Once it has painted, the area is finished: call finish_move; do not run paint_finish, surface, edge or refine passes over it.\n` : '';
+      const repaintNote = move.repaint && !guidesOnly ? `\nTHE ARTIST NAMED AN ATTACHED IMAGE for this: "${move.repaint.name}" (reference_id ${move.repaint.reference_id}). Repaint the part from it with repaint_from_asset, the part named as the artist named it: the host asks for the part\u2019s area itself, has the image model make a local picture of that area from the image (it needs the artist\u2019s AI image allowance) and paints only there, keeping the canvas\u2019s outline. Do not call make_asset or ask_for_selection for it. If the repaint is refused, tell the artist what it said and stop. Once it has painted, the area is finished: call finish_move; do not run paint_finish, surface, edge or refine passes over it.\n` : '';
       // Refine after the whole-picture Finish (refine-goal.ts): the whole picture runs refine_to_goal, a part is asked for and refined fine.
       const refineNote = guidesOnly || command.move_kind || folderMove ? '' : refineToGoalNote({text:said, area:!!this.goal.paint_only_here,
         finished:this.wholeFinished(), reading:this.messageReading?.text === said ? this.messageReading.reading : null});

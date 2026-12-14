@@ -91,7 +91,7 @@ test('a request that names the attached picture on a painted canvas repaints fro
   } finally { await h.close(); }
 });
 
-test('in a move that repaints from a named picture, a transfer straight from that picture is turned away: the host fits it first (live, test-13)', { timeout: 30000 }, async () => {
+test('in a move that repaints from a named picture, a transfer straight from that picture is turned away: the host repaints from it itself (live, test-13)', { timeout: 30000 }, async () => {
   const { h, painted } = await agentChat((req, n) => n === 1 ? call('paint_from_reference', { name: 'Buildings', reference_id: 'reference-x', preset: 'b) Basic-1', source: [0, 0, 10, 10], target: [0, 0, 10, 10] }) : { content: 'I will repaint from your image.' });
   try {
     h.runtime.repaintable = () => true;
@@ -219,4 +219,22 @@ test('an unreadable transfer folder: the goal pictures are unknown (fail closed)
     assert.deepEqual(await studio.wholeTransfers({ width: 6000, height: 4500 }), []);
     assert.equal(await studio.goalReferenceIds({ width: 6000, height: 4500 }), undefined);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('AI images off (the default): repaint_from_asset asks no area question, shows the allowance card, and paints nothing', { timeout: 30000 }, async () => {
+  let h;
+  const chat = await agentChat((req, n) => n === 1 ? call('repaint_from_asset', { reference_id: h.runtime.study.references[0].id, part: 'the buildings', preset: 'b) Basic-1' }) : { content: 'AI images are off.' });
+  h = chat.h;
+  try {
+    h.runtime.repaintable = () => true;
+    await h.runtime.prompt('lets now paint the buildings with this reference');
+    const card = h.events.find(e => e.type === 'asset_edit_allowance');
+    assert.ok(card, 'the allowance event');
+    assert.equal(card.part, 'the buildings');
+    assert.equal(card.retry.tool, 'repaint_from_asset');
+    assert.equal(h.runtime.goal.question ?? null, null, 'no area question');
+    assert.ok(!h.events.some(e => e.type === 'question'), 'no area card');
+    assert.match(toolTexts(chat.painted[1]), /Nothing was painted.*Enable AI images/);
+    assert.equal(h.runtime.goal.ai_images_used ?? 0, 0);
+  } finally { await h.close(); }
 });

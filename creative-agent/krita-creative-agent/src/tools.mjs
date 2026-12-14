@@ -31,7 +31,7 @@ import { withMixing } from './colour-mixing/pass-mixing.ts';
 import { SHIPPED_POLICY, SHIPPED_POLICY_ERROR, resolvePassKind } from './colour-mixing/mixing-policy.ts';
 import { mixColorsTool } from './colour-mixing/mix-tool.ts';
 import { COMIC_OPERATIONS, CRAFT_OPERATIONS, mutates } from './craft.mjs';
-import { assetTools } from './assets.mjs';
+import { assertAiImageAllowed, assetTools } from './assets.mjs';
 import { skillReadTool, SKILLS_DIR } from './skills.mjs';
 import { HELP_LIMIT, toolCatalogue, toolHelp, toolboxIndex, toolboxHelp } from './tool-catalogue.ts';
 import { repairArguments, repairBatchActions, fieldHint } from './argument-repair.ts';
@@ -575,6 +575,7 @@ export function repaintHostFor(runtime, transfer) {
     keep: (reference, part, fitted) => runtime.keepFitted(reference, part, fitted),
     painted: done => runtime.noteRepainted(done),
     refused: why => runtime.noteRepaintRefused(why),
+    aiRefusal: () => { try { assertAiImageAllowed(runtime.goal); return null; } catch (error) { const said = String(/** @type {Error} */ (error)?.message ?? error); return runtime.redact?.(said) ?? said; } },
     canvas: () => { const seen = runtime.decisionObservation ?? runtime.lastObservation; return seen?.width > 0 && seen?.height > 0 ? /** @type {[number, number]} */ ([seen.width, seen.height]) : null; },
     canvasPixels: bounds => runtime.canvasOver?.(bounds) ?? Promise.resolve(null),
     // The repaint's own stroke budget, for the transfer it runs (reference-tool.mjs repaintBudget).
