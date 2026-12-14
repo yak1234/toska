@@ -2210,7 +2210,7 @@ class CreativeAgentDocker(DockWidget):
             QListWidget#folderElements::item { padding: 4px 8px; }
             QLabel#folderGoal { background: %(raised)s; border-radius: %(r_thumb)dpx; }
             QTabWidget#panelTabs::pane { border: none; }
-            QTabWidget#panelTabs QTabBar::tab { padding: 8px 4px; margin-right: 4px; font-size: %(fs_secondary)dpx; }
+            QTabWidget#panelTabs QTabBar::tab { padding: 8px 2px; margin-right: 2px; font-size: %(fs_secondary)dpx; }
             QTabWidget::pane { border: 1px solid %(hover)s; border-radius: %(r_thumb)dpx; }
             QTabBar::tab { background: transparent; color: %(muted)s; padding: 8px; border: none; border-bottom: 2px solid transparent; font-size: %(fs_secondary)dpx; }
             QTabBar::tab:selected { color: %(text)s; border-bottom: 2px solid %(accent)s; }

@@ -65,7 +65,7 @@ class PromotionTest(unittest.TestCase):
         tail = script[script.index('echo "== 5/6 live Toska Dev QA"'):]
         prefix = """
 set -eu
-python=verify_feed out=test tag=v1 repo=mock version=1 notes=notes dmg=mock feed_tag=updates feed_folder=mock
+public_sha=testsha python=verify_feed out=test tag=v1 repo=mock version=1 notes=notes dmg=mock feed_tag=updates feed_folder=mock
 fail() { exit 1; }
 gh() { echo "mock gh $*"; }
 verify_feed() {

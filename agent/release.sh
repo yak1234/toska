@@ -37,8 +37,13 @@ key="$($python -I -c 'import sys; sys.path.insert(0, "agent"); import package_ap
 out="$root/_package/release-$version"                # _package is ignored by git
 
 problems=()
-[ "$(git rev-parse HEAD)" = "$(git rev-parse --verify refs/heads/krita-agent 2>/dev/null)" ] \
-    || problems+=("HEAD must match the krita-agent branch used by the public source replay")
+source_sha="$(git rev-parse HEAD)"
+if [ "$(git branch --show-current)" = codex/openspec-publication ]; then
+    git merge-base --is-ancestor 1cc0e145bc4b33b588965474518f1a311e80154f "$source_sha" \
+        || problems+=("Missing the approved split history")
+elif [ "$source_sha" != "$(git rev-parse --verify refs/heads/krita-agent 2>/dev/null)" ]; then
+    problems+=("HEAD must match krita-agent or the approved OpenSpec integration branch")
+fi
 "$python" -IB agent/check_dev_release.py --preflight || problems+=("rebuild and launch Toska Dev at the release commit")
 command -v uv >/dev/null || problems+=("uv is required for the live Dev suite")
 command -v swift >/dev/null || problems+=("Swift is required for the live Dev suite and update signature verification")
@@ -73,7 +78,10 @@ if [ "$push" = 0 ]; then
 fi
 
 echo "== 1/6 publish"
-bash agent/publish.sh --push
+bash agent/publish.sh --push --source HEAD
+public_sha="$(git rev-parse refs/publish/main)"
+[ "$(git rev-parse HEAD)" = "$source_sha" ] && [ "$(git rev-parse HEAD^{tree})" = "$(git rev-parse "$public_sha^{tree}")" ] \
+    || fail "The public replay does not match the selected release source"
 echo "== 2/6 build"
 # The build's commit stamp (kritagitversion.h) is written when CMake configures, and a build with nothing to compile does
 # not configure: the stamp stayed at the previous commit and the package step refused the build (first release,
@@ -104,7 +112,7 @@ bash agent/qa-dev.sh --candidate "$out/Toska.app" \
 echo "== 6/6 GitHub release"
 stage=()
 case "$version" in *-*) stage=(--prerelease) ;; esac            # 0.2.0-prealpha is a pre-release; 1.0.0 is not
-gh release create "$tag" "$dmg" -R "$repo" --title "Toska $version" --notes-file "$notes" ${stage[@]+"${stage[@]}"}
+gh release create "$tag" "$dmg" --target "$public_sha" -R "$repo" --title "Toska $version" --notes-file "$notes" ${stage[@]+"${stage[@]}"}
 if ! gh release view "$feed_tag" -R "$repo" >/dev/null 2>&1; then
     gh release create "$feed_tag" -R "$repo" --prerelease --title "Update feed" \
         --notes "appcast.xml here is what an installed Toska reads to find a new version. It is replaced at every release. Download Toska from the newest release, not from here."
