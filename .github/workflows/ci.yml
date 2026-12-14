@@ -1,12 +1,18 @@
 name: CI
 
-# Light on purpose: the agent's own suites (plugin Python, companion JS and typecheck). Building Krita takes hours, so the C++
-# tests run locally (agent/ci.sh, which agent/publish.sh requires green before it pushes). Free hosted runners are enough:
-# this repository is public.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: toska-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
 
 permissions:
   contents: read
@@ -16,16 +22,18 @@ jobs:
     name: Agent suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # macOS is the supported platform; Linux is informational until the cross-platform runtime lands.
-    continue-on-error: ${{ matrix.os != 'macos-14' }}
+    continue-on-error: ${{ matrix.os != 'macos-15' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-latest]
+        os: [macos-15, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.23.2
           cache: npm
           cache-dependency-path: creative-agent/krita-creative-agent/package-lock.json
       - name: Qt's system libraries (Linux)
@@ -48,3 +56,80 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen      # the Qt tests that make a QApplication need a platform plugin that needs no display
         run: agent/ci.sh --no-cpp
+      - name: Conversation, canvas, Qt interaction and release guards
+        if: runner.os == 'macOS'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          node --test agent/qa/turn.test.mjs
+          python3 -B agent/test_check_dev_release.py
+          python3 -B -m unittest discover -s agent -p 'test_dev_*.py'
+          python3 -B agent/test_sparkle_status.py
+          uv run -q --with pyqt6 --with numpy python -B agent/qa/test_canvas.py
+          uv run -q --with pyqt6 python -B agent/qa/panel.py "$RUNNER_TEMP"
+
+  small-models:
+    name: SAM and Real-ESRGAN (macOS)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.23.2
+          cache: npm
+          cache-dependency-path: creative-agent/krita-creative-agent/package-lock.json
+      - name: Install the companion's packages
+        working-directory: creative-agent/krita-creative-agent
+        run: npm ci --ignore-scripts
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: creative-agent/krita-creative-agent/.models-smoke/models
+          key: models-${{ runner.arch }}-${{ hashFiles('creative-agent/krita-creative-agent/src/shapes/model.ts', 'creative-agent/krita-creative-agent/src/upscale/model.ts') }}
+      - working-directory: creative-agent/krita-creative-agent
+        run: node scripts/models-smoke.ts --data .models-smoke
+
+  dev:
+    name: Build and test Toska Dev (Apple Silicon)
+    if: github.repository == 'yak1234/toska' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [agent-suites, small-models]
+    runs-on: macos-15
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.23.2
+          cache: npm
+          cache-dependency-path: creative-agent/krita-creative-agent/package-lock.json
+      - name: Install uv (runs the Python tests)
+        # A virtual environment: the hosted runners' system Python refuses `pip install --user` (externally managed).
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv-venv"
+          "$RUNNER_TEMP/uv-venv/bin/pip" install uv
+          echo "$RUNNER_TEMP/uv-venv/bin" >> "$GITHUB_PATH"
+      - name: Install the companion's packages
+        working-directory: creative-agent/krita-creative-agent
+        run: npm ci --ignore-scripts
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: dev-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: dev-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build, run native tests and package without Sparkle
+        env:
+          BUILD_HOST: ${{ runner.environment }}
+        run: bash agent/ci-build-dev.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: toska-dev-macos-arm64-${{ github.sha }}
+          path: |
+            _package/dev-ci/ToskaDev.zip
+            _package/dev-ci/ToskaDev.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
