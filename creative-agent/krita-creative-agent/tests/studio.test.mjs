@@ -6110,6 +6110,9 @@ test('a combined folder reference accepts a single five-stage plan',{timeout:300
   await h.start('agent','Paint this scene in five stages using the project folder.');
   assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
   assert.equal(h.runtime.goal.folder_plan_root,h.runtime.study.folder.root);
+  await h.runtime.prompt('Keep the snow cool.');
+  assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
+  assert.match(h.runtime.goal.brief.objective,/snow cool/);
   assert.equal(h.runtime.goal.approved_revision,null);
   assert.equal(h.runtime.goal.moves?.length??0,0);
  }finally{await h.close();await rm(root,{recursive:true,force:true});}

@@ -3261,7 +3261,7 @@ export class StudioRuntime extends PaintingRuntime {
       rejectMove:move=>this.rejectMove(move),
       retryMove:(move,note)=>this.retryMove(move,note),
       nextStepMove:async()=>{
-        if (this.folderPlanning() && !this.folderPlanApproved()) {
+        if ((this.folderPlanning() || this.goal.single_plan?.study_steps) && !this.folderPlanApproved()) {
           this.goal.status='paused'; await this.persist(); this.publish();
           this.setActivity('idle','The plan changed since this move started: review it and press Start painting to continue.'); return;
         }
@@ -3737,7 +3737,7 @@ export class StudioRuntime extends PaintingRuntime {
    * {request} when that card's Just do it paints the request it held; null paints the message as one move, as before.
    * Plan or not is Luna's answer in the message's one reading (plan-stages.ts planOrNot). */
   async singlePlanTurn({text, images, command, answered, moveKind}) {
-    if (!this.singlePlanning() || !this.goal) return null;
+    if ((!this.singlePlanning() && !this.goal?.single_plan?.study_steps) || !this.goal) return null;
     if (command.start_plan) {                                        // Start painting approves the single plan
       if (!command.keep_follow && this.goal.single_plan && this.goal.brief) { this.goal.approved_revision = this.goal.revision; this.goal.done_steps ??= []; }
       return null;
@@ -4658,14 +4658,14 @@ export class StudioRuntime extends PaintingRuntime {
       if (this.mode === 'agent' && await previewTurn(this,{text,command,answered,moveKind,images})) return;
       if (this.folderPlanning() && !command.start_plan && !answered && !moveKind && !this.goal.brief &&
           this.folderIndex.goal && !this.layoutFolder() && !this.goal.paint_only_here &&
-          (requestsStudy(text) || requestsReferencePainting(text))) {
+          (requestsStudy(text) || (/\breference\b/i.test(text) && requestsReferencePainting(text)))) {
         this.proposeStudy(text);
         await this.persist(); this.publish();
         this.setActivity('idle','Five stages ready. Review the folder plan and press Start painting.');
         return;
       }
       // A project folder's plan is approved before anything paints: Start painting approves it, anything else revises it.
-      if (this.mode === 'agent' && this.folderPlanning() && !this.folderPlanApproved()) {
+      if (this.mode === 'agent' && this.folderPlanning() && !this.goal.single_plan?.study_steps && !this.folderPlanApproved()) {
         if (command.start_plan && !command.keep_follow && this.goal.brief && this.goal.folder_plan_root === this.study.folder.root) { this.goal.approved_revision = this.goal.revision; this.goal.done_steps ??= []; }
         else { await this.planFolder(answered?.plan_stages ? text : modelText, images, answered?.plan_stages ? answered : null); return; }
       }
@@ -4753,8 +4753,12 @@ export class StudioRuntime extends PaintingRuntime {
         if (next.length) await this.prompt(next.map(p => p.text).join('\n\n'), next.at(-1).command);
         else if (automaticMove && generation === this.stops && this.canAdvanceStage(automaticMove)) {
           automaticMove.automatic_stage = true;
-          await this.planSteps.met(automaticMove,true).catch(error => {
-            delete automaticMove.automatic_stage;
+          await this.planSteps.met(automaticMove,true).catch(async error => {
+            if (automaticMove.status === 'ready') {
+              delete automaticMove.automatic_stage;
+              automaticMove.needs_artist = this.redact(error.message);
+              await this.persist(); this.publish();
+            }
             this.setActivity('error', this.redact(error.message));
           });
         }
