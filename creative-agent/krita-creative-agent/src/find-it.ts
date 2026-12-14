@@ -33,6 +33,7 @@ import { findShape, type Found, type ShapeHost } from './shapes/use.ts';
 import { decodePlane, encodePlane } from './shapes/png.ts';
 import { SHAPES_MODEL } from './shapes/model.ts';
 import { boxPixels, cellBox, NEGATIVE, POSITIVE, unanswered, type Cells, type PartLocator, type Rgba, type Unanswered } from './find-it-locate.ts';
+import { BOX_GROW, BOX_SPAN, BOX_THIN, BOX_PIECE, type BoxLocator } from './find-it-box.ts';
 
 export { NEGATIVE, POSITIVE };
 export const FINDER_VERSION = 5;                         // 2: a named part is found on the goal when it is placed (goal());
@@ -68,7 +69,9 @@ const NAME_LIMIT = 60;
 export type Rect = [number, number, number, number];
 /** The painting's current view: the file the plugin wrote (about 1024 px), and the canvas's own size. */
 export type View = { path: string; width: number; height: number; revision?: string | null };
-export type FindRequest = { part?: string | null; points?: number[][] | null };
+export type FindRequest = { part?: string | null; points?: number[][] | null;
+  /** A picture of the part itself (a folder element's study), shown to the box locator beside the painting. */
+  like?: { sha: string; pixels: Rgba } | null };
 export type FindTiming = { view: number; locate: number; shapes: number; total: number };
 export type FoundArea = { part: string | null; mask_path: string; bounds: Rect; canvas: [number, number]; share: number; score: number;
   prompts: number; kept: number; cached: boolean; ms: FindTiming; revision: string | null; note?: string; located_by?: string;
@@ -77,7 +80,12 @@ export type FoundArea = { part: string | null; mask_path: string; bounds: Rect; 
   /** The picture the outline was found on (the view, or the goal's bounded copy), and the grid picture the locator sent. */
   looked_at?: [number, number]; locate_picture?: { width: number; height: number; bytes: number };
   /** The locator's requests when it took more than one (a thin part, looked at again enlarged). */
-  locate_looks?: number };
+  locate_looks?: number;
+  /** 'box': located by a vision model's box (find-it-box.ts), `located_box` [x, y, w, h] in canvas pixels; absent: by the grid. */
+  located?: 'box'; located_box?: Rect;
+  /** 'box': the area is the located box itself (the shapes model's outline did not span it); 'points': the outline came
+   * from the points the vision model put on the part, the box's own outline not spanning it. */
+  outline?: 'box' | 'points' };
 /** The goal image as a whole-picture transfer placed it: `source` [x,y,w,h] of the goal's pixels lies on `target` of the canvas. */
 export type PlacedGoal = { path: string; width: number; height: number; placement: { source: Rect; target: Rect } };
 export type FindHost = ShapeHost & {
@@ -87,6 +95,9 @@ export type FindHost = ShapeHost & {
   pixels(path: string): Promise<{ sha: string; pixels: Rgba }>;
   /** Where a named part is (find-it-locate.ts); absent or null: only a clicked point can be found. */
   locate?: PartLocator | null;
+  /** A vision model that answers with the part's box (find-it-box.ts), asked first for a part named on the canvas itself
+   * (not on a placed goal); absent, null or no box: the grid locator. */
+  box?: BoxLocator | null;
   /** The goal placed on the canvas by a whole-picture transfer, or null (rehearsal 2026-10-24: on a dabbed underpainting
    * "the sky" found the moon and the towers; on the sharp goal, the sky). A named part is found on it when there is one. */
   goal?: (() => Promise<PlacedGoal | null>) | null;
@@ -270,6 +281,35 @@ export function cleanMask(mask: Uint8Array, width: number, height: number, seeds
   }
 }
 
+/** The mask's connected pieces (4-connected) of at least BOX_PIECE of the largest: the others are cleared in place. Their
+ * pixel count, their box [x0, y0, x1, y1) and one seed in each. */
+function sizeablePieces(mask: Uint8Array, width: number, height: number): { count: number; box: Rect; seeds: number[][] } {
+  const label = new Int32Array(width * height), queue = new Int32Array(width * height), sizes: number[] = [0], starts: number[] = [0];
+  for (let k = 0; k < mask.length; k++) {
+    if (mask[k]! < 128 || label[k]) continue;
+    const id = sizes.length; let head = 0, tail = 0;
+    queue[tail++] = k; label[k] = id;
+    while (head < tail) {
+      const m = queue[head++]!, x = m % width;
+      for (const n of [x > 0 ? m - 1 : -1, x < width - 1 ? m + 1 : -1, m - width, m + width]) {
+        if (n < 0 || n >= mask.length || label[n] || mask[n]! < 128) continue;
+        label[n] = id; queue[tail++] = n;
+      }
+    }
+    sizes.push(tail); starts.push(k);
+  }
+  const least = BOX_PIECE * Math.max(...sizes), seeds: number[][] = [];
+  let count = 0, x0 = width, y0 = height, x1 = 0, y1 = 0;
+  for (let k = 0; k < mask.length; k++) {
+    if (!label[k]) continue;
+    if (sizes[label[k]!]! < least) { mask[k] = 0; continue; }
+    const x = k % width, y = Math.floor(k / width);
+    count++; if (x < x0) x0 = x; if (x >= x1) x1 = x + 1; if (y < y0) y0 = y; if (y >= y1) y1 = y + 1;
+  }
+  for (let id = 1; id < sizes.length; id++) if (sizes[id]! >= least) seeds.push([starts[id]! % width + 0.5, Math.floor(starts[id]! / width) + 0.5, 1]);
+  return { count, box: [x0, y0, x1, y1], seeds };
+}
+
 /** The mask's pixel nearest (x, y), as a seed for cleaning; null when the mask is empty. */
 function nearestInside(found: { bounds: Rect; data: Uint8Array }, x: number, y: number, region?: Uint8Array | null, width = 0): number[] | null {
   const [bx, by, bw, bh] = found.bounds;
@@ -345,10 +385,11 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
   // A named part on the goal when a whole-picture transfer placed it (a click is on the canvas itself).
   const goal = 'part' in checked ? await host.goal?.().catch(() => null) ?? null : null;
   const { sha, pixels } = await host.pixels(goal ? goal.path : view.path);
+  const boxing = 'part' in checked && !goal && !!host.box;
   const viewMs = elapsed(started);
   const folder = join(host.directory, '.shapes');
   const key = createHash('sha256').update(JSON.stringify([FINDER_VERSION, SHAPES_MODEL.revision, sha, checked,
-    ...(goal ? [goal.placement, [view.width, view.height]] : [])])).digest('hex').slice(0, 24);
+    ...(goal ? [goal.placement, [view.width, view.height]] : []), ...(boxing ? ['box', request.like?.sha ?? null] : [])])).digest('hex').slice(0, 24);
   const mask_path = join(folder, 'found-' + key + '.png'), record = join(folder, 'found-' + key + '.json');
   const part = 'part' in checked ? String(request.part).trim().slice(0, NAME_LIMIT) : null;
   try {                                                   // the same request on the same view: at once, no model
@@ -360,23 +401,67 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
   const view_w = pixels.width, view_h = pixels.height, kx = view_w / view.width, ky = view_h / view.height;
   const data = pixels.data instanceof Uint8Array ? pixels.data : new Uint8Array(pixels.data);
   let prompts: Point[][], negatives: Rect[] = [], box: Rect | undefined, cells: Cells | null = null, locateMs = 0;
-  if ('points' in checked) prompts = [checked.points.map(([x = 0, y = 0, label = 1]) => [Math.min(view_w, x * kx), Math.min(view_h, y * ky), label] as Point)];
+  // A named part on the canvas itself: a vision model's box first, the shapes model asked that one box (a thin or partly
+  // hidden part has no cell to point at). Its outline is kept inside the box grown a little.
+  let boxed: { union: Uint8Array; score: number; model?: string; box: Rect; seeds: number[][]; plain: boolean; by: 'box' | 'points'; asked: number } | null = null;
+  if (boxing) {
+    const locating = performance.now();
+    const given = await host.box!(checked.part, { width: view_w, height: view_h, data }, request.like?.pixels ?? null, host.signal).catch(error => { if (host.signal?.aborted) throw error; return null; });
+    locateMs = elapsed(locating);
+    if (given) {
+      const [x0, y0, x1, y1] = boxPixels(given.box, view_w, view_h), box: Rect = [x0, y0, x1 - x0, y1 - y0];
+      if (box[2] >= 2 && box[3] >= 2) {
+        const grow = Math.round(BOX_GROW * Math.max(box[2], box[3]));
+        // One prompt's outline, kept inside the box grown a little. It must span the box and fill some of it: specks
+        // scattered in it, a piece of the part, or something else altogether is no outline (a thin or soft part the shapes
+        // model cannot outline on an underpainting: live 2026-11-23, the bridge's box was exact and the outline in it a few
+        // specks).
+        const outline = async (prompt: { box: Rect } | { points: Point[] }) => {
+          host.signal?.throwIfAborted();
+          const found = await findShape(host, `canvas:${sha.slice(0, 24)}`, { width: view_w, height: view_h, data }, prompt).catch(error => {
+            if ((error as { code?: unknown }).code === 'empty' || /No shape was found/.test((error as Error).message)) return null; throw error; });
+          const union = new Uint8Array(view_w * view_h);
+          if (!found || leakShare(found, [[x0, y0, x1, y1]], view_w, view_h) < IN_BOX) return null;
+          const [bx, by, bw, bh] = found.bounds;
+          for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
+            const x = bx + i, y = by + j;
+            if ((found.data[j * bw + i] ?? 0) >= 128 && x >= x0 - grow && x < x1 + grow && y >= y0 - grow && y < y1 + grow) union[y * view_w + x] = 255;
+          }
+          const kept = sizeablePieces(union, view_w, view_h);
+          const span = kept.count ? Math.max(0, Math.min(kept.box[2], x1) - Math.max(kept.box[0], x0)) * Math.max(0, Math.min(kept.box[3], y1) - Math.max(kept.box[1], y0)) / (box[2] * box[3]) : 0;
+          return span < BOX_SPAN || kept.count < BOX_THIN * box[2] * box[3] ? null : { union, seeds: kept.seeds, score: found.result.score };
+        };
+        // The box first; then the points the model put on the part itself, all in one prompt; then the box itself is the
+        // area, and says so (outline: 'box').
+        const on = (given.points ?? []).map(([u, v]) => [Math.min(view_w - 1, u * view_w), Math.min(view_h - 1, v * view_h), 1] as Point)
+          .filter(([x, y]) => x >= x0 && x < x1 && y >= y0 && y < y1);
+        let by: 'box' | 'points' = 'box', got = await outline({ box });
+        if (!got && on.length) { by = 'points'; got = await outline({ points: on }); }
+        const union = got?.union ?? new Uint8Array(view_w * view_h);
+        if (!got) for (let y = y0; y < y1; y++) union.fill(255, y * view_w + x0, y * view_w + x1);
+        boxed = { union, score: got?.score ?? 0, box, seeds: got?.seeds ?? [[(x0 + x1) / 2, (y0 + y1) / 2, 1]], plain: !got, by, asked: on.length && (!got || by === 'points') ? 2 : 1,
+          ...(given.model ? { model: given.model } : {}) };
+      }
+    }
+  }
+  if (boxed) prompts = [];
+  else if ('points' in checked) prompts = [checked.points.map(([x = 0, y = 0, label = 1]) => [Math.min(view_w, x * kx), Math.min(view_h, y * ky), label] as Point)];
   else {
     if (!host.locate) throw new FindError('no_locator', `Finding ${part} by name needs a decision model that reads images (Settings › Decisions). Select it with the Freehand tool instead.`);
     const locating = performance.now();
     const located = await host.locate(checked.part, { width: view_w, height: view_h, data }, host.signal);
-    locateMs = elapsed(locating);
+    locateMs += elapsed(locating);
     if (unanswered(located)) throw new FindError('no_locator', `The decision model did not answer where ${part} is. ${FREEHAND}`,
       located ?? { fallback: 'no_answer', ms: locateMs });
     cells = located;
     ({ prompts, negatives, box } = promptsFromCells(cells, view_w, view_h));
     if (!prompts.length && !box && !locatedRegion(cells, view_w, view_h).clusters.length) throw new FindError('not_found', `I could not see ${part} on the painting. Try another name for it, or select it with the Freehand tool.`);
   }
-  const shaping = performance.now(), union = new Uint8Array(view_w * view_h), scores: number[] = [];
+  const shaping = performance.now(), union = boxed?.union ?? new Uint8Array(view_w * view_h), scores: number[] = boxed ? [boxed.score] : [];
   const studyKey = `${goal ? 'goal' : 'canvas'}:${sha.slice(0, 24)}`;   // canvasShape's key for the view: one study per picture
   const where = cells ? locatedRegion(cells, view_w, view_h) : null, region = where?.region ?? null;
-  const seeds = prompts.flatMap(prompt => prompt.filter(point => point[2] === 1)) as number[][];
-  const asked: ({ points: Point[] } | { box: Rect })[] = [], boxes = new Set<string>();
+  const seeds = boxed ? boxed.seeds : prompts.flatMap(prompt => prompt.filter(point => point[2] === 1)) as number[][];
+  const asked: ({ points: Point[] } | { box: Rect })[] = boxed ? Array.from({ length: boxed.asked }, () => ({ box: boxed!.box })) : [], boxes = new Set<string>();
   /** One prompt: its outline checked (on the part; not leaking into where it is not; not mostly outside its cells), cut to
    * the located region and merged. 'outside' when it was mostly elsewhere. */
   const ask = async (prompt: { points: Point[] } | { box: Rect }): Promise<boolean | 'outside'> => {
@@ -431,6 +516,7 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
   const result: Omit<FoundArea, 'part' | 'mask_path' | 'cached' | 'ms'> = { bounds: merged.bounds, canvas: [view.width, view.height],
     share: Math.round(merged.inside / (view.width * view.height) * 10000) / 10000, score, prompts: asked.length, kept: scores.length,
     revision: view.revision ?? null, found_on: goal ? 'goal' : 'canvas', ...(cells?.model ? { located_by: cells.model } : {}),
+    ...(boxed ? { located: 'box' as const, ...(boxed.plain ? { outline: 'box' as const } : boxed.by === 'points' ? { outline: 'points' as const } : {}), located_box: [Math.round(boxed.box[0] / kx), Math.round(boxed.box[1] / ky), Math.round(boxed.box[2] / kx), Math.round(boxed.box[3] / ky)] as Rect, ...(boxed.model ? { located_by: boxed.model } : {}) } : {}),
     looked_at: [view_w, view_h], ...(cells?.picture ? { locate_picture: cells.picture } : {}), ...((cells?.looks ?? 1) > 1 ? { locate_looks: cells!.looks! } : {}),
     ...(!cells && score < UNSURE ? { note: `The outline is uncertain (score ${score}): adjust it with Freehand (Shift adds, Alt subtracts), or click again.` } : {}) };
   const temporary = record + '.' + process.pid;

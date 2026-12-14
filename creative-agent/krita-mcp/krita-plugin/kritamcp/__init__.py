@@ -63,6 +63,7 @@ LONG_TIMEOUT = 300
 
 ALL_COMMANDS = [
     "creative",
+    "locate_box",                                        # answered in the bridge's thread (locate_box_jobs.py)
     "health", "new_canvas", "open_file", "set_color", "set_brush", "stroke",
     "fill", "flood_fill", "draw_shape", "get_canvas", "undo", "redo", "clear", "save",
     "save_native", "get_color_at", "list_brushes", "list_layers",
@@ -154,6 +155,12 @@ class PaintRequestHandler(BaseHTTPRequestHandler):
         if action not in ALL_COMMANDS:
             self.send_json_response(
                 {"error": f"unknown action {action!r}", "commands": ALL_COMMANDS}, 400)
+            return
+
+        # Find it's typed locator: a job on its own thread, answered here, never through the GUI thread's queue.
+        if action == 'locate_box':
+            from . import locate_box_jobs
+            self.send_json_response(locate_box_jobs.handle(command))
             return
 
         # Per-command queue timeout; the client may also request one.

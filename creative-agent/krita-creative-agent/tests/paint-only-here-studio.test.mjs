@@ -47,7 +47,7 @@ async function harness(respond) {
     return operation === 'end' ? { status: 'ok' } : observation;
   } };
   const capabilities = { async initialize() {}, status() { return { status: 'verified', route_verified: true, images_supported: true, tools_supported: true }; }, async verify() { return { route_verified: true, cached: true }; }, async invalidate() {} };
-  const runtime = new StudioRuntime({defaultPlanner:null,sharpenModel:{download:async()=>{throw new Error('No model downloads in tests.');},service:{upscale:async()=>{throw new Error('No sharpening in tests.');}}}, root: output, config: { output }, models, bridge, capabilities, tracing: recordingTracing(), emit: e => events.push(e) });
+  const runtime = new StudioRuntime({boxReader:null,defaultPlanner:null,sharpenModel:{download:async()=>{throw new Error('No model downloads in tests.');},service:{upscale:async()=>{throw new Error('No sharpening in tests.');}}}, root: output, config: { output }, models, bridge, capabilities, tracing: recordingTracing(), emit: e => events.push(e) });
   return { runtime, requests, calls, events, output,
     async close() { if (runtime.busy) runtime.stop(); await runtime.writeQueue; await runtime.end().catch(() => {}); runtime.dispose(); server.closeAllConnections(); await new Promise(r => server.close(r)); await rm(output, { recursive: true, force: true }); } };
 }
@@ -199,6 +199,66 @@ test('a proposal is found only when it asks the artist nothing; Autopilot adopts
     const sent = h.calls.filter(c => c.operation === 'paint_only_here').at(-1);
     assert.deepEqual([sent.params.action, sent.params.mask_path, sent.params.name], ['set', area.mask_path, 'the sky']);
     assert.equal(h.events.filter(e => e.type === 'goal').at(-1).goal.paint_only_here.name, 'the sky', 'the panel shows the chip');
+  } finally { await h.close(); }
+});
+
+test('a found outline is shown to the decision model before it is proposed: turned away, it is looked for by a tighter name; turned away twice, none is proposed and why is said', { timeout: 30000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    fakeFinder(h);
+    const locate = h.runtime.lunaClient.decide, checks = [], located = [], recorded = [];
+    h.runtime.diagnostics = { record: event => recorded.push(event) };
+    let verdicts = [{ is_part: 0.9, only_part: 0.1, all_part: 0.9 }, { is_part: 0.9, only_part: 0.8, all_part: 0.9 }];
+    h.runtime.lunaClient.decide = async request => {
+      if (request.purpose !== 'check-area') { located.push(JSON.stringify(request.questions).includes('itself, without what is around it')); return locate(request); }
+      checks.push(request);
+      return { answers: Object.fromEntries(Object.entries(verdicts[checks.length - 1]).map(([k, v]) => [k, { type: 'noul', noul: v }])), model: 'fake-luna' };
+    };
+    const proposal = await h.runtime.proposeArea('the sky');
+    assert.ok(proposal, 'the second outline passed');
+    assert.equal(checks.length, 2); assert.deepEqual(located, [false, true], 'the second search used the tighter name');
+    assert.match(JSON.stringify(checks[0].questions), /only the sky/);
+    assert.deepEqual(recorded.filter(e => e.type === 'area_checked').map(e => e.ok), [false, true]);
+    // Both turned away: nothing proposed, and the artist is told why.
+    checks.length = 0; verdicts = [{ is_part: 0.2, only_part: 0.9, all_part: 0.1 }, { is_part: 0.1, only_part: 0.9, all_part: 0.1 }];
+    assert.equal(await h.runtime.proposeArea('the sky'), null);
+    assert.match(h.events.filter(e => e.type === 'action').at(-1).message, /I looked for the sky on the painting twice, and the outline found is not the sky each time/);
+  } finally { await h.close(); }
+});
+
+test('Find it asks the vision model for the part\'s box first: located by the box, the grid of cells not asked', { timeout: 30000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    fakeFinder(h);
+    const asked = [], cells = [], locate = h.runtime.lunaClient.decide;
+    h.runtime.lunaClient.decide = async request => { if (request.purpose === 'find-it') cells.push(request); return locate(request); };
+    h.runtime.boxReader = async request => { asked.push(request); return { text: '{"bbox_2d":[0,0,1000,400]}', cost: 0, model: 'fake/vl' }; };
+    const found = await h.runtime.findArea({ part: 'the sky' });
+    assert.equal(asked.length, 1); assert.match(asked[0].prompt, /"the sky"/);
+    assert.equal(found.located, 'box'); assert.equal(found.located_by, 'fake/vl');
+    assert.equal(cells.length, 0);
+  } finally { await h.close(); }
+});
+
+test('the typed locator is asked through the bridge with the artist\'s key, privately: the key is in no recorded event; its box and points locate the part', { timeout: 30000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    fakeFinder(h);
+    const sent = [], recorded = [], observed = [];
+    h.runtime.boxReader = undefined; h.runtime.studyReader = undefined;         // as in Toska: the helper is asked
+    h.runtime.diagnostics = { record: event => recorded.push(event) };
+    const emit = h.runtime.emit; h.runtime.emit = event => { observed.push(event); emit(event); };
+    h.runtime.bridge.locate = async request => { sent.push(request); return { present: true, box: [0, 0, 1000, 400], points: [[500, 200]], mode: 'tool', model: 'local-test/vision-test' }; };
+    const found = await h.runtime.findArea({ part: 'the sky' });
+    assert.equal(sent.length, 1);
+    assert.deepEqual([sent[0].provider, sent[0].model, sent[0].api_key, sent[0].part], ['compatible', 'vision-test', 'test-only', 'the sky']);
+    assert.match(sent[0].base_url, /^http:\/\/127\.0\.0\.1:/); assert.ok(sent[0].painting.length > 50);
+    assert.equal(found.located, 'box'); assert.equal(found.located_by, 'local-test/vision-test');
+    assert.ok(!JSON.stringify([recorded, observed]).includes('test-only'), 'the key is recorded nowhere');
+    assert.deepEqual(recorded.filter(e => e.type === 'typed_box').map(e => [e.answered, e.mode, e.points]), [[true, 'tool', 1]]);
+    // No answer in time: null, and the grid locates as before.
+    h.runtime.typedBox = async () => null; h.runtime.boxReader = null;
+    assert.equal((await h.runtime.findArea({ part: 'the ground' })).located, undefined);
   } finally { await h.close(); }
 });
 

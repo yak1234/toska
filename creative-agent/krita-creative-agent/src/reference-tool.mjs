@@ -131,6 +131,13 @@ export function fitStepsToTime(recipe,seconds,rate=STROKES_PER_SECOND){
 // and painted for ten minutes (with a checkpoint save every chunk) before Luna could look at it. Its
 // transfer gets about two minutes at the 300 strokes a second measured there.
 export const AGENT_MOVE_STROKES=40000;
+// A repaint of a part from its own picture (repaint_from_asset) is finished paint, and nothing refines it afterwards. Under
+// the move's budget a large part's dabs fall far apart (live 2026-11-24, test-30 and test-31: the car, a quarter of a
+// 6000 x 4500 canvas, 21 px between fine dabs, grainy; sharpening its picture 4x changed nothing). Its budget follows the
+// canvas it covers: REPAINT_FINE_PX between fine dabs (the coarse pass 2.4 times wider, as DEFAULT_STEPS), never under
+// the move's budget and never over the underpainting's.
+export const REPAINT_FINE_PX=8;
+export const repaintBudget=([,,w,h])=>Math.min(250000,Math.max(AGENT_MOVE_STROKES,Math.round(w*h*(1+1/5.76)/REPAINT_FINE_PX**2)));
 // The whole-picture underpainting (rehearsal in Toska, 2026-10-24, New Moscow: a 1448 x 1086 goal onto 6000 x 4500):
 // under the move budget its steps were widened from [5,2,1] to [16.89,6.76,3.38] source px, 28 canvas px between fine
 // dabs, coarse at preview scale (39,958 strokes in 57 s, 700 a second). It is the picture's foundation and a move of its
@@ -342,7 +349,7 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
     if(!fitted)fitted={from,underpainting:budget,widened:!!fit,canvas_px:Math.round(recipe.steps[1]*ttw/recipe.source[2]*10)/10,
      minutes:Math.max(1,Math.round(estimateReferenceStrokes(recipe)/rate/6)/10)};
    }
-   else if(runtime.mode==='agent'){const budget=runtime.config?.agent_transfer_strokes??AGENT_MOVE_STROKES,fit=fitStepsToBudget(recipe,budget);if(fit){recipe=fit.recipe;fitted={from:fitted?.from??fit.from,move:budget};}}
+   else if(runtime.mode==='agent'){const budget=runtime.repaintStrokes??runtime.config?.agent_transfer_strokes??AGENT_MOVE_STROKES,fit=fitStepsToBudget(recipe,budget);if(fit){recipe=fit.recipe;fitted={from:fitted?.from??fit.from,move:budget};}}
    const [tx,ty,tw,th]=recipe.target,stops=fillRegion&&!painted&&!established&&tw*th>REGION_SHARE*observation.width*observation.height?groundStops(pixels,recipe.source):null;
    if(stops)ground={status:'pending',args:{name:recipe.name+' \u00b7 ground',area:[{shape:'rectangle',bounds:recipe.target}],gradient:{type:'linear',start:[tx+tw/2,ty],end:[tx+tw/2,ty+th],stops}}};
   }

@@ -178,3 +178,161 @@ test('a host that sharpens the asset in place (the chat’s own record) is still
   await run(h);
   assert.equal(h.calls.transfers.length, 1);
 });
+
+test('an asset that is its part all over takes the canvas’s light where the host can show the canvas; a found part keeps its own', async () => {
+  const sky = { bounds: [0, 0, 4000, 1000], mask_path: '/chat/.shapes/sky.png', name: 'the sky' };
+  const kept: { data: Uint8Array | Uint8ClampedArray; width: number }[] = [], asked: number[][] = [];
+  const over: Partial<RepaintHost> = {
+    area: () => sky, findInAsset: async () => null, reference: () => ({ id: 'asset-sky', name: '01-sky.png', width: 2400, height: 1600 }),
+    pixels: async ref => { const data = new Uint8Array(ref.width * ref.height * 4); for (let i = 0; i < data.length; i += 4) data.set([20, 30, 110, 255], i); return { width: ref.width, height: ref.height, data }; },
+    canvasPixels: async bounds => { asked.push(bounds); const data = new Uint8Array(100 * 25 * 4); for (let i = 0; i < data.length; i += 4) data.set([200, 120, 40, 255], i); return { width: 100, height: 25, data }; },
+    keep: async (_ref, _part, picture) => { kept.push(picture); return { id: 'fitted-sky', width: picture.width, height: picture.height }; },
+  };
+  const lit = host(over), result = await run(lit, { reference_id: 'asset-sky', part: 'the sky' });
+  assert.deepEqual(asked, [[0, 0, 4000, 1000]]);
+  const middle = (kept[0]!.data.length / 8 | 0) * 4 + kept[0]!.width * 2;
+  assert.ok(Math.abs(kept[0]!.data[middle]! - 200) < 8 && Math.abs(kept[0]!.data[middle + 2]! - 40) < 8, 'the fitted sky has the canvas’s colour');
+  assert.equal((result.details as { repaint: { pieces: { light?: boolean }[] } }).repaint.pieces[0]!.light, true);
+  // No canvas to show: the asset's own colours, as before.
+  kept.length = 0;
+  await run(host({ ...over, canvasPixels: async () => null }), { reference_id: 'asset-sky', part: 'the sky' });
+  assert.ok(kept[0]!.data[middle]! < 30);
+  // A found part (a tower with its own lit windows) is never relit.
+  const tower = host({ canvasPixels: async () => { throw new Error('not asked for a found part'); } });
+  await run(tower);
+  assert.equal(tower.calls.transfers.length, 1);
+});
+
+test('a small piece that happens to match is not the element: pieces covering little of the area paint nothing (live, test-17: a tiny car bottom left)', async () => {
+  // The area found for "the car" is most of the lower canvas in three pieces; only a small one has the car's shape.
+  const area = box(0, 1800, 1500, 800, (i, j) => (j < 300) || (i >= 900 && j >= 400) || (i >= 150 && i < 550 && j >= 450 && j < 750));
+  const h = host({ area: () => ({ ...AREA, bounds: area.bounds }), shape: async () => area, findInAsset: async () => box(20, 100, 360, 270) });
+  const result = await run(h);
+  assert.equal(h.calls.transfers.length, 0, 'nothing is painted');
+  assert.match(text(result), /Nothing was painted/);
+  assert.match(text(result), /only \d+% of the area/);
+  assert.equal((h.calls.recorded[0]!.pieces as unknown[]).length, 0);
+  assert.equal((h.calls.recorded[0]!.turned_away as { area_share: number }).area_share < 0.5, true);
+});
+
+test('a small piece of the asset’s part is not the part: it is not painted into the area alone', async () => {
+  // The asset's part: a large block and, apart from it, a small tall one. The area is a tall shape only the small one fits.
+  const part = box(0, 0, 400, 400, (i, j) => (i < 240 && j >= 100) || (i >= 250 && j < 300));
+  const h = host({ findInAsset: async () => part });
+  const result = await run(h);
+  assert.equal(h.calls.transfers.length, 0);
+  assert.match(text(result), /Nothing was painted/);
+  assert.match(text(result), /only \d+% of it in the image/);
+});
+
+test('an area that is a plain box says where and how large: the asset’s own outline is fitted into it (a thin bridge the shapes model could not outline)', async () => {
+  // The bridge in its asset: a deck along the top and three piers, a third of its box. Against a full rectangle it would
+  // "match only 33%"; in a box-shaped area its own outline is the area's.
+  const bridge = (i: number, j: number) => j < 10 || i < 20 || (i >= 140 && i < 160) || i >= 280;
+  const h = host({ findInAsset: async () => box(50, 150, 300, 60, bridge), area: () => ({ ...AREA, bounds: [1800, 2100, 450, 90] }) });
+  await run(h, { part: 'the arched bridge' });
+  assert.equal(h.calls.transfers.length, 1, h.calls.said.join('\n'));
+  const fit = h.calls.recorded.find(e => e.type === 'repaint_fit')!;
+  assert.equal(fit.boxed, true); assert.equal(fit.overlap, 1); assert.equal(fit.fits, true);
+  // Still refused when the box has other proportions than the part.
+  const tall = host({ findInAsset: async () => box(50, 150, 300, 60, bridge), area: () => ({ ...AREA, bounds: [1800, 2100, 300, 300] }) });
+  await run(tall, { part: 'the arched bridge' });
+  assert.equal(tall.calls.transfers.length, 0);
+  assert.match(tall.calls.said.join('\n'), /stretched/);
+});
+
+test('the part found in its image only as a box, the area an outline: the underpainting’s outline is the part’s', async () => {
+  const arch = (i: number, j: number) => j < 20 || i < 30 || i >= 270;                 // the bridge as outlined on the painting
+  const h = host({ findInAsset: async () => ({ ...box(40, 100, 320, 64), box: true }), shape: async area => box(area.bounds[0]!, area.bounds[1]!, area.bounds[2]!, area.bounds[3]!, arch),
+    area: () => ({ ...AREA, bounds: [2400, 2200, 300, 60] }) });
+  await run(h, { part: 'the arched bridge' });
+  assert.equal(h.calls.transfers.length, 1, h.calls.said.join('\n'));
+  const fit = h.calls.recorded.find(e => e.type === 'repaint_fit')!;
+  assert.equal(fit.overlap, 1); assert.equal(fit.boxed, undefined);
+});
+
+test('the part located in its image by a box, its outline another shape than the area’s: the underpainting’s outline wins when the boxes have the same proportions', async () => {
+  const figure = (i: number, j: number) => j >= 100 || (i >= 100 && i < 200);            // head and shoulders on the painting
+  const collar = (i: number, j: number) => j >= 200;                                      // what was outlined in the study
+  const shape = async (area: { bounds: number[] }) => box(area.bounds[0]!, area.bounds[1]!, area.bounds[2]!, area.bounds[3]!, figure);
+  const h = host({ findInAsset: async () => ({ ...box(0, 0, 300, 300, collar), boxed: true }), shape, area: () => ({ ...AREA, bounds: [700, 2700, 300, 300] }) });
+  await run(h, { part: 'the woman' });
+  assert.equal(h.calls.transfers.length, 1, h.calls.said.join('\n'));
+  assert.equal(h.calls.recorded.find(e => e.type === 'repaint_outline')?.from, 'area');
+  assert.equal(h.calls.recorded.find(e => e.type === 'repaint_fit')?.overlap, 1);
+  // Not located by a box (the grid's outline): the shapes are compared as before, and it is refused.
+  const grid = host({ findInAsset: async () => box(0, 0, 300, 300, collar), shape, area: () => ({ ...AREA, bounds: [700, 2700, 300, 300] }) });
+  await run(grid, { part: 'the woman' });
+  assert.equal(grid.calls.transfers.length, 0);
+  // Other proportions: the boxes are not the same thing, refused.
+  const wide = host({ findInAsset: async () => ({ ...box(0, 0, 300, 100, (_i, j) => j >= 80), boxed: true }), shape, area: () => ({ ...AREA, bounds: [700, 2700, 300, 300] }) });
+  await run(wide, { part: 'the woman' });
+  assert.equal(wide.calls.transfers.length, 0);
+});
+
+// The redraw (8.12; the artist, 2026-11-24: "why not just have it do a photo edit for each one"; Istanbul was painted so).
+const redrawn = (calls: { crops: number[][] }, answer: (crop: number[]) => unknown) => ({
+  canvas: () => [6000, 4500] as [number, number],
+  redraw: async (_asset: AssetRef, _part: string, crop: number[]) => { calls.crops.push(crop); return answer(crop) as never; },
+});
+const flat = (width: number, height: number) => ({ width, height, data: new Uint8Array(width * height * 4).fill(180) });
+
+test('a study that does not fit is redrawn over the area by the image model, and only the area is painted from it', async () => {
+  const seen = { crops: [] as number[][] };
+  let kept: { width: number; height: number; data: Uint8Array } | null = null;
+  const h = host({ findInAsset: async () => box(0, 0, 400, 100),                       // a wide strip for a tall area: refused as it is
+    shape: async area => box(area.bounds[0]!, area.bounds[1]!, area.bounds[2]!, area.bounds[3]!, (i, j) => i < 150 && j < 300),   // the area: the top left quarter of its box
+    ...redrawn(seen, crop => ({ picture: flat(Math.round(crop[2]! / 4), Math.round(crop[3]! / 4)), model: 'an/image-model', cost: 0.01 })) });
+  h.keep = async (_ref, part, picture) => { kept = picture as never; h.calls.kept.push({ part, width: picture.width, height: picture.height }); return { id: 'fitted-r', width: picture.width, height: picture.height }; };
+  const result = await run(h);
+  const [crop] = seen.crops as [number[]];
+  assert.ok(crop[0]! < 1000 && crop[1]! < 200 && crop[0]! + crop[2]! > 1300 && crop[1]! + crop[3]! > 800, 'the crop is the area with what is around it');
+  assert.equal(h.calls.transfers.length, 1);
+  assert.deepEqual(h.calls.transfers[0]!.target, crop);
+  assert.equal(h.calls.transfers[0]!.reference_id, 'fitted-r');
+  const picture = kept!, alpha = (cx: number, cy: number) => picture.data[(Math.floor((cy - crop[1]!) / crop[3]! * picture.height) * picture.width + Math.floor((cx - crop[0]!) / crop[2]! * picture.width)) * 4 + 3];
+  assert.equal(alpha(1050, 300), 255, 'inside the area it is paint');
+  assert.equal(alpha(1250, 700), 0, 'inside the box but outside the area it is see-through');
+  assert.equal(alpha(crop[0]! + 5, crop[1]! + 5), 0, 'around the area it is see-through');
+  assert.match(text(result), /redrawn/);
+  assert.doesNotMatch(text(result), /Nothing was painted/);
+  assert.ok(h.calls.recorded.some(e => e.type === 'repaint_redraw' && e.painted === true && e.model === 'an/image-model'));
+});
+
+test('the part not found in its study is redrawn too', async () => {
+  const seen = { crops: [] as number[][] };
+  const h = host({ findInAsset: async () => { throw new Error('not found'); }, ...redrawn(seen, crop => ({ picture: flat(Math.round(crop[2]! / 4), Math.round(crop[3]! / 4)) })) });
+  const result = await run(h);
+  assert.equal(h.calls.transfers.length, 1);
+  assert.match(text(result), /redrawn/);
+});
+
+test('a redraw the artist has not allowed (no AI images) paints nothing and says how to allow it', async () => {
+  const seen = { crops: [] as number[][] };
+  const refusals: string[] = [];
+  const h = host({ findInAsset: async () => box(0, 0, 400, 100), refused: why => { refusals.push(why); },
+    ...redrawn(seen, () => ({ refused: 'AI images are off for this chat (allowance 0).' })) });
+  const result = await run(h);
+  assert.equal(h.calls.transfers.length, 0);
+  assert.match(text(result), /Nothing was painted/);
+  assert.match(text(result), /AI images are off/);
+  assert.match(h.calls.said.join('\n'), /AI images are off/);
+  assert.equal(refusals.length, 1);
+});
+
+test('a redraw that fails paints nothing and the fit’s own refusal stands', async () => {
+  const seen = { crops: [] as number[][] };
+  const h = host({ findInAsset: async () => box(0, 0, 400, 100), ...redrawn(seen, () => { throw new Error('The image model refused: 500'); }) });
+  const result = await run(h);
+  assert.equal(h.calls.transfers.length, 0);
+  assert.match(text(result), /stretched/);
+  assert.ok(h.calls.recorded.some(e => e.type === 'repaint_redraw' && e.painted === false));
+});
+
+test('a study that fits is painted as it is: the image model is not asked', async () => {
+  const seen = { crops: [] as number[][] };
+  const h = host(redrawn(seen, crop => ({ picture: flat(crop[2]!, crop[3]!) })));
+  await run(h);
+  assert.equal(seen.crops.length, 0);
+  assert.equal(h.calls.transfers.length, 1);
+});

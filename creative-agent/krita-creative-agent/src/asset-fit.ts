@@ -76,6 +76,25 @@ export function fillHoles(shape: Shape): Shape {
   return { bounds: shape.bounds, data };
 }
 
+/** A shape filling at least this share of its bounds is a plain box. */
+export const BOX_FULL = 0.97;
+/** Whether the shape is its whole box: a rectangle (the artist's rectangular selection, or a box Find it gave for a part
+ * the shapes model could not outline: find-it.ts BOX_SPAN). It says where the part is and how large, not its outline. */
+export function isBox(shape: Shape): boolean {
+  let inside = 0;
+  for (let k = 0; k < shape.data.length; k++) if (shape.data[k]! >= INSIDE) inside++;
+  return shape.data.length > 0 && inside >= BOX_FULL * shape.data.length;       // a resampled box's edge pixels may fall under
+}
+/** The part's own outline stretched onto `bounds`: the outline a box-shaped area gets (the asset's shape, the canvas's place and size). */
+export function shapeInto(part: Shape, bounds: Rect): Shape {
+  const [, , pw, ph] = part.bounds, [, , w, h] = bounds, data = new Uint8Array(w * h);
+  for (let j = 0; j < h; j++) {
+    const row = Math.min(ph - 1, Math.floor((j + 0.5) * ph / h)) * pw;
+    for (let i = 0; i < w; i++) data[j * w + i] = (part.data[row + Math.min(pw - 1, Math.floor((i + 0.5) * pw / w))] ?? 0) >= INSIDE ? 255 : 0;
+  }
+  return { bounds, data };
+}
+
 /** How well the asset's part fits the area on the canvas when its box is stretched onto the area's box. */
 export function measureFit(part: Shape | null, area: Shape, asset?: { width: number; height: number }): Fit {
   const from = box(part, asset), { sx, sy } = stretch(from, area.bounds);

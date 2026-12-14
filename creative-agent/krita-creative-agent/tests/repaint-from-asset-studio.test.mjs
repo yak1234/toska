@@ -91,6 +91,25 @@ test('a request that names the attached picture on a painted canvas repaints fro
   } finally { await h.close(); }
 });
 
+test('in a move that repaints from a named picture, a transfer straight from that picture is turned away: the host fits it first (live, test-13)', { timeout: 30000 }, async () => {
+  const { h, painted } = await agentChat((req, n) => n === 1 ? call('paint_from_reference', { name: 'Buildings', reference_id: 'reference-x', preset: 'b) Basic-1', source: [0, 0, 10, 10], target: [0, 0, 10, 10] }) : { content: 'I will repaint from your image.' });
+  try {
+    h.runtime.repaintable = () => true;
+    await h.runtime.prompt('lets now paint the buildings with this reference');
+    assert.match(toolTexts(painted[1]), /Nothing was painted: this move repaints from "final_goal\.png".*repaint_from_asset does that \(reference_id reference-/);
+  } finally { await h.close(); }
+});
+
+test('the repaint host can show the canvas over an area (live, test-15: the name it used was a cache field, not a function)', { timeout: 30000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Waiting.' }));
+  try {
+    const { repaintHostFor } = await import('../src/tools.mjs');
+    h.runtime.canvasPixels = null;                                        // the shapes model's canvas cache, as a chat resets it
+    const seen = await repaintHostFor(h.runtime, async () => ({ content: [] })).canvasPixels([0, 0, 10, 10]);
+    assert.ok(seen === null || seen.width > 0);
+  } finally { await h.close(); }
+});
+
 test('a request that asks for an AI image may still make one', { timeout: 30000 }, async () => {
   const { h, painted } = await agentChat((req, n) => n === 1 ? call('make_asset', { name: 'Buildings', mode: 'generate', prompt: 'Historic buildings' }) : { content: 'Done.' });
   try {

@@ -9,6 +9,29 @@ export class PaintingBridge {
     if (this.url.protocol !== 'http:' || !['127.0.0.1','localhost','[::1]'].includes(this.url.hostname) || this.url.username || this.url.password)
       throw new Error('The painting bridge must run locally on this Mac.');
   }
+  /** Find it's typed locator (kritamcp/locate_box_jobs.py): the request starts a job in Krita's Python and its answer is
+   * asked for until it is there. Not `call`: the request carries the artist's key and is never recorded. Null when the
+   * bridge has no such action (an older plugin), the job is lost or no answer comes in time. */
+  /** @param {Record<string, unknown>} request @param {{signal?: AbortSignal, timeoutMs?: number, everyMs?: number}} [options] */
+  async locate(request, {signal, timeoutMs = 45000, everyMs = 400} = {}) {
+    if (!this.url) await this.connect();
+    const token = process.env.KRITA_MCP_TOKEN, deadline = Date.now() + timeoutMs;
+    const post = async body => {
+      const response = await fetch(this.url, { method:'POST', redirect:'error', headers:{'Content-Type':'application/json', ...(token ? {Authorization:'Bearer '+token}: {})},
+        body:JSON.stringify({action:'locate_box', ...body}), signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000) });
+      return response.ok ? response.json() : null;
+    };
+    const job = (await post({start:request}))?.job;
+    if (typeof job !== 'string') return null;
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, everyMs));
+      signal?.throwIfAborted();
+      const answer = await post({poll:job});
+      if (!answer) return null;
+      if (!answer.pending) return answer;
+    }
+    return null;
+  }
   async call(operation, params = {}, sessionId, operationId) {
     if (!this.url) await this.connect();
     const request = { operation, params };

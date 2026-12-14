@@ -270,3 +270,39 @@ test('a typed answer while the card waits answers the card (the artist typed "ye
     assert.ok(painted.length > before, 'yes went to the painter as an ordinary message');
   } finally { await h.close(); }
 });
+
+// repaint_from_asset's redraw (repaint-from-asset.ts 3b; studio.mjs redrawOver): the same image backend, the canvas's crop and the element's image.
+test('a redraw sends the canvas over the crop and the element’s image to the image model, counts against the allowance, and is refused without one', { timeout: 60000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    const study = h.runtime.study.references[0];
+    const made = await h.runtime.redrawOver(study, 'the tower.', [100, 100, 400, 300]);
+    assert.equal(made.picture.width, 200); assert.equal(made.picture.height, 150);
+    assert.ok(h.calls.some(c => String(c.params?.region) === '100,100,400,300'), 'the canvas is read over the crop: ' + JSON.stringify(h.calls.slice(-3).map(c => [c.operation, c.params?.region])));
+    assert.equal(h.images.length, 1);
+    const [words, canvas, element] = h.images[0].body.input[0].content;
+    assert.match(words.text, /Repaint the tower in the first image.*keeping it exactly where it is/s);
+    assert.match(canvas.image_url, /^data:image\/png;base64,/); assert.match(element.image_url, /^data:image\/png;base64,/);
+    assert.equal(h.runtime.goal.ai_images_used, 1, 'the picture counts');
+    await h.runtime.setLimits({ minutes: 0, passes: 0, ai_images: 0 });
+    const refused = await h.runtime.redrawOver(study, 'the tower', [100, 100, 400, 300]);
+    assert.match(refused.refused, /AI images are off/);
+    assert.equal(h.images.length, 1, 'no picture was asked for');
+  } finally { await h.close(); }
+});
+
+test('a redraw enlarged past 2x over its crop is sharpened first, as a patch reference is; one that is not sharpened is painted as it came', { timeout: 60000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    const study = h.runtime.study.references[0], asked = [];
+    h.runtime.sharpenReference = Object.assign(async reference => { asked.push(reference.name); await writeFile(reference.path, picture(800, 600)); Object.assign(reference, { width: 800, height: 600, sharpened: { factor: 4 } }); }, { refusal: () => null });
+    const made = await h.runtime.redrawOver(study, 'the car', [0, 0, 800, 600]);          // 200 px for 800: 4 times
+    assert.deepEqual([made.picture.width, made.picture.height, made.sharpened], [800, 600, true]);
+    assert.match(asked[0], /the car redrawn from/);
+    const near = await h.runtime.redrawOver(study, 'the car', [0, 0, 300, 225]);          // 1.5 times: as it came
+    assert.equal(near.picture.width, 200); assert.equal(asked.length, 1);
+    h.runtime.sharpenReference = Object.assign(async () => { throw new Error('no model'); }, { refusal: () => null });
+    const failed = await h.runtime.redrawOver(study, 'the car', [0, 0, 800, 600]);
+    assert.equal(failed.picture.width, 200, 'painted as it came');
+  } finally { await h.close(); }
+});

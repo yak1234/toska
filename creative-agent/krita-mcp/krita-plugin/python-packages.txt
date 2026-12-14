@@ -4,3 +4,4 @@ numpy==2.5.4                    # BSD-3-Clause: pixel maths (material tips, colo
 opencv-python-headless==5.0.0.93  # Apache-2.0: blur, morphology, connected regions, k-means, Lab. Headless: no Qt of its own
 psutil==7.2.2                   # BSD-3-Clause: Krita's real memory use (painting weight)
 xxhash==4.0.1                   # BSD-2-Clause: fast content hashes
+pydantic-ai-slim[openrouter,openai,anthropic,google]==2.71.0  # MIT: typed answers from vision models (find_box_helper.py); its dependencies are MIT, BSD or Apache-2.0

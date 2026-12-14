@@ -381,7 +381,7 @@ export async function pngFromImage(runtime, data, signal) {
   } finally { await Promise.all([stem + '.img', stem + '.png'].map(name => rm(join(folder, name), { force: true }))); }
 }
 
-async function readImage(path) {
+export async function readImage(path) {
   const data = await readFile(path);
   return { data, mimeType: imageInfo(data).mimeType };
 }

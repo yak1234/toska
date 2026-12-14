@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {generateReferencePlan,generateEdgePlan,generateSurfacePlan,estimateReferenceStrokes,EDGE_LIMIT,SURFACE_LIMIT} from '../src/reference-generator.mjs';
-import {referenceTools,transferRefusal,stretchRefusal,partShare,existingPainting,PAINTED_SHARE,fitStepsToTime,fitStepsToBudget,AGENT_MOVE_STROKES,wholeReferenceRefusal,groundStops,STROKES_PER_SECOND,TRANSFER_TIME_SHARE,canvasSteps,underpaintingBudget,UNDERPAINTING_CANVAS_STEPS,UNDERPAINTING_STROKES,UNDERPAINTING_MINUTES,MEASURED_STROKES_PER_SECOND} from '../src/reference-tool.mjs';
+import {referenceTools,transferRefusal,stretchRefusal,partShare,existingPainting,PAINTED_SHARE,fitStepsToTime,fitStepsToBudget,AGENT_MOVE_STROKES,repaintBudget,wholeReferenceRefusal,groundStops,STROKES_PER_SECOND,TRANSFER_TIME_SHARE,canvasSteps,underpaintingBudget,UNDERPAINTING_CANVAS_STEPS,UNDERPAINTING_STROKES,UNDERPAINTING_MINUTES,MEASURED_STROKES_PER_SECOND} from '../src/reference-tool.mjs';
 import {PLAN_STROKES_MAX} from '../src/reference-limits.ts';
 const recipe={name:'Portrait',reference_id:'ref',preset:'Basic',source:[0,0,24,24],target:[2,2,48,48],steps:[6,3,1.5],focal_regions:[[6,6,12,12]],seed:42};
 const canvas={width:64,height:64,revision:'r0'};
@@ -291,6 +291,23 @@ test('in an Agent move a transfer is sized to the move even without a time allow
   const first=await h.tools[0].execute('move-sized',asked);
   assert.match(first.details.fitted,/Steps widened from \[2,1.5,1\].*one Agent move/);
   assert.ok(first.details.total_strokes<=550,first.details.total_strokes);
+ }finally{await h.close();}
+});
+test('a repaint of a part from its own picture is sized to the canvas it covers, not to one move\u2019s strokes (live: the car, a quarter of the canvas, painted grainy)',async()=>{
+ assert.equal(repaintBudget([0,0,300,600]),AGENT_MOVE_STROKES,'a small part: the move\u2019s budget as before');
+ const car=repaintBudget([0,1599,6000,2901]);
+ assert.ok(car>4*AGENT_MOVE_STROKES&&car<=UNDERPAINTING_STROKES,String(car));
+ assert.ok(repaintBudget([0,0,1800,1800])>AGENT_MOVE_STROKES);
+ const h=await harness();try{
+  h.runtime.goal={revision:1,current_step:0,brief:{steps:[{},{},{}]}};h.runtime.mode='agent';h.runtime.config={...h.runtime.config,agent_transfer_strokes:100};
+  const native=h.runtime.callNative.bind(h.runtime);h.runtime.study.canvas={mode:'current'};h.runtime.callNative=async(op,p)=>op==='observe'?{...await native(op,p),layers:[{name:'Background'}],painted_share:.6,filename:'/art/a.kra'}:native(op,p);
+  const asked={...recipe,source:[0,0,24,24],target:[0,0,24,24],steps:[2,1.5,1]};
+  h.runtime.repaintStrokes=100000;
+  const repaint=await h.tools[0].execute('repaint-sized',asked);
+  assert.ok(!/one Agent move/.test(String(repaint.details.fitted??'')),'not widened to the move');
+  h.runtime.repaintStrokes=null;
+  const plain=await h.tools[0].execute('move-sized-2',{...asked,name:'again'});
+  assert.match(plain.details.fitted,/one Agent move/);
  }finally{await h.close();}
 });
 test('on a fresh canvas the first transfer from a reference with the canvas\u2019s proportions covers all of it',()=>{

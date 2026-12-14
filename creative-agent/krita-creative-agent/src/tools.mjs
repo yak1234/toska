@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { imageContent } from './files.mjs';
-import {referenceTools,findReferenceAccents} from './reference-tool.mjs';
+import {referenceTools,findReferenceAccents,repaintBudget} from './reference-tool.mjs';
 import { mapReferencePoint } from './reference-generator.mjs';
 import { guideTools } from './guide-tool.ts';
 import { accentTools } from './accents-tool.ts';
@@ -571,11 +571,14 @@ export function repaintHostFor(runtime, transfer) {
         message: message ?? `Sharpening "${reference.name ?? reference.id}" 4x for this repaint: ${Math.floor(at / Math.max(1, total) * 100)}%\u2026` }) });
       return picture(runtime.study.references.find(r => r.id === reference.id));
     } } : {}),
+    ...(runtime.redrawOver ? { redraw: (reference, part, crop, signal) => runtime.redrawOver(reference, part, crop, signal) } : {}),
     keep: (reference, part, fitted) => runtime.keepFitted(reference, part, fitted),
     painted: done => runtime.noteRepainted(done),
     refused: why => runtime.noteRepaintRefused(why),
     canvas: () => { const seen = runtime.decisionObservation ?? runtime.lastObservation; return seen?.width > 0 && seen?.height > 0 ? /** @type {[number, number]} */ ([seen.width, seen.height]) : null; },
-    transfer,
+    canvasPixels: bounds => runtime.canvasOver?.(bounds) ?? Promise.resolve(null),
+    // The repaint's own stroke budget, for the transfer it runs (reference-tool.mjs repaintBudget).
+    transfer: async (id, recipe, signal) => { runtime.repaintStrokes = repaintBudget(recipe.target); try { return await transfer(id, recipe, signal); } finally { runtime.repaintStrokes = null; } },
     emit: event => runtime.emit?.(event),
     record: event => runtime.diagnostics?.record?.(event),
   };

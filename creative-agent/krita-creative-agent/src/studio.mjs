@@ -69,20 +69,22 @@ import { writePlan, writePlanGoal, appendNote, readPlan, parsePlan, planDifferen
 import { planStepControls, stepMarksContext, withStepIds, STEP_ID } from './plan-steps.ts';
 import { applyPaintOnlyCommand, areaContext, adoptArea, askForArea, chipLine } from './paint-only-here.ts';
 import { findArea, readFound, timingLine, FindError, FIND_PIXELS } from './find-it.ts';
-import { ASSET_WHOLE } from './repaint-from-asset.ts';
+import { ASSET_WHOLE, REDRAW_SHARPEN_ABOVE, redrawPrompt } from './repaint-from-asset.ts';
 import { GOAL_PASSES, repaintKept } from './repaint-kept.ts';
 import { decisionLocator } from './find-it-locate.ts';
+import { boxLocator, typedLocator, firstLocator, finderTarget, BOX_TIMEOUT_MS } from './find-it-box.ts';
 import { boundedImage, boundedPixels } from './bounded-image.ts';
 import { WORKING_PIXELS } from './reference-limits.ts';
 import { elementStepRefusal } from './element-step-rules.ts';
 import { viewPixels } from './shapes/use.ts';
+import { checkArea, checkedArea, LIKE_PIXELS } from './area-check.ts';
 import { ChatFolderStudy } from './folder-study-chat.ts';
 import { piReader, studyModelRoute, STUDY_MODEL } from './folder-study.ts';
 import { withholdImages, sentImage } from './folder-study-chat.ts';
 import { constants as fsConstants, realpathSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
 import { canvasReferencer, canvasReferenceRequest, referenceMoveNote, referencePlacement, typedAnswer } from './canvas-reference.ts';
-import { assertAiImageAllowed, assetBackend, attachAsset, pngFromImage, requestAssetImage } from './assets.mjs';
+import { assertAiImageAllowed, assetBackend, attachAsset, pngFromImage, readImage, requestAssetImage } from './assets.mjs';
 import { decodeRgba } from './png-rgba.ts';
 import { blendIntoGoal, adoptEditedGoal, originalGoal, goalView } from './goal-edit.ts';
 import { encodeRgba } from './shapes/png.ts';
@@ -362,7 +364,7 @@ export class StudioRuntime extends PaintingRuntime {
     this.referenceSharpen = options.referenceSharpen ?? referenceSharpener(this.sharpenHost(), options.sharpenModel ?? {});
     this.sharpenReference = Object.assign((reference, sharpenOptions) => this.referenceSharpen.sharpen(reference, sharpenOptions), {refusal: reference => this.referenceSharpen.refusal(reference)});
     // Folder study (folder-study-chat.ts): a note per folder image, read as text; tests give their own reader (null: none).
-    this.studyReader = options.studyReader; this.studyModel = options.studyModel; this.folderStudy = new ChatFolderStudy(this.folderStudyHost());
+    this.boxReader = options.boxReader; this.typedBox = options.typedBox; this.studyReader = options.studyReader; this.studyModel = options.studyModel; this.folderStudy = new ChatFolderStudy(this.folderStudyHost());
     // /canvas-edit-ref (canvas-reference.ts): an image model's picture of the canvas with an edit, a target only when used.
     // imageFetch is the image backend's fetch (tests fake it); referenceHeld a plan step that waits for its preview.
     this.imageFetch = options.imageFetch; this.referenceHeld = null;
@@ -2044,9 +2046,11 @@ export class StudioRuntime extends PaintingRuntime {
   /** Find it for me (find-it.ts): the outline of a named part or a clicked point on the painting as it is now. The view is
    * peeked (read only, without guide lines) from the chat's painting, or the active one before it is bound; the shapes model
    * asks once for its download when it is not allowed yet (chat.ts). */
-  findArea(request) {
+  async findArea(request) {
     const directory = this.study.directory, documentId = this.study.bound ? this.study.target_document_id : undefined, studio = this;
     let placed = null;
+    // A folder element named as the part: its own picture goes with the request (the box locator is shown it).
+    const like = request.like ?? (request.part ? await this.elementLike(request.part).catch(() => null) : null);
     return findArea({ directory, shapes:this.shapes, get shapeStudies() { return this.owner.shapeStudies ??= new Map(); }, owner:this,
       view: async () => {
         const seen = await this.bridge.call('peek', {output_dir:directory, guides:false, ...(documentId ? {document_id:documentId} : {})}, this.study.id);
@@ -2057,7 +2061,51 @@ export class StudioRuntime extends PaintingRuntime {
       pixels: path => path === placed?.path ? this.findGoalPixels(placed) : viewPixels(this, path, [Number(this.findView?.image_width), Number(this.findView?.image_height)]),
       goal: async () => (placed = await this.placedGoal()),
       locate: decisionLocator(async () => { const client = await this.luna().catch(() => null); return client?.connected ? client : null; }),
-    }, request);
+      box: this.boxFinder(),
+    }, {...request, like});
+  }
+  /** Find it's box locators, in order: the typed one (the panel's helper, Pydantic AI: a validated box and points, the
+   * same each time), then the plain request through Pi (find-it-box.ts boxLocator) when the helper is not there. */
+  boxFinder() { return firstLocator(typedLocator((request, signal) => this.askTypedBox(request, signal)), boxLocator(async () => this.findReader())); }
+  /** The Finder model (Settings): 'default' is the planner's when it reads images, else qwen3-vl when OpenRouter is
+   * connected, else the painter's; or a connected provider/model the artist chose. Null when none reads images. */
+  finderModel() {
+    const route = this.executionSettings?.finder_model;
+    if (route && route !== 'default') {
+      const slash = route.indexOf('/'), model = slash > 0 ? this.models.getModel(route.slice(0, slash), route.slice(slash + 1)) : null;
+      if (model?.input?.includes('image') && this.models.hasConfiguredAuth(model.provider)) return model;
+    }
+    const slash = STUDY_MODEL.indexOf('/'), fallback = this.models.getModel(STUDY_MODEL.slice(0, slash), STUDY_MODEL.slice(slash + 1));
+    return studyModelRoute({painter:this.plannerModel(), planner:fallback && this.models.hasConfiguredAuth(fallback.provider) ? fallback : null,
+      fallback:this.study ? this.models.getModel(this.study.provider, this.study.model) : null});
+  }
+  /** The typed locator asked through the painting bridge (kritamcp/locate_box_jobs.py runs find_box_helper.py in Krita's
+   * Python). The request carries the artist's own key for that provider, so it goes by bridge.locate, which the
+   * diagnostics do not observe (they wrap bridge.call). Null when there is no model or key, in a test without a helper,
+   * or when no answer comes in time. */
+  async askTypedBox(request, signal) {
+    if (this.typedBox !== undefined) return this.typedBox ? this.typedBox(request, signal) : null;   // a test's own, or none
+    if (this.boxReader !== undefined || this.studyReader !== undefined || !this.study || !this.bridge?.locate) return null;
+    const model = this.finderModel(), target = model ? await finderTarget(model, async provider => (await this.models.getAuth?.(provider))?.auth?.apiKey ?? null) : null;
+    if (!target) return null;
+    const started = Date.now();
+    const answer = await this.bridge.locate({...target, ...request, timeout:Math.round(BOX_TIMEOUT_MS / 1000)}, {signal, timeoutMs:BOX_TIMEOUT_MS}).catch(() => null);
+    signal?.throwIfAborted();
+    this.diagnostics?.record({type:'typed_box', part:request.part, provider:target.provider, model:target.model, ms:Date.now() - started, like:!!request.like,
+      answered:!!answer, present:answer?.present ?? null, mode:answer?.mode ?? null, box:answer?.box ?? null, points:answer?.points?.length ?? 0,
+      ...(answer?.error ? {error:answer.error, message:this.redact(String(answer.message ?? '')).slice(0, 200)} : {})});
+    return answer;
+  }
+  /** The vision model Find it asks for a part's box (find-it-box.ts): the planner's when it reads images (Qwen3 VL by
+   * default), else qwen3-vl when OpenRouter is connected, else the painter's when it reads images; null when none does.
+   * Tests give their own (boxReader); a test with a fake folder study reader and none gets none. */
+  findReader() {
+    if (this.boxReader !== undefined) return this.boxReader;
+    if (this.studyReader !== undefined || !this.study) return null;
+    const slash = STUDY_MODEL.indexOf('/'), fallback = this.models.getModel(STUDY_MODEL.slice(0, slash), STUDY_MODEL.slice(slash + 1));
+    const model = studyModelRoute({painter:this.plannerModel(), planner:fallback && this.models.hasConfiguredAuth(fallback.provider) ? fallback : null,
+      fallback:this.models.getModel(this.study.provider, this.study.model)});
+    return model ? piReader(this.models, model) : null;
   }
   /** The placed goal as Find it looks at it: at most FIND_PIXELS, made in the companion (bounded-image.ts), never decoded
    * whole on Krita's GUI thread (LIVE rehearsal 2, 2026-10-24: a goal sharpened 4x, 25 million pixels, took 4.7 s there and
@@ -2104,7 +2152,7 @@ export class StudioRuntime extends PaintingRuntime {
       this.emit({type:'status', phase:this.activity ?? 'idle', message:part ? `Finding ${part}…` : 'Finding what you clicked…'});
       const found = await this.findArea({part});
       const message = timingLine(found) + (found.note ? ' ' + found.note : '');
-      this.diagnostics?.record({type:'find_it', part, cached:found.cached, ms:found.ms, share:found.share, score:found.score, prompts:found.prompts, kept:found.kept, found_on:found.found_on,
+      this.diagnostics?.record({type:'find_it', part, ...(found.located ? {located:found.located, located_box:found.located_box, outline:found.outline ?? null} : {}), located_by:found.located_by ?? null, cached:found.cached, ms:found.ms, share:found.share, score:found.score, prompts:found.prompts, kept:found.kept, found_on:found.found_on,
         ...(found.looked_at ? {looked_at:found.looked_at} : {}), ...(found.locate_picture ? {locate_picture:found.locate_picture} : {}),
         ...(found.locate_looks ? {locate_looks:found.locate_looks} : {})});
       this.emit({type:'found_area', request_id, part, mask_path:found.mask_path, bounds:found.bounds, canvas:found.canvas, share:found.share, found_on:found.found_on,
@@ -2122,7 +2170,20 @@ export class StudioRuntime extends PaintingRuntime {
   async proposeArea(part, {quiet = false} = {}) {
     if (!this.study || !(await this.shapes?.ready?.())) return null;
     try {
-      const found = await this.findArea({part});
+      // Found on the painting itself (no goal picture placed): the outline is shown to the decision model before it is
+      // proposed, and looked for once more by a tighter name when it is not the part, or more than the part (area-check.ts).
+      const like = await this.elementPicture(part).catch(() => null);
+      const checked = await checkedArea(part,
+        name => this.findArea({part:name}).catch(error => { if (name === part) throw error; return null; }),
+        found => found.found_on === 'goal' ? null : this.checkFoundArea(part, found, like).catch(() => null));
+      for (const tried of checked.tried.filter(t => t.verdict))
+        this.diagnostics?.record({type:'area_checked', part, name:tried.name, ok:tried.verdict.ok, is:tried.verdict.is, only:tried.verdict.only, all:tried.verdict.all,
+          ms:tried.verdict.ms, share:tried.found?.share ?? null, bounds:tried.found?.bounds ?? null, like:!!like, located:tried.found?.located ?? 'grid', outline:tried.found?.outline ?? null, located_by:tried.found?.located_by ?? null});
+      if (!checked.found) {
+        if (checked.why) this.emit({type:'action', seconds:0, message:`I looked for ${part} on the painting twice, and ${checked.why} each time, so I am not proposing an area for it. Select it yourself, or name it another way.`});
+        return null;
+      }
+      const found = {...checked.found, part};                              // by its own name, whichever name found it
       this.diagnostics?.record({type:'find_it_proposed', part, cached:found.cached, ms:found.ms, share:found.share, score:found.score});
       if (!quiet) this.emit({type:'action', seconds:0, message:timingLine(found)});   // a refine step's parts: one line for their union
       return found;
@@ -2130,6 +2191,29 @@ export class StudioRuntime extends PaintingRuntime {
       this.diagnostics?.record(findFailure('find_it_unavailable', part, error, this.redact.bind(this)));
       return null;
     }
+  }
+  /** A found area checked by the decision model (area-check.ts): the view Find it looked at, the outline on it, and the
+   * element's own picture when the part is a folder element. Null when no model answers. */
+  async checkFoundArea(part, found, like) {
+    const client = await this.luna().catch(() => null), seen = this.findView, path = seen?.unguided_path ?? seen?.image_path;
+    if (!client?.connected || !path) return null;
+    const {pixels} = await viewPixels(this, path, [Number(seen.image_width), Number(seen.image_height)]);
+    const data = (await readFound(this.study.directory, found)).data;
+    return checkArea(client, {part, view:pixels, canvas:found.canvas, area:{bounds:found.bounds, data}, like, located:found.located ?? null, signal:this.lunaSignal()});
+  }
+  /** The picture of a folder element named as its plan step or as its guess, small; null for anything else. */
+  async elementPicture(part) { return (await this.elementLike(part))?.pixels ?? null; }
+  /** That picture with its content hash. */
+  async elementLike(part) {
+    const steps = this.goal?.brief?.steps ?? [], name = String(part).trim().toLowerCase();
+    let reference = this.folderElement(steps.findIndex(step => layerName(step.title).trim().toLowerCase() === name));
+    if (!reference && this.study?.folder) {
+      const file = this.folderElements().find(e => e.guess.trim().toLowerCase() === name)?.name;
+      reference = (file && this.study.references.find(r => r.folder_name === file)) || null;
+    }
+    if (!reference?.path) return null;
+    const bounded = await boundedPixels(this.study.directory, reference.path, LIKE_PIXELS);
+    return bounded ? {sha:bounded.sha, pixels:bounded.pixels} : null;
   }
   /** Repaint from asset (repaint-from-asset.ts): the shape of `part` inside an attached picture, in that picture's own pixels;
    * null when the picture is that part all over (ASSET_WHOLE of it or more). The shapes model looks at the picture as Find
@@ -2148,16 +2232,67 @@ export class StudioRuntime extends PaintingRuntime {
       },
       goal: null,
       locate: decisionLocator(async () => { const client = await this.luna().catch(() => null); return client?.connected ? client : null; }),
+      box: this.boxFinder(),                                               // the part's box in its own study, as on the painting
     }, {part});
-    this.diagnostics?.record({type:'repaint_part_found', part, asset:reference.id, share:found.share, score:found.score, ms:found.ms, cached:found.cached});
+    this.diagnostics?.record({type:'repaint_part_found', part, asset:reference.id, located:found.located ?? 'grid', outline:found.outline ?? null, share:found.share, score:found.score, ms:found.ms, cached:found.cached});
     if (found.share >= ASSET_WHOLE) return null;
-    return {bounds:found.bounds, data:(await readFound(directory, found)).data};
+    return {bounds:found.bounds, data:(await readFound(directory, found)).data, ...(found.outline === 'box' ? {box:true} : {}), ...(found.located === 'box' ? {boxed:true} : {})};
   }
   /** An attached picture's pixels, whole (repaint_from_asset fits them into an area). */
   async referencePixels(reference) {
     const pixels = await this.decodeImage(await readFile(await containedFile(this.study.directory, reference.path)));
     if (!pixels?.width) throw new Error('This image could not be read.');
     return pixels;
+  }
+  /** The canvas as the painter last saw it, over `bounds` (canvas pixels), at its view's own size: the light an asset
+   * that is its part all over takes (asset-light.ts). Null when there is no whole view of the canvas. (Not canvasPixels:
+   * that name is the shapes model's canvas cache on this object, shapes/use.ts.) */
+  async canvasOver(bounds) {
+    const seen = this.decisionObservation ?? this.lastObservation, path = seen?.unguided_path ?? seen?.image_path;
+    if (!path || seen.region || !(seen.width > 0) || !(seen.height > 0)) return null;
+    const view = await this.decodeImage(await readFile(await containedFile(this.study.directory, path)));
+    if (!view?.width) return null;
+    const kx = view.width / seen.width, ky = view.height / seen.height;
+    const x = Math.max(0, Math.floor(bounds[0] * kx)), y = Math.max(0, Math.floor(bounds[1] * ky));
+    const width = Math.min(view.width - x, Math.ceil(bounds[2] * kx)), height = Math.min(view.height - y, Math.ceil(bounds[3] * ky));
+    if (width < 1 || height < 1) return null;
+    const data = new Uint8Array(width * height * 4);
+    for (let row = 0; row < height; row++) data.set(view.data.subarray(((y + row) * view.width + x) * 4, ((y + row) * view.width + x + width) * 4), row * width * 4);
+    return {width, height, data};
+  }
+  /** repaint_from_asset's redraw (repaint-from-asset.ts 3b; the artist, 2026-11-24: "why not just have it do a photo edit
+   * for each one"): the canvas over `crop` and the element's image go to the image model (the `assets` setting's backend:
+   * the artist's own sign-in or key), which repaints the part where it is. The chat's AI image allowance decides
+   * (`refused`), and the picture counts against it. */
+  async redrawOver(reference, part, crop, signal) {
+    try { assertAiImageAllowed(this.goal); } catch (error) { return {refused:this.redact(error.message)}; }
+    this.emit({type:'status', phase:'asset', message:`Redrawing ${String(part).trim()} in place with the image model\u2026`});
+    const observed = await this.callNative('observe', {region:crop.slice(0, 4)});
+    const inputs = [await readImage(resolve(this.study.directory, observed.image_path)), await readImage(await containedFile(this.study.directory, reference.path))];
+    const image = await requestAssetImage(this, {mode:'edit', prompt:redrawPrompt(part), inputs, aspect:`${crop[2]}:${crop[3]}`, fetchImpl:this.imageFetch, signal});
+    if (this.goal) { this.goal.ai_images_used = (this.goal.ai_images_used ?? 0) + 1; await this.persist(); }   // the image exists: it counts
+    const picture = await this.decodeImage(image.data);
+    if (!picture?.width) throw new Error('The image model\u2019s picture could not be read.');
+    // Stretched past 2x over its crop it would be painted grainy (live 2026-11-24, test-30: the car's redraw, 1804 px for
+    // 6000): sharpened 4x on this computer first, as a patch reference is (sharpen-patch-references; the artist: "why not
+    // just have sharpening like the Istanbul painting did"). A sharpening that fails or is switched off paints it as it came.
+    const sharper = crop[2] / picture.width > REDRAW_SHARPEN_ABOVE ? await this.sharpenRedraw(reference, part, picture, signal).catch(error => { signal?.throwIfAborted(); this.diagnostics?.record({type:'redraw_sharpen_failed', message:this.redact(error.message)}); return null; }) : null;
+    return {picture:sharper ?? picture, model:image.model, cost:image.cost ?? null, ...(sharper ? {sharpened:true} : {})};
+  }
+  /** A redraw kept as a reference of the chat and sharpened 4x (reference-sharpen.ts): its larger pixels, or null when it is not sharpened. */
+  async sharpenRedraw(reference, part, picture, signal) {
+    if (!this.sharpenReference) return null;
+    const png = encodeRgba({width:picture.width, height:picture.height, data:picture.data instanceof Uint8Array ? picture.data : new Uint8Array(picture.data)});
+    const id = 'redrawn-' + createHash('sha256').update(png).digest('hex').slice(0, 16), folder = join(this.study.directory, 'assets'), file = join(folder, id + '.png');
+    await mkdir(folder, {recursive:true}); await writeFile(file, png);
+    const label = reference.name ?? reference.id;
+    const made = {id, path:file, source_path:file, role:'asset', purpose:'fitted', name:`${String(part).trim()} redrawn from ${label}`.slice(0, 200),
+      notes:`The canvas around ${String(part).trim()} redrawn by the image model from ${label} (repaint_from_asset).`, source:{mode:'redrawn', from:reference.id}, mimeType:'image/png', width:picture.width, height:picture.height};
+    this.study.references.push(made);
+    if (this.sharpenReference.refusal?.(made)) return null;
+    await this.sharpenReference(made, {signal, onProgress:(at, total, message) => this.emit({type:'status', phase:'painting', message:message ?? `Sharpening the redraw of ${String(part).trim()} 4x: ${Math.floor(at / Math.max(1, total) * 100)}%\u2026`})});
+    const now = this.study.references.find(r => r.id === id);
+    return now && now.width > picture.width ? this.referencePixels(now) : null;
   }
   /** A fitted picture (asset-fit.ts) kept in the chat's assets as a reference of its own, named by its content: the same fit
    * is the same file and the same reference. It is see-through outside the part, so a transfer from it paints only the part. */
@@ -2270,7 +2405,10 @@ export class StudioRuntime extends PaintingRuntime {
     const refine = folderStepKind(steps[index]) === 'refine_part';
     if (!refine && !this.folderElement(index)) return false;
     const key = this.planSteps.keyAt(index) ?? String(index), declined = this.goal.area_declined ??= [];
-    if (answered?.select_area) { if (!declined.includes(key)) declined.push(key); return false; }
+    // An answer without an area declines the step the card was asked for. A card left from a step since skipped is not this
+    // step's (live 2026-11-24, test-29: the snowy street's card, answered after its step was skipped, declined the lamps'
+    // step; its area was then found by the tool, tied to no step, and the railing was painted into it).
+    if (answered?.select_area) { const of = answered.select_area.step_key ?? key; if (!declined.includes(of)) declined.push(of); if (of === key) return false; }
     if (declined.includes(key)) return false;
     if (refine) return (await this.refinePartArea(index, key, text)) === 'asked';
     const asked = (await askForArea(selectionHostFor(this), layerName(steps[index].title), {request:text})).asked;
@@ -2427,6 +2565,13 @@ export class StudioRuntime extends PaintingRuntime {
         const fitted = this.study?.references?.find(r => r.id === args?.reference_id)?.purpose === 'fitted';   // another element's own fitted picture: its area keeps it off the rest
         const why = !fitted && repainted.length && seen?.width > 0 ? repaintKept({tool:tool.name, args:args ?? {}, repainted, canvas:[seen.width, seen.height], area:this.goal?.paint_only_here?.bounds ?? null}) : null;
         if (!fitted && this.currentMove?.repaint_refused) throw new Error(`Nothing was painted: the repaint of this part from the artist's image was refused (${this.currentMove.repaint_refused}). Do not paint it another way: call finish_move and tell the artist why.`);
+        // A move that repaints from a named picture paints through repaint_from_asset alone: the host fits the picture to the
+        // area and gives it the canvas's light (live 2026-11-23, test-13: the painter transferred the sky asset itself).
+        const named = this.mode === 'agent' ? this.currentMove?.repaint : null;
+        if (named && !fitted) {
+          this.diagnostics?.record({type:'repaint_only', tool:tool.name, move:this.currentMove?.number});
+          throw new Error(`Nothing was painted: this move repaints from "${named.name}", and only repaint_from_asset does that (reference_id ${named.reference_id}): the host fits the image to the part's area and keeps the painting's light. Call it; then finish_move.`);
+        }
         if (why) { this.diagnostics?.record({type:'repaint_kept', tool:tool.name, move:this.currentMove?.number}); throw new Error(why); }
         return execute(id, args, ...rest);
       };
