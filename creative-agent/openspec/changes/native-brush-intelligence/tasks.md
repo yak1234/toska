@@ -12,4 +12,4 @@
 
 ## Verification
 - [x] Verify the integrated plugin and companion suites.
-- [ ] Inspect matched native marks and the updated Dev installation.
+- [x] Inspect matched native marks and the updated Dev installation.

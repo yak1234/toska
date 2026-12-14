@@ -115,7 +115,7 @@ function studyMark(image,region,x,y,step,stage,rand){
   rgb:contrast>.3&&data[centre+3]?[data[centre],data[centre+1],data[centre+2]]:null};
 }
 
-export function generateReferencePlan(recipe,image,canvas,{directional=false}={}){
+export function generateReferencePlan(recipe,image,canvas,{directional=false,coverCells=true}={}){
  if(!Value.Check(referenceSchema,recipe))throw new Error('Invalid reference recipe. Use source/target rectangles and three decreasing sampling steps.');
  if(!canvas||!Number.isInteger(canvas.width)||!Number.isInteger(canvas.height)||!rectInside(recipe.target,canvas.width,canvas.height))throw new Error('Target must fit the observed canvas.');
  if(!Number.isInteger(image.width)||!Number.isInteger(image.height)||image.width*image.height>REFERENCE_PIXELS||image.data.length!==image.width*image.height*4)throw new Error('Invalid decoded reference.');
@@ -147,6 +147,13 @@ export function generateReferencePlan(recipe,image,canvas,{directional=false}={}
    const radius=Math.max(1,Math.floor(step*.38)),gx=luminance(px+radius,py)-luminance(px-radius,py),gy=luminance(px,py+radius)-luminance(px,py-radius);
    const angle=Math.abs(gx)+Math.abs(gy)>3?Math.atan2(gy,gx)+Math.PI/2:rand()*Math.PI;
    const mark=directional?studyMark(image,region,px,py,step,stage,variation):null;
+   // Short strokes on contours can leave flecks of bare ground. Cover the
+   // jittered cell on the opaque first pass, including any partial last cell.
+   if(mark && coverCells && stage===0 && alpha===1){
+    const extent=(c,p,end)=>Math.max(step/2+Math.abs(c-p),c+step>=end?end-p:0);
+    const radius=Math.hypot(extent(x,px,sx+sw),extent(y,py,sy+sh));
+    mark.width=Math.max(mark.width,2*radius/step);
+   }
    const dx=mark?.dx??Math.cos(angle)*step*DAB_HALF_LENGTH,dy=mark?.dy??Math.sin(angle)*step*DAB_HALF_LENGTH;
    const point=(x,y)=>[Math.max(tx,Math.min(tx+tw,tx+(x-sx)*scale)),Math.max(ty,Math.min(ty+th,ty+(y-sy)*scale))];
    const a=point(px-dx,py-dy),b=point(px+dx,py+dy);

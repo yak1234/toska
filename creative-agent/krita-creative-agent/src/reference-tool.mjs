@@ -250,9 +250,9 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
  }
  // A job inside a Paint only here area keeps only the dabs centred inside it, read from the job's own area: a resume
  // rebuilds the same plan whatever the chat's area is now.
- const buildPlan=async(recipe,pixels,canvas,inside,directional=false)=>{
+ const buildPlan=async(recipe,pixels,canvas,inside,directional=false,coverCells=true)=>{
   const analysed=analysisCopy(recipe,pixels);   // edges and surface: a very large crop is read reduced (reference-generator.mjs)
-  const plan=({edges:generateEdgePlan,surface:generateSurfacePlan}[recipe.mode]??generateReferencePlan)(analysed.recipe,analysed.image,{width:canvas.width,height:canvas.height},{limit:runtime.config?.edge_limit??EDGE_LIMIT,directional});
+  const plan=({edges:generateEdgePlan,surface:generateSurfacePlan}[recipe.mode]??generateReferencePlan)(analysed.recipe,analysed.image,{width:canvas.width,height:canvas.height},{limit:runtime.config?.edge_limit??EDGE_LIMIT,directional,coverCells});
   // The plan is the job's: it carries the recipe as asked, not the reduced copy it was analysed from. With the reduced
   // one every surface or edges transfer from a large (sharpened) reference stopped before its first stroke with "The saved
   // reference job no longer matches its stroke plan" (live, Istanbul, 2026-11-10: three surface transfers).
@@ -388,7 +388,7 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
    runtime.diagnostics?.record?.({type:'transfer_paint_set',chosen:paintSet.chosen,...laid.report});
   }
   if(inside&&!plan.total)throw new Error(`No dab of this transfer lies inside the area the artist chose (${chipLine(area).toLowerCase()}): transfer the reference area that lies under it.`);
-  const job={id:identifier,version:REFERENCE_GENERATOR_VERSION,recipe,...(directional?{directional}:{}),...(jobMixing?{mixing:jobMixing}:{}),...(jobMixing&&!solved?{solve:false}:{}),...(paintSet?{paint_set:paintSet}:{}),...(inside?{inside,inside_label:chipLine(area)}:{}),...(requested!==recipe?{requested}:{}),...(routed?{closeup:routed.note}:{}),...(fitted?{fitted}:{}),...(ground?{ground}:{}),...(repaired.length?{repaired:repaired.join('; ')}:{}),...(sharpened?{sharpened}:{}),reference_hash:source.sha256,plan_hash:hash(JSON.stringify(plan)+'\n'),canvas:{width:observation.width,height:observation.height},scope:scope(runtime),status:'ready',pass:0,pass_count:plan.passes.length,offset:0,completed:0,total:plan.total,last_revision:observation.revision,layer_id:null,pending:null};await atomic(path(identifier),job);return run(job,signal,plan);
+  const job={id:identifier,version:REFERENCE_GENERATOR_VERSION,recipe,...(directional?{directional,coverCells:true}:{}),...(jobMixing?{mixing:jobMixing}:{}),...(jobMixing&&!solved?{solve:false}:{}),...(paintSet?{paint_set:paintSet}:{}),...(inside?{inside,inside_label:chipLine(area)}:{}),...(requested!==recipe?{requested}:{}),...(routed?{closeup:routed.note}:{}),...(fitted?{fitted}:{}),...(ground?{ground}:{}),...(repaired.length?{repaired:repaired.join('; ')}:{}),...(sharpened?{sharpened}:{}),reference_hash:source.sha256,plan_hash:hash(JSON.stringify(plan)+'\n'),canvas:{width:observation.width,height:observation.height},scope:scope(runtime),status:'ready',pass:0,pass_count:plan.passes.length,offset:0,completed:0,total:plan.total,last_revision:observation.revision,layer_id:null,pending:null};await atomic(path(identifier),job);return run(job,signal,plan);
  }
  // The canvas under the transfer's dabs: a fresh look at the start of each pass (as canvas edit reads its picture), decoded
  // once for the pass, never per dab. A chunk result or an earlier look is not trusted to carry a readable image.
@@ -433,7 +433,7 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
   }
   let current=await runtime.callNative('observe');
   let plan=built;
-  if(!plan){plan=await buildPlan(job.recipe,await decode(source),job.canvas??current,job.inside,job.directional);if(job.paint_set)plan=paintPlan(plan,job.paint_set.paints,job.paint_set.strictness).plan;}
+  if(!plan){plan=await buildPlan(job.recipe,await decode(source),job.canvas??current,job.inside,job.directional,!!job.coverCells);if(job.paint_set)plan=paintPlan(plan,job.paint_set.paints,job.paint_set.strictness).plan;}
   if(hash(JSON.stringify(plan)+'\n')!==job.plan_hash)throw new Error('The stroke plan could not be rebuilt identically. Do not replay it.');
   if(plan.version!==job.version||JSON.stringify(plan.recipe)!==JSON.stringify(job.recipe))throw new Error('The saved reference job no longer matches its stroke plan.');
   if(current.width!==plan.canvas.width||current.height!==plan.canvas.height||current.revision!==job.last_revision)throw new Error('The canvas changed since this job checkpoint. Preserve the changes and inspect before starting a new job.');

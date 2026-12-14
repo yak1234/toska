@@ -6,3 +6,6 @@ Use local colour and alpha gradients to orient large ground strokes and narrow t
 
 ## Inspection
 The reference direction field supplies orientation, spacing and local texture when available. A read-only native sample compares one aligned tile of up to 512 × 512 pixels, intersected with the requested region. Its counts are evidence about that sample. It may miss a change elsewhere. No aggregate brush score or pixel count accepts a stage or authorizes retries. Explicit review, stop and protection controls remain in charge. Edge and final stages with missing boundaries default to one targeted recovery round when the painter requests refinement.
+
+## Native portrait check
+At 485 × 600 with Basic-5 Size, seed 42 and 10,100 strokes, the first directional ground left visible light flecks in the face. Widening the opaque coarse pass to cover each displaced sample cell reduced exact background-colour matches from 85 to 2. This diagnostic depends on the chosen background. The finer strokes still narrow near contours. Keep the original layout on resume for jobs started before this correction. The portrait still has angular edges around the nose and eye. A separate 42-stroke flat bristle pass on the dark coat produced subtle marks. Neither check determines whether a painting is finished.

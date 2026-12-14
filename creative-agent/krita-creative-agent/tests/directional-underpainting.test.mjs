@@ -63,3 +63,13 @@ test('only automatic study underpaintings opt in and a paused job retains its or
   assert.deepEqual(painted,expected.passes.flatMap(pass=>pass.strokes));
  }
 });
+
+test('opaque coarse marks cover the jittered cells even when shortened on contours',()=>{
+ const args={...recipe,steps:[12,6,3]};
+ const coarse=generateReferencePlan(args,image,canvas,{directional:true}).passes[0];
+ for(const s of coarse.strokes){
+  const x=(s.start[0]+s.segments[0][4])/2,y=(s.start[1]+s.segments[0][5])/2;
+  const dx=6+Math.abs(x%12-6),dy=6+Math.abs(y%12-6);
+  assert.ok(s.size/2>=Math.hypot(dx,dy)-1e-6);
+ }
+});
