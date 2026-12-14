@@ -19,7 +19,7 @@ import {MIX_MODELS} from './colour-mixing/mix.ts';
 import {paintPlan,planColours,choosePaintSet,checkPaints,STRICTNESSES,DEFAULT_STRICTNESS} from './colour-mixing/paint-set.ts';
 import {PAINT_NAMES} from './colour-mixing/paints.ts';
 import {CATALOG} from './brush-catalog.mjs';
-import {referenceSchema,edgeSchema,surfaceSchema,generateReferencePlan,generateEdgePlan,generateSurfacePlan,analysisCopy,estimateReferenceStrokes,DEFAULT_STEPS,REFERENCE_GENERATOR_VERSION,cropToAspect,EDGE_LIMIT,DAB_WIDTH,DAB_HALF_LENGTH,DAB_JITTER} from './reference-generator.mjs';
+import {referenceSchema,edgeSchema,surfaceSchema,generateReferencePlan,generateEdgePlan,generateSurfacePlan,analysisCopy,estimateReferenceStrokes,DEFAULT_STEPS,REFERENCE_GENERATOR_VERSION,cropToAspect,EDGE_LIMIT,STUDY_LAYOUTS,DAB_WIDTH,DAB_HALF_LENGTH,DAB_JITTER} from './reference-generator.mjs';
 import {EDGE_SPACING_MAX} from './reference-limits.ts';
 // Strokes per native call. Each call re-reads the canvas and journals its receipt; at 128 that
 // overhead was ~80% of a 157k-stroke job. The plugin accepts up to 1024 per pass.
@@ -30,7 +30,7 @@ const atomic=async(path,value)=>{await writeFile(path+'.tmp',JSON.stringify(valu
 const underpaintingNote=j=>{const f=j.fitted,timing=`${j.total} strokes, about ${f.minutes} min`;
  return (f.widened?`Steps for the whole-picture underpainting set on the canvas and widened to fit the underpainting budget (about ${f.underpainting} strokes, ${UNDERPAINTING_MINUTES} min at the measured rate): [${j.recipe.steps}] source px`
   :`Steps for the whole-picture underpainting set on the canvas: [${j.recipe.steps}] source px`)
-  +`, ${f.canvas_px} canvas px between fine dabs (${timing}; you asked for [${f.from}]). Finish it with paint_finish, then make it crisp with paint_accents.`;};
+  +`, ${f.canvas_px} canvas px between fine ${j.directional?'directional strokes':'dabs'} (${timing}; you asked for [${f.from}]). Finish it with paint_finish, then make it crisp with paint_accents.`;};
 // A transfer from its own paint set (colour-mixing task 7d): what the painter is told of it.
 const paintSetNote=({paints,strictness,report:r})=>`Painted from ${paints.length} paints (${paints.join(', ')}), ${strictness}: every dab mixed from at most three of them within \u0394E00 ${r.limit} of the reference`
  +(r.unmixed?`; ${r.unmixed} dab${r.unmixed===1?'':'s'} no mix reached ${r.unmixed===1?'was':'were'} laid in the reference colour`:'')+`. ${Math.round(r.changed_share*1000)/10}% of dabs changed colour, the largest difference \u0394E00 ${r.largest_delta_e}.`;
@@ -250,9 +250,9 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
  }
  // A job inside a Paint only here area keeps only the dabs centred inside it, read from the job's own area: a resume
  // rebuilds the same plan whatever the chat's area is now.
- const buildPlan=async(recipe,pixels,canvas,inside)=>{
+ const buildPlan=async(recipe,pixels,canvas,inside,directional=false)=>{
   const analysed=analysisCopy(recipe,pixels);   // edges and surface: a very large crop is read reduced (reference-generator.mjs)
-  const plan=({edges:generateEdgePlan,surface:generateSurfacePlan}[recipe.mode]??generateReferencePlan)(analysed.recipe,analysed.image,{width:canvas.width,height:canvas.height},{limit:runtime.config?.edge_limit??EDGE_LIMIT});
+  const plan=({edges:generateEdgePlan,surface:generateSurfacePlan}[recipe.mode]??generateReferencePlan)(analysed.recipe,analysed.image,{width:canvas.width,height:canvas.height},{limit:runtime.config?.edge_limit??EDGE_LIMIT,directional});
   // The plan is the job's: it carries the recipe as asked, not the reduced copy it was analysed from. With the reduced
   // one every surface or edges transfer from a large (sharpened) reference stopped before its first stroke with "The saved
   // reference job no longer matches its stroke plan" (live, Istanbul, 2026-11-10: three surface transfers).
@@ -302,7 +302,7 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
   let source=await reference(runtime,recipe.reference_id);
   const observation=await runtime.callNative('observe');runtime.decisionObservation=observation;
   let pixels=await decode(source);
-  let ground=null,fitted=null,requested=asked,sharpened=null;
+  let ground=null,fitted=null,requested=asked,sharpened=null,directional=false;
   // Sharpen patch references (reference-sharpen.ts, approved 2026-11-10): a transfer refused for its stretch sharpens its
   // reference 4x first (runtime.sharpenReference; the call waits, the status line says how far), reads the sharpened
   // picture, scales its source and focal rects to the new pixels, and is checked again. `check` gives the refusal for the
@@ -349,6 +349,9 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
    if(whole)recipe={...recipe,steps:canvasSteps(recipe)};          // the underpainting's dab grid follows the canvas
    if(Number.isFinite(left)){const fit=fitStepsToTime(recipe,left/1000,runtime.referenceStrokeRate);if(fit){recipe=fit.recipe;fitted={from,minutes:Math.round(left*TRANSFER_TIME_SHARE/6000)/10,left:Math.round(left/6000)/10};}}
    if(whole){
+    // Persist this on the job. A continuation may run after the study has left
+    // automatic mode, and existing jobs must retain the original dab layout.
+    directional=!!(runtime.goal.run_stages&&runtime.currentMove?.stage_history);
     const budget=runtime.config?.underpainting_strokes??underpaintingBudget(runtime.referenceStrokeRate),fit=fitStepsToBudget(recipe,budget);
     if(fit)recipe=fit.recipe;
     const rate=runtime.referenceStrokeRate>0?runtime.referenceStrokeRate:MEASURED_STROKES_PER_SECOND;
@@ -366,7 +369,7 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
   }
   let plan;
   for(let tries=0;;tries++){
-   try{plan=await buildPlan(recipe,pixels,observation,inside);break;}
+   try{plan=await buildPlan(recipe,pixels,observation,inside,directional);break;}
    catch(error){
     if(recipe.mode!=='edges'||!/^More than/.test(error.message)||!error.estimate)throw error;
     const next=tries<EDGE_RETRIES?editEdgeRecipe(recipe,error):null;
@@ -385,7 +388,7 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
    runtime.diagnostics?.record?.({type:'transfer_paint_set',chosen:paintSet.chosen,...laid.report});
   }
   if(inside&&!plan.total)throw new Error(`No dab of this transfer lies inside the area the artist chose (${chipLine(area).toLowerCase()}): transfer the reference area that lies under it.`);
-  const job={id:identifier,version:REFERENCE_GENERATOR_VERSION,recipe,...(jobMixing?{mixing:jobMixing}:{}),...(jobMixing&&!solved?{solve:false}:{}),...(paintSet?{paint_set:paintSet}:{}),...(inside?{inside,inside_label:chipLine(area)}:{}),...(requested!==recipe?{requested}:{}),...(routed?{closeup:routed.note}:{}),...(fitted?{fitted}:{}),...(ground?{ground}:{}),...(repaired.length?{repaired:repaired.join('; ')}:{}),...(sharpened?{sharpened}:{}),reference_hash:source.sha256,plan_hash:hash(JSON.stringify(plan)+'\n'),canvas:{width:observation.width,height:observation.height},scope:scope(runtime),status:'ready',pass:0,pass_count:plan.passes.length,offset:0,completed:0,total:plan.total,last_revision:observation.revision,layer_id:null,pending:null};await atomic(path(identifier),job);return run(job,signal,plan);
+  const job={id:identifier,version:REFERENCE_GENERATOR_VERSION,recipe,...(directional?{directional}:{}),...(jobMixing?{mixing:jobMixing}:{}),...(jobMixing&&!solved?{solve:false}:{}),...(paintSet?{paint_set:paintSet}:{}),...(inside?{inside,inside_label:chipLine(area)}:{}),...(requested!==recipe?{requested}:{}),...(routed?{closeup:routed.note}:{}),...(fitted?{fitted}:{}),...(ground?{ground}:{}),...(repaired.length?{repaired:repaired.join('; ')}:{}),...(sharpened?{sharpened}:{}),reference_hash:source.sha256,plan_hash:hash(JSON.stringify(plan)+'\n'),canvas:{width:observation.width,height:observation.height},scope:scope(runtime),status:'ready',pass:0,pass_count:plan.passes.length,offset:0,completed:0,total:plan.total,last_revision:observation.revision,layer_id:null,pending:null};await atomic(path(identifier),job);return run(job,signal,plan);
  }
  // The canvas under the transfer's dabs: a fresh look at the start of each pass (as canvas edit reads its picture), decoded
  // once for the pass, never per dab. A chunk result or an earlier look is not trusted to carry a readable image.
@@ -430,7 +433,7 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
   }
   let current=await runtime.callNative('observe');
   let plan=built;
-  if(!plan){plan=await buildPlan(job.recipe,await decode(source),job.canvas??current,job.inside);if(job.paint_set)plan=paintPlan(plan,job.paint_set.paints,job.paint_set.strictness).plan;}
+  if(!plan){plan=await buildPlan(job.recipe,await decode(source),job.canvas??current,job.inside,job.directional);if(job.paint_set)plan=paintPlan(plan,job.paint_set.paints,job.paint_set.strictness).plan;}
   if(hash(JSON.stringify(plan)+'\n')!==job.plan_hash)throw new Error('The stroke plan could not be rebuilt identically. Do not replay it.');
   if(plan.version!==job.version||JSON.stringify(plan.recipe)!==JSON.stringify(job.recipe))throw new Error('The saved reference job no longer matches its stroke plan.');
   if(current.width!==plan.canvas.width||current.height!==plan.canvas.height||current.revision!==job.last_revision)throw new Error('The canvas changed since this job checkpoint. Preserve the changes and inspect before starting a new job.');
@@ -454,7 +457,10 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
      const preset=pass.preset??job.recipe.preset,coverage=presetCoverage(preset,mixing.catalog());
      const view=coverage?await canvasView(plan.canvas,job.pass):(runtime.diagnostics?.record?.({type:'transfer_mixing_view',pass:job.pass,reason:`no measured coverage for ${preset}`}),null);
      if(view){
-      const overlap=overlapShare({width:DAB_WIDTH,halfLength:DAB_HALF_LENGTH,jitter:DAB_JITTER}),solver=transferSolver(job.mixing,coverage,view,overlap);
+      // Use the nominal layout of this scale when estimating overlap. A
+      // transparent pass can be absent, so identify it by step, not pass index.
+      const layout=job.directional?STUDY_LAYOUTS[job.recipe.steps.indexOf(pass.step)]:null;
+      const overlap=overlapShare(layout??{width:DAB_WIDTH,halfLength:DAB_HALF_LENGTH,jitter:DAB_JITTER}),solver=transferSolver(job.mixing,coverage,view,overlap);
       solved={type:'transfer_mixing_solve',pass:job.pass,coverage,overlap,dabs:0,changed:0};
       solve=strokes=>{const out=solver(strokes);solved.dabs+=out.length;out.forEach((s,i)=>{if(s.color!==strokes[i].color)solved.changed++;});return out;};
      }
@@ -505,7 +511,7 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
  const offered=mixingField(),transferSchema=Type.Object({...referenceSchema.properties,...offered,...paintSetFields},{additionalProperties:false});
  return [
   defineTool({name:'paint_from_reference',label:'Painting from a reference',executionMode:'sequential',parameters:transferSchema,
-   description:'Underpainting only: start faithful reference-assisted reconstruction with locally sampled native brush strokes (small dabs, no edges or materials). One full transfer per plan, and on a fresh canvas it goes first: a reference with the canvas\u2019s proportions is transferred whole, onto the whole canvas, over a toned ground the host lays from its colours; the host sets that whole-picture underpainting\u2019s steps on the canvas (fine dabs a few canvas px apart, widened to its own budget of a few minutes), whatever steps you give. Under a time allowance the host widens the steps so the job fits; then only patches of a missing region, stretched at most 2x (a reference stretched further is sharpened 4x on this computer first, automatically, in the same call: the answer gives its new size, and its source rects are in the new pixels from then on); a patch fades out over its outer edge, so extend the target about 15% past the damage on each side that meets existing paint; off in the second half of the plan, except a focal patch of one face or hand (at most 3% of the canvas), also stretched at most 2x (sharpened first when further), so preferably from an attached close-up reference. Source/target/focal rectangles are [x,y,width,height]; aspect ratios must match. Plans coarse, fine and optional focal passes, with one editable layer per pass. Defaults: steps [6,2.5,1.2], seed 714. Paints the whole job (all passes) in one call and returns the finished canvas; use continue_reference_painting only to resume a job that was stopped or interrupted. Returns a job ID and actual canvas at a saved boundary; if it is paused, inspect and use continue_reference_painting until complete. Keep all refinement within the current planned stage. This transfers reference colors and positions; it is not independent drawing. Does not change the reference. paints: use when the user asks for a limited palette / real paints; strictness from the user\u2019s words (\u2018as close as possible\u2019 \u2192 exact); never choose a looser level yourself.',
+   description:'Underpainting only: start faithful reference-assisted reconstruction with locally sampled native brush strokes (directional strokes for automatic whole-picture studies, otherwise small dabs). One full transfer per plan, and on a fresh canvas it goes first: a reference with the canvas\u2019s proportions is transferred whole, onto the whole canvas, over a toned ground the host lays from its colours; the host sets that whole-picture underpainting\u2019s steps on the canvas (fine dabs a few canvas px apart, widened to its own budget of a few minutes), whatever steps you give. Under a time allowance the host widens the steps so the job fits; then only patches of a missing region, stretched at most 2x (a reference stretched further is sharpened 4x on this computer first, automatically, in the same call: the answer gives its new size, and its source rects are in the new pixels from then on); a patch fades out over its outer edge, so extend the target about 15% past the damage on each side that meets existing paint; off in the second half of the plan, except a focal patch of one face or hand (at most 3% of the canvas), also stretched at most 2x (sharpened first when further), so preferably from an attached close-up reference. Source/target/focal rectangles are [x,y,width,height]; aspect ratios must match. Plans coarse, fine and optional focal passes, with one editable layer per pass. Defaults: steps [6,2.5,1.2], seed 714. Paints the whole job (all passes) in one call and returns the finished canvas; use continue_reference_painting only to resume a job that was stopped or interrupted. Returns a job ID and actual canvas at a saved boundary; if it is paused, inspect and use continue_reference_painting until complete. Keep all refinement within the current planned stage. This transfers reference colors and positions; it is not independent drawing. Does not change the reference. paints: use when the user asks for a limited palette / real paints; strictness from the user\u2019s words (\u2018as close as possible\u2019 \u2192 exact); never choose a looser level yourself.',
    execute:(id,recipe,signal)=>start(id,recipe,signal)}),
   defineTool({name:'continue_reference_painting',label:'Continuing reference painting',executionMode:'sequential',parameters:Type.Object({job_id:Type.String({pattern:'^[a-f0-9]{32}$'}),...offered},{additionalProperties:false}),
    description:'Resume a saved reference job in its original stage. Reconciles a pending chunk against Krita receipts before painting, checks reference/plan identity and canvas revision, and preserves one layer per refinement pass. Paints all remaining passes (coarse, fine, focal) in one call; it returns early only if painting was stopped. Unknown/partial native outcomes require recovery and are never blindly repainted.',

@@ -6,8 +6,10 @@ disable-model-invocation: true
 
 # Paint one material at a time
 
-Compare the canvas and goal for stroke scale, direction and gaps where the ground shows through. Choose one surface that still reads as uniform dabs.
+Compare the whole surface with the goal for direction, scale and gaps. Use repaint_surface for skin, hair, fabric, foliage, water, clouds, stone, metal or architecture. Give the preset and editable region. Exclude protected details. Use inside_shape when available and follow_form on curves. Preserve local values.
 
-Use repaint_surface for skin, hair, fabric, foliage, water, clouds, stone, metal or architecture. Observe the entire surface first. Give the preset and region. Let Toska measure feature widths and choose the brush scale unless the artist specified one. Check the returned size and density cap. Use paint_recipe for other materials or an exact stroke count. Reserve sparse typed marks for isolated corrections. Clip the region to editable paint, exclude protected details and use inside_shape when available. Use follow_form over curved volumes. Vary length, size and opacity within the material’s range. Choose close local colours so overlapping strokes preserve the value pattern.
+Let Toska size the brush unless the artist specified a size. If calibration.constrained warns of unresolved bristles, try a simpler tip where permitted. Use mark_scale mass for broad planes, form for turns and accent for focal marks. Use paint_recipe for other materials.
 
-Inspect each surface separately in the returned preview. Check for repeated rows, spill and lost landmarks. Step back to confirm the material reads without competing with the focus.
+Start with material defaults. Adjust wet_pickup for starting canvas colour, depletion for fading paint, dry_brush for skips and broken_color for warm and cool variation.
+
+Check deposit for local changes. Inspect the full preview for rows, spill and lost landmarks before repeating a pass. Preserve intentional softness.

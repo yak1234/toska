@@ -397,3 +397,18 @@ test('an artist-named kept feature outranks generic detail, skipping protected a
  const cells=features.map(({bounds},i)=>({rect:bounds,lost_edges:i===1?2:5,edges:5,score:12,light_delta:0}));
  assert.deepEqual(studyInspection(4,cells,protectedAreas,focal).regions[0].rect,features[1].bounds);
 });
+
+test('automatic edge recovery defaults to missing boundaries and does not repaint unaffected tones',async t=>{
+ const {runtime,tool,of}=await setup(t,{scores:{'0,0':20,'512,0':16}});
+ runtime.currentMove={edge_recovery:true};
+ const native=runtime.callNative.bind(runtime);
+ runtime.callNative=async(...args)=>{
+   const r=await native(...args);
+   for(const c of r.cells??[])c.lost_edges=c.rect[0]===512 ? 6 : 0;
+   return r;
+ };
+ const result=report(await tool.execute('detail',{}));
+ assert.equal(result.focus,'lost_edges');
+ assert.deepEqual(of('finish').flatMap(c=>c.squares),['512,0']);
+ assert.equal(of('area_accents').length,0);
+});

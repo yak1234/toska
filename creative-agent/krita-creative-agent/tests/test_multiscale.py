@@ -92,3 +92,18 @@ class MultiscaleTests(unittest.TestCase):
         with patch.object(multiscale, 'MAX_PIXELS', 10):
             self.assertEqual(self.op()['status'], 'unavailable')
             self.assertEqual(self.h.restored, 0)
+
+    def test_brush_inspection_reads_only_the_requested_tile_and_keeps_stage_baseline(self):
+        stage = self.op()
+        self.h.canvas[10, 1000, 1] = 65
+        reads = []
+        original = self.h._area_reader
+        def reader(*args):
+            read, done = original(*args)
+            return lambda box: (reads.append(box), read(box))[1], done
+        self.h._area_reader = reader
+        detail = self.op(regions=[[995, 10, 10, 10]], retain=False)
+        self.assertEqual(reads, [[744, 0, 512, 512]])
+        tile = cv2.imdecode(np.frombuffer(base64.b64decode(detail['tiles'][0]['png']), np.uint8), -1)
+        self.assertEqual(tile[10, 256, 1], 65)
+        self.assertEqual(self.op(stage['token'])['change']['significant_pixels'], 1)

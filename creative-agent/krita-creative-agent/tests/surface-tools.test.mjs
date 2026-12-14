@@ -116,3 +116,54 @@ test('approved studies use measured sizes even when the painter fills optional k
  assert.deepEqual(fixed.details.surface.size,args.size);
  assert.equal(fixed.details.surface.scale_source,'artist');
 });
+
+test('surface gestures reach the pass and retain explicit paint handling with immutable evidence', async t=>{
+ const {runtime,calls,surface}=await harness(t);
+ const opts={...request,dry_brush:.5,wet_pickup:.25,depletion:.6,broken_color:.3,mark_scale:'accent'};
+ const {details}=await surface.execute('touch',opts);
+ assert.ok(calls[0].args.strokes.every(s=>s.tilt?.length && s.time_ms.at(-1)>0 && s.rotation.length===s.speed.length));
+ assert.equal(details.surface.handling.wet_pickup,.25);
+ assert.equal(details.surface.mark_scale,'accent');
+ assert.equal(details.surface.style_source,'canvas');
+ assert.equal(details.surface.local_style.spacing_px,null);
+ assert.equal(details.surface.deposit,undefined);
+ await assert.rejects(surface.execute('bad',{...opts,depletion:1.01}));
+ const mass=await surface.execute('mass',{...opts,mark_scale:'mass'});
+ assert.ok(mass.details.surface.size[1]>details.surface.size[1]);
+});
+
+test('calibration resolves bristles on broad surfaces while respecting narrow features and artist size',()=>{
+ const args={...request,preset:'f) Bristles-1 Details',material:'hair'};
+ const broad=planSurface(pixels(),region,args);
+ assert.ok(broad.recipe.size[0]>=24);
+ const fine=planSurface(pixels(4),region,args);
+ assert.ok(fine.recipe.size[1]<16);
+ assert.ok(fine.surface.calibration.constrained);
+ assert.deepEqual(planSurface(pixels(),region,{...args,size:[2,3]}).recipe.size,[2,3]);
+});
+
+test('each native brush sample survives replay without re-reading a changed canvas',async t=>{
+ const {runtime,surface}=await harness(t);
+ const {encodeRgba}=await import('../src/shapes/png.ts');
+ const original=runtime.callNative;
+ let reads=0;
+ Object.assign(runtime.decisionObservation,{brush_tiles:true,document_id:'study',revision:'before'});
+ runtime.currentMove={brush_tiles:true};
+ runtime.callNative=async(op,args,id)=>{
+   if(op==='inspect_multiscale'){
+     assert.equal(args.retain,false);
+     const data=Buffer.alloc(16*16*4,255);
+     if(reads++) data[28]=100;
+     return {status:'ok',tiles:[{rect:[600,400,16,16],png:encodeRgba({width:16,height:16,data}).toString('base64')}]};
+   }
+   const out=await original(op,args,id);
+   if(op==='paint_pass') runtime.decisionObservation.revision='after';
+   return out;
+ };
+ const {details}=await surface.execute('native',request);
+ assert.equal(details.surface.deposit.significant_pixels,1);
+ assert.equal(runtime.currentMove.brush_passes[0].deposit.sample_pixels,256);
+ assert.deepEqual((await surface.execute('native',request)).details.surface.deposit,details.surface.deposit);
+ assert.equal(reads,2);
+ assert.equal(runtime.currentMove.brush_passes.length,1);
+});

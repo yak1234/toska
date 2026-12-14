@@ -80,7 +80,10 @@ def inspect(host, doc, session, params):
             return {'status': 'stale'}
     else:
         previous = None
-    session.pop('_multiscale', None)
+    # A non-retaining look inside a brush pass must leave the stage's baseline intact.
+    sample = not previous and params.get('retain') is False
+    if not sample:
+        session.pop('_multiscale', None)
     if w*h > MAX_PIXELS or doc.colorModel() != 'RGBA' or doc.colorDepth() != 'U8':
         return {'status': 'unavailable'}
     if params['expected_revision'] != host._creative_revision(doc):
@@ -97,6 +100,9 @@ def inspect(host, doc, session, params):
                 crops.append(crop)
     read, done = host._area_reader(doc, session)
     try:
+        if sample:
+            tiles = [{'rect': r, 'png': _png(read(r), [0, 0, r[2], r[3]])} for r in crops]
+            return {'status': 'ok', 'token': uuid.uuid4().hex, 'tiles': tiles}
         current = read([0, 0, w, h])
     finally:
         done()

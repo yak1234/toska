@@ -3,6 +3,7 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { Value } from 'typebox/value';
+import { minimumBrushSize, brushFootprint } from './brush-footprints.ts';
 import { recipeSchema } from './stroke-generator.mjs';
 import { recipeExecutor } from './recipe-tool.mjs';
 import { passShape, viewPixels } from './shapes/use.ts';
@@ -22,8 +23,14 @@ const materials = {
 };
 
 const p = recipeSchema.properties;
+const strength=description=>Type.Optional(Type.Number({minimum:0,maximum:1,description}));
 const surfaceSchema = Type.Object({
   name:p.name, preset:p.preset, region:p.region, panel:p.panel, inside_shape:p.inside_shape, clip_to:p.clip_to,
+  mark_scale:Type.Optional(Type.Union([Type.Literal('mass'),Type.Literal('form'),Type.Literal('accent')])),
+  broken_color:strength('Alternate adjacent warm and cool notes.'),
+  depletion:strength('Let pigment fade along longer marks.'),
+  wet_pickup:strength('Take up local paint from the canvas under the beginning of each stroke.'),
+  dry_brush:strength('Vary pressure and reduce flow for broken dry marks.'),
   material:Type.Union(Object.keys(materials).map(k=>Type.Literal(k))),
   density:Type.Optional(Type.Number({minimum:.1,maximum:2,description:'Coverage multiplier. Defaults to 1, capped at 2048 curves.'})),
   palette:Type.Optional(p.palette), size:Type.Optional(p.size), direction:Type.Optional(p.direction), seed:Type.Optional(p.seed),
@@ -66,21 +73,38 @@ function spacing({width,height,data}, view, region) {
 
 export function planSurface(pixels, view, args) {
   if (!Value.Check(surfaceSchema,args)) throw new Error('Invalid surface material, region or brush parameters.');
-  const {material,density=1,...options}=args;
+  const {material,density=1,mark_scale='form',wet_pickup,dry_brush,broken_color,depletion,...options}=args;
+  const handling={kind:material,wet_pickup:wet_pickup??(['skin','clouds'].includes(material) ? .35:.08),
+    dry_brush:dry_brush??(['stone','foliage','fabric'].includes(material) ? .32:0),
+    broken_color:broken_color??(['water','foliage','stone'].includes(material) ? .5:.18),
+    depletion:depletion??(material==='metal' ? .1 : .28)};
   const profile=materials[/** @type {keyof typeof materials} */ (material)], [, ,w,h]=args.region, side=Math.min(w,h);
   const feature=spacing(pixels,view,args.region);
-  const width=Math.max(1, Math.min(side*profile.width, feature===null ? Infinity : feature*.32, 256));
-  const size=args.size ?? [Math.max(1,.66*width), Math.max(1,1.34*width)];
+  const scale=mark_scale==='mass' ? 1.8 : mark_scale==='accent' ? .55 : 1;
+  const width=Math.max(1, Math.min(side*profile.width*scale, feature===null ? Infinity : feature*.32, 256));
+  // Swatches measure a preset at nominal pressure. A bristle's interior streaks
+  // are less important than keeping narrow forms and a requested detail intact.
+  const minimum=minimumBrushSize(args.preset);
+  const room=Math.max(1,Math.min(side*(mark_scale==='accent' ? .08 : .22),feature===null ? Infinity : feature*.62));
+  const floor=minimum===null ? 1 : Math.min(room,minimum);
+  const low=Math.max(floor,.66*width);
+  const high=Math.max(low,Math.min(room,Math.max(1.34*width,1.3*floor)));
+  const size=args.size ?? [low,high];
   const mean=(size[0]+size[1])/2;
   const length=Math.max(2,Math.min(Math.max(w,h)*.34,mean*profile.length));
   const lengths=args.length ?? [length*.55,length*1.45];
-  const requested=Math.ceil(.62*density*w*h/(mean*((lengths[0]+lengths[1])/2)));
+  const footprint=brushFootprint(args.preset,mean);
+  const calibration=footprint ? {minimum_px:minimum,constrained:minimum!==null && size[1]<minimum,swatch:footprint} : undefined;
+  // A sparse tip lays less ink than its nominal width. Bound the correction
+  // because a horizontal test line is only an estimate for a moving brush.
+  const ink=footprint ? mean*Math.max(.5,Math.min(1,footprint.ink/footprint.size)) : mean;
+  const requested=Math.ceil(.62*density*w*h/(ink*((lengths[0]+lengths[1])/2)));
   const stroke_count=Math.min(2048,requested);
   // form reads the placed goal or canvas at each individual stroke. A recipe still needs a valid palette.
   const recipe={seed:1, direction:profile.direction, pressure:profile.pressure, opacity:profile.opacity,
     irregularity:profile.irregularity, colour_from:args.palette?'palette':'form', palette:args.palette??['#808080'],
     length:lengths, size, stroke_count, ...options};
-  return {recipe, surface:{material,feature_width_px:feature,size,length:lengths,direction:recipe.direction,
+  return {recipe, surface:{material,mark_scale,handling,...(calibration ? {calibration} : {}),feature_width_px:feature,size,length:lengths,direction:recipe.direction,
     density,stroke_count,capped:requested>stroke_count}};
 }
 
@@ -106,7 +130,7 @@ async function adaptivePlan(runtime,args) {
 export function surfaceTools(runtime,executePass,executeRelight) {
   const surface=defineTool({
     name:'repaint_surface',label:'Painting a material',executionMode:'sequential',parameters:surfaceSchema,
-    description:'Paint one surface in the last view with native brush curves. Choose a material and preset. Measures feature spacing in the region [x,y,w,h] and adapts brush size, direction and density. Uses local goal or canvas colours unless given a palette. Omit size and length in automatic stages unless the artist specified brush scale. Optional size, length and opacity are [min,max]. Use inside_shape for a silhouette. Inspect each surface before the next.',
+    description:'Paint one surface in the last view with native brush curves. Choose a material and preset. Measures feature spacing in the region [x,y,w,h] and adapts brush size, direction and density. Uses local goal or canvas colours unless given a palette. Use mark_scale mass for broad planes, form for modelling or accent for detail. Check deposit in the sampled tile before repeating a pass. Omit size and length in automatic stages unless the artist specified brush scale. Optional size, length and opacity are [min,max]. Use inside_shape for a silhouette. Inspect each surface before the next.',
     execute:recipeExecutor(runtime,executePass,adaptivePlan),
   });
   const light=defineTool({

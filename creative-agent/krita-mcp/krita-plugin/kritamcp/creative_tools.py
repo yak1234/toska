@@ -605,6 +605,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             # guides: false is the painting as Luna and the review judge it, without the agent's guide lines.
             observation = self._feature_observation(doc, self._creative_observe(doc, session, params.get('region'), **self._creative_guides_flag(params)))
             observation['multiscale'] = True
+            observation['brush_tiles'] = True
             if 'inspect' in params:
                 from .native_perception import inspect_masks
                 observation['inspection'] = inspect_masks(doc, params['inspect'])

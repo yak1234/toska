@@ -96,7 +96,7 @@ const refineSchema = Type.Object({
 export type RefineArgs = Static<typeof refineSchema>;
 
 export type RefineRuntime = {
-  currentMove?: {intent?:string; request?:string};
+  currentMove?: {edge_recovery?:boolean; intent?:string; request?:string};
   study: { directory: string };
   decisionObservation?: unknown;
   emit(event: Record<string, unknown>): void;
@@ -260,7 +260,7 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
       if (first) throw new Error(first);
       const spec: GoalSpec = await goalSpec(goal);
       // The architecture's grain in the form strokes (goal 6); one that cannot be had never stops the refine.
-      const focused = args.focus === 'lost_edges';
+      const focused = args.focus === 'lost_edges' || (args.area === undefined && runtime.currentMove?.edge_recovery === true);
       const focal = focused ? focalRegions(seen, runtime.currentMove?.intent ?? runtime.currentMove?.request) : [];
       const grain = focused ? null : await runtime.refineGrain?.().catch(() => null) ?? null;
       const dab = focused ? null : await runtime.refineDabs?.().catch(() => null) ?? null;          // goal 9: the goal's own dabs, likewise
@@ -397,7 +397,7 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
       const view = await runtime.callNative('observe', {}).catch(() => null);
       if (view) runtime.decisionObservation = view;
       const soft = last.filter(c => (softness.get(grid(c.rect)) ?? 0) >= SOFT_REGION && c.score > DONE_SCORE).length;
-      const report = { applied, ...(focused ? {focus:args.focus} : {}), converged, rounds, regions: rounds.reduce((n, r) => n + r.regions.length, 0), strokes, left_above: above, done_score: DONE_SCORE, ms: Date.now() - started,
+      const report = { applied, ...(focused ? {focus:'lost_edges'} : {}), converged, rounds, regions: rounds.reduce((n, r) => n + r.regions.length, 0), strokes, left_above: above, done_score: DONE_SCORE, ms: Date.now() - started,
         stalled: stalled.size, soft, ...(touchUp ? { touch_up: true } : {}), layers_removed: removed, ...(flattenErrors.length ? { flatten_errors: flattenErrors } : {}),
         ...(ended ? { ended } : {}), message, next: 'Look at the canvas; tell the artist what changed and what is left.' };
       return { content: [json(report)], details: { ...(view ?? {}), refine: report } };

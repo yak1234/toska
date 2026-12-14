@@ -62,7 +62,60 @@ const inside=(x,y,r)=>x>=r[0]&&y>=r[1]&&x<r[0]+r[2]&&y<r[1]+r[3];
 // to know how much of a dab lands on earlier dabs of its own pass.
 export const DAB_WIDTH=1.5,DAB_HALF_LENGTH=.21,DAB_JITTER=.44;
 function random(seed){let a=seed>>>0;return()=>{a+=0x6D2B79F5;let t=a;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296;};}
-export function generateReferencePlan(recipe,image,canvas){
+// Width and half-length in grid steps. Broad strokes carry the large colour masses.
+// The finer strokes are lighter in quiet areas so the first pass remains visible.
+export const STUDY_LAYOUTS=[
+ {width:1.6,halfLength:1.65,jitter:DAB_JITTER},
+ {width:1.15,halfLength:1.1,jitter:DAB_JITTER},
+ {width:.85,halfLength:.65,jitter:DAB_JITTER},
+];
+
+// Estimate a tangent from the RGB and alpha gradients at this brush scale. Working
+// at the seeds avoids allocating a full gradient image for sharpened references.
+function studyMark(image,region,x,y,step,stage,rand){
+ const [left,top,w,h]=region,right=left+w,bottom=top+h,data=image.data;
+ const at=(u,v)=>4*(Math.max(top,Math.min(bottom-1,Math.floor(v)))*image.width+Math.max(left,Math.min(right-1,Math.floor(u))));
+ const radius=Math.max(1,.8*step),a=at(x-radius,y),b=at(x+radius,y),c=at(x,y-radius),d=at(x,y+radius);
+ const channel=(i,k)=>k===3?data[i+3]:data[i+k]*data[i+3]/255;
+ let xx=0,xy=0,yy=0;
+ for(let k=0;k<4;k++){
+  const gx=channel(b,k)-channel(a,k),gy=channel(d,k)-channel(c,k);
+  xx+=gx*gx;xy+=gx*gy;yy+=gy*gy;
+ }
+ const contrast=Math.min(1,Math.sqrt(xx+yy)/90);
+ // Quiet passages share a gently changing direction instead of independent random angles.
+ const angle=contrast>.09 ? .5*Math.atan2(2*xy,xx-yy)+Math.PI/2:
+  .45*Math.sin(x/(8*step))+.32*Math.cos(y/(6*step))+.16*(rand()-.5);
+ const ux=Math.cos(angle),uy=Math.sin(angle),layout=STUDY_LAYOUTS[stage];
+ const width=layout.width*(1-.38*contrast)*(.9+.2*rand());
+ let reach=layout.halfLength*step*(1-.34*contrast)*(.84+.32*rand());
+ // Stop symmetrically before a corner, silhouette or focal boundary. The midpoint
+ // remains the original sample for the mixing solver and area mask.
+ const centre=at(x,y);
+ const crosses=dist=>{
+  const u=x+ux*dist,v=y+uy*dist;
+  if(u<left||u>=right||v<top||v>=bottom)return true;
+  const j=at(u,v);
+  for(let k=0;k<4;k++)if(Math.abs(channel(j,k)-channel(centre,k))>48)return true;
+  return false;
+ };
+ for(let i=1;i<=4;i++){
+  const dist=reach*i/4;
+  if(!crosses(dist)&&!crosses(-dist))continue;
+  // The first probe may already be outside. Back off to a short mark
+  // instead of collapsing the segment to a point.
+  if(i>1)reach=reach*(i-1)/4;
+  else{
+   reach=dist/2;
+   while(reach>.001&&(crosses(reach)||crosses(-reach)))reach/=2;
+  }
+  break;
+ }
+ return {dx:ux*reach,dy:uy*reach,width,opacity:stage===1 ? .45+.55*contrast:1,
+  rgb:contrast>.3&&data[centre+3]?[data[centre],data[centre+1],data[centre+2]]:null};
+}
+
+export function generateReferencePlan(recipe,image,canvas,{directional=false}={}){
  if(!Value.Check(referenceSchema,recipe))throw new Error('Invalid reference recipe. Use source/target rectangles and three decreasing sampling steps.');
  if(!canvas||!Number.isInteger(canvas.width)||!Number.isInteger(canvas.height)||!rectInside(recipe.target,canvas.width,canvas.height))throw new Error('Target must fit the observed canvas.');
  if(!Number.isInteger(image.width)||!Number.isInteger(image.height)||image.width*image.height>REFERENCE_PIXELS||image.data.length!==image.width*image.height*4)throw new Error('Invalid decoded reference.');
@@ -82,6 +135,8 @@ export function generateReferencePlan(recipe,image,canvas){
  for(let stage=0;stage<3;stage++){
   if(stage===2&&!recipe.focal_regions?.length)break;
   const step=steps[stage],rand=random((recipe.seed??714)+stage),strokes=[],seen=new Set();
+  // A separate stream keeps the original jitter and sampling sequence intact.
+  const variation=random((recipe.seed??714)+stage+3);
   const regions=stage===2?recipe.focal_regions:[recipe.source];
   for(const region of regions)for(let y=region[1]+step/2;y<region[1]+region[3];y+=step)for(let x=region[0]+step/2;x<region[0]+region[2];x+=step){
    // Deduplicate overlapping focal rectangles, without painting outside them.
@@ -91,15 +146,18 @@ export function generateReferencePlan(recipe,image,canvas){
    const {rgb,alpha}=sample(px,py,stage===2?0:Math.max(1,Math.floor(step*.38)));if(alpha<.01)continue;
    const radius=Math.max(1,Math.floor(step*.38)),gx=luminance(px+radius,py)-luminance(px-radius,py),gy=luminance(px,py+radius)-luminance(px,py-radius);
    const angle=Math.abs(gx)+Math.abs(gy)>3?Math.atan2(gy,gx)+Math.PI/2:rand()*Math.PI;
-   const dx=Math.cos(angle)*step*DAB_HALF_LENGTH,dy=Math.sin(angle)*step*DAB_HALF_LENGTH;
+   const mark=directional?studyMark(image,region,px,py,step,stage,variation):null;
+   const dx=mark?.dx??Math.cos(angle)*step*DAB_HALF_LENGTH,dy=mark?.dy??Math.sin(angle)*step*DAB_HALF_LENGTH;
    const point=(x,y)=>[Math.max(tx,Math.min(tx+tw,tx+(x-sx)*scale)),Math.max(ty,Math.min(ty+th,ty+(y-sy)*scale))];
    const a=point(px-dx,py-dy),b=point(px+dx,py+dy);
    const d=edgeDistance((a[0]+b[0])/2,(a[1]+b[1])/2);
-   let opacity=alpha;
+   let opacity=alpha*(mark?.opacity??1);
    if(d<band){const t=Math.min(1,d/band*(.75+.5*rand()));opacity*=t*t*(3-2*t);if(opacity<.02)continue;}
-   strokes.push({start:a,segments:[[...a,...b,...b]],size:Math.max(1,step*scale*DAB_WIDTH),opacity,flow:1,color:'#'+rgb.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('')});
+   strokes.push({start:a,segments:[[...a,...b,...b]],size:Math.max(1,step*scale*(mark?.width??DAB_WIDTH)),opacity,flow:1,color:hex(mark?.rgb??rgb)});
   }
   for(let i=strokes.length-1;i>0;i--){const j=Math.floor(rand()*(i+1));[strokes[i],strokes[j]]=[strokes[j],strokes[i]];}
+  // Narrow contour marks land last so broad sweeps cannot bury the edges.
+  if(directional)strokes.sort((a,b)=>b.size-a.size);
   if(strokes.length)passes.push({name:['Coarse coverage','Fine detail','Focal refinement'][stage],step,strokes});
  }
  if(!passes.length)throw new Error('Reference region is transparent; no paint is needed.');

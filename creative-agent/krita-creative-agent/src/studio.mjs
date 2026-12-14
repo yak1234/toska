@@ -5254,6 +5254,8 @@ export class StudioRuntime extends PaintingRuntime {
       if (!underpainted || !goal) return '';
       const map = await this.callNative('refine_map',{goal:await goalSpec(goal),cell:refineSide(canvas),soft:true});
       move.study_inspection = studyInspection(stage,map.cells,canvas.protected_areas ?? [],focalRegions(canvas,move.intent ?? move.request));
+      if (this.goal.run_stages && (stage===1 || stage===4) && move.study_inspection.regions.length)
+        move.edge_recovery=true;
     } catch {
       move.study_inspection = {unavailable:true};
       return '\nNative study comparison unavailable. Inspect the canvas visually.\n';
@@ -5270,6 +5272,7 @@ export class StudioRuntime extends PaintingRuntime {
       move.review?.findings?.length || move.luna_stopped || this.goal.question);
     move.skill_execution = finishSkills(move.skill_execution,completion.status,blocked,completion.techniqueProbability);
     const output = {move:move.number,stage:stageSkills[stage] ?? null,...move.skill_execution,completion,
+      ...(move.brush_passes ? {brush_passes:move.brush_passes} : {}),
       ...(move.study_inspection ? {study_inspection:move.study_inspection} : {}), prefer_recipe:!!move.prefer_recipe, mode:this.lunaMode()};
     this.diagnostics?.record({type:'skill_execution',...output});
     try {
@@ -5365,6 +5368,7 @@ export class StudioRuntime extends PaintingRuntime {
       this.clearUncertainNotice('Painting.');
       this.selectTools('agent');
       let canvas = await this.callNative('observe');
+      if (canvas.brush_tiles) move.brush_tiles = true;
       this.decisionObservation = canvas; this.lastObservation = canvas; this.publish();
       await this.effectMoveStarts(move, previousMove, canvas, effectRequest);
       this.closeups.startRun(); await this.closeups.refresh();   // new or changed close-ups are aligned before the painter plans

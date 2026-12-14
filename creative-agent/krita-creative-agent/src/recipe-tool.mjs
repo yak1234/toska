@@ -8,12 +8,13 @@ import { Value } from 'typebox/value';
 import { GENERATOR_VERSION, recipeSchema } from './stroke-generator.mjs';
 import { gestureStrokes, directionField, maskInside } from './gesture-strokes.ts';
 import { passShape, viewPixels } from './shapes/use.ts';
+import { brushTile, localStyle, measureMarks } from './mark-feedback.mjs';
 import { decodePlane } from './shapes/png.ts';
 
 // What the generator may read about the place (gesture-strokes.ts GestureContext): the element's shape when the recipe
 // names one (else the artist's Paint only here area), and, for follow_form or colour_from form, the direction field and
 // colours of the goal image where it sits on the canvas, else of the canvas the painter last saw.
-async function gestureContext(runtime, recipe, canvas) {
+async function gestureContext(runtime, recipe, canvas, surface) {
   /** @type {import('./gesture-strokes.ts').GestureContext} */ const context = {};
   /** @type {Record<string, any>} */ const report = {};
   let shape = null;
@@ -23,7 +24,7 @@ async function gestureContext(runtime, recipe, canvas) {
     context.inside = maskInside(decodePlane(await readFile(shape.mask_path), { width: w, height: h }), shape.bounds);
     report.inside = 'shape';
   }
-  if (recipe.direction === 'follow_form' || recipe.colour_from === 'form') {
+  if (surface || recipe.direction === 'follow_form' || recipe.colour_from === 'form') {
     const cache = { callNative: (op, params) => runtime.callNative(op, params), canvasPixels: null };
     const placed = runtime.finishGoal ? (await runtime.finishGoal(canvas).catch(() => null))?.goal ?? null : null;
     let field = null;
@@ -34,11 +35,33 @@ async function gestureContext(runtime, recipe, canvas) {
       if (field && field.coverage >= 0.5) report.form_from = 'goal image'; else field = null;
     }
     const seen = runtime.decisionObservation, path = seen?.unguided_path ?? seen?.image_path;
-    if (!field && typeof path === 'string') {
+    if ((!field || surface) && typeof path === 'string') {
       const { pixels } = await viewPixels(runtime, path);
       const target = Array.isArray(seen.region) && seen.region.length === 4 ? seen.region.map(Number) : [0, 0, canvas.width, canvas.height];
-      field = directionField(pixels, { source: [0, 0, pixels.width, pixels.height], target }, recipe.region);
-      if (field) report.form_from = 'canvas';
+      if (!field) {
+        field = directionField(pixels, { source: [0, 0, pixels.width, pixels.height], target }, recipe.region);
+        if (field) report.form_from = 'canvas';
+      }
+      if (surface) context.canvasColour=(x,y)=>{
+        const col=Math.floor((x-target[0])*pixels.width/target[2]),row=Math.floor((y-target[1])*pixels.height/target[3]);
+        if(col<0||row<0||col>=pixels.width||row>=pixels.height)return null;
+        const at=4*(row*pixels.width+col), d=pixels.data;
+        return d[at+3] ? [d[at],d[at+1],d[at+2]] : null;
+      };
+    }
+    if (surface) {
+      context.material=surface.handling;
+      if (field) {
+        const style=localStyle(field,recipe.region);
+        surface.local_style=style;
+        surface.style_source=report.form_from;
+        // Texture influences the brush, never acceptance. Don't amplify noise from the underpainting.
+        if (report.form_from==='goal image') {
+          if (surface.auto_broken) surface.handling.broken_color=Math.min(.75,surface.handling.broken_color+style.texture*.8);
+          if (surface.auto_direction && style.coherence>.55 && style.spacing_px && recipe.direction==='random')
+            recipe.direction=surface.direction='follow_form';
+        }
+      }
     }
     if (field) { Object.assign(context, { flow: field.flow, edge: field.edge, colour: field.colour }); report.form_directed = Math.round(field.coherent * 100) / 100; }
   }
@@ -78,9 +101,11 @@ export function recipeExecutor(runtime,executePass,adapt=null) {
       }
       const {recipe,surface}=adapt?await adapt(runtime,input):{recipe:input,surface:null};
       if (adapt && !Value.Check(recipeSchema,recipe)) throw new Error('Invalid adaptive stroke recipe.');
-      const {context,shape,report}=await gestureContext(runtime,recipe,canvas);
+      if (surface) Object.assign(surface,{auto_broken:input.broken_color===undefined,auto_direction:input.direction===undefined});
+      const {context,shape,report}=await gestureContext(runtime,recipe,canvas,surface);
       signal?.throwIfAborted();
       const strokes=gestureStrokes(recipe,canvas,context);
+      const before=surface && strokes.length ? await brushTile(runtime,recipe.region) : null;
       // Inside a shape the plugin keeps the paint to the shape's own mask; a box would cut the strokes at its sides.
       const limit=shape?{inside_shape:{mask_path:shape.mask_path,bounds:shape.bounds}}:{region:recipe.region};
       /** @type {Record<string, any>} */
@@ -97,6 +122,15 @@ export function recipeExecutor(runtime,executePass,adapt=null) {
           record.chunks.push({operation_id:operationId,strokes:Math.min(256,strokes.length-offset),layer_id:last.details?.layer_id,checkpoint:last.details?.checkpoint});
           record.summary.completed_strokes+=Math.min(256,strokes.length-offset);record.summary.completed_chunks++;
           await persist(record);
+        }
+        if (surface && record.summary.completed_chunks) {
+          const after=before && !signal?.aborted ? await brushTile(runtime,recipe.region) : null;
+          const deposit=measureMarks(before,after,recipe.region);
+          if(deposit) surface.deposit=deposit;
+          if(runtime.currentMove) {
+            const log=runtime.currentMove.brush_passes ??= [];
+            if(log.length<32) log.push({...surface,preset:recipe.preset,region:recipe.region,executed:record.summary.completed_strokes});
+          }
         }
         record.status=record.summary.completed_strokes===strokes.length?'complete':'stopped';
         record.summary.status=record.status;record.summary.chunks=record.chunks;
