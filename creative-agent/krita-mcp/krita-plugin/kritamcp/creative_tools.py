@@ -39,6 +39,7 @@ from .finish_pass import FinishCraft
 from .texture_craft import TextureCraft
 from .snow_craft import SnowCraft
 from .effect_craft import EffectCraft
+from . import relight
 from .brushwork_pattern import BrushworkCraft
 from .brush_craft import BrushCraft
 from .area_compare import AreaCompare
@@ -102,7 +103,7 @@ def wait_for_krita(seconds):
 # later results and `save_status`. Actions after the copy stay unsaved. Without the helper, before the painting is its
 # own file, and at the end of a chat, the save is synchronous as before.
 # Pass kinds that add a new agent layer or mask.
-NEW_CONTRIBUTIONS = ('paint_pass', 'guide', 'create_layer', 'fill_region', 'apply_filter', 'colorize_flats', 'transform_layer', 'comic_page', 'letter', 'merge_passes', 'flatten_passes', 'krita_action', 'clone_layer', 'split_by_color', 'stamp', 'accents', 'finish', 'texture', 'snow', 'effect') + TOOL_OPERATIONS
+NEW_CONTRIBUTIONS = ('paint_pass', 'guide', 'create_layer', 'fill_region', 'apply_filter', 'colorize_flats', 'transform_layer', 'comic_page', 'letter', 'merge_passes', 'flatten_passes', 'krita_action', 'clone_layer', 'split_by_color', 'stamp', 'accents', 'finish', 'texture', 'snow', 'relight', 'effect') + TOOL_OPERATIONS
 CHECKPOINT_SECONDS = 180
 # Operations that paint as one fork stroke job: waited on by the job itself, never by Document.waitForDone.
 STROKE_JOBS = ('paint_pass', 'draw_guide')
@@ -555,6 +556,8 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             return {'error': 'The active document changed. Return to this study before continuing.', 'error_code': 'document_changed'}
         if doc.width() != session['width'] or doc.height() != session['height']:
             return {'error': 'Canvas dimensions changed. Review the plan before continuing.', 'error_code': 'canvas_changed'}
+        if operation == 'relight_preview':
+            return relight.preview(self, doc, session, params)
         if operation == 'checkpoint':
             fields(params, ())
             if self._creative_save_held(doc):
@@ -665,7 +668,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             self._creative_store_operations(session)
             return dict(self._creative_observe(doc, session), unresolved_operations=[],
                         committed_operation_count=self._creative_committed_count(session))
-        if operation not in ('paint_pass', 'adjust_layer', 'painting_toolbox', 'review_pass', 'create_layer', 'set_layer', 'fill_region', 'apply_filter', 'colorize_flats', 'transform_layer', 'comic_page', 'letter', 'merge_passes', 'flatten_passes', 'krita_action', 'clone_layer', 'split_by_color', 'stamp', 'accents', 'finish', 'texture', 'snow', 'effect', 'draw_guide') + TOOL_OPERATIONS:
+        if operation not in ('paint_pass', 'adjust_layer', 'painting_toolbox', 'review_pass', 'create_layer', 'set_layer', 'fill_region', 'apply_filter', 'colorize_flats', 'transform_layer', 'comic_page', 'letter', 'merge_passes', 'flatten_passes', 'krita_action', 'clone_layer', 'split_by_color', 'stamp', 'accents', 'finish', 'texture', 'snow', 'relight', 'effect', 'draw_guide') + TOOL_OPERATIONS:
             raise ValueError('Unsupported creative operation')
         self._guide_refuse_target(doc, session, operation, params)
         operation_id = text(request.get('operation_id'), 'operation_id', 100)
@@ -790,6 +793,8 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             self._texture_validate(doc, session, params)
         elif operation == 'snow':
             self._snow_validate(doc, session, params)
+        elif operation == 'relight':
+            lighting = relight.prepare(self, doc, session, params)
         elif operation == 'effect':
             self._effect_validate(doc, session, params)
         elif operation == 'draw_guide':
@@ -887,6 +892,8 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
                 result.update(self._texture_apply(doc, session, params, result))
             elif operation == 'snow':
                 result.update(self._snow_apply(doc, session, params, result))
+            elif operation == 'relight':
+                result.update(relight.apply(self, doc, session, params, lighting))
             elif operation == 'effect':
                 result.update(self._effect_apply(doc, session, params, result))
             elif operation == 'draw_guide':

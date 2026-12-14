@@ -9,10 +9,10 @@ export type Provenance = typeof PROVENANCES[number];
 
 const TRANSFER = new Set(['paint_from_reference', 'continue_reference_painting', 'paint_reference_edges', 'paint_reference_surface',
   'paint_finish', 'refine_to_goal', 'paint_accents', 'repaint_from_asset', 'paint_with_asset']);
-const FILTER = new Set(['apply_filter', 'adjust_layer', 'apply_effect', 'paint_effect', 'krita_action']);
+const FILTER = new Set(['apply_filter', 'adjust_layer', 'apply_effect', 'paint_effect', 'relight_region', 'krita_action']);
 const AUTHORED = new Set(['paint_pass', 'paint_contours', 'painting_toolbox', 'fill_region', 'bucket_fill', 'krita_gradient', 'enclose_and_fill',
   'smart_patch', 'colorize_flats', 'paint_snow', 'texture_architecture', 'letter', 'create_layer']);
-const BRUSH = new Set(['make_brush', 'paint_recipe', 'stamp_material']);
+const BRUSH = new Set(['make_brush', 'paint_recipe', 'repaint_surface', 'stamp_material']);
 
 type Args = Record<string, unknown> | null | undefined;
 const fromReference = (args: Args) => !!args && (typeof args.reference_id === 'string' || (typeof args.reference === 'object' && args.reference !== null) || typeof args.crop === 'object' && args.crop !== null);

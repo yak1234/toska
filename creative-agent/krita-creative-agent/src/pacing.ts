@@ -169,6 +169,8 @@ const REFERENCE_TOOLS = [...TRANSFER_TOOLS, 'paint_reference_edges', 'paint_refe
 function methodOf({ tool, args }: CallAction): string | null {
   if (listed(REFERENCE_TOOLS, tool)) return 'reference painting';
   if (tool === 'apply_filter') return SMOOTHING.test(args.filter ?? '') ? 'smoothing filter' : 'filter ' + String(args.filter ?? '');
+  if (tool === 'repaint_surface') return 'material brushwork';
+  if (tool === 'relight_region') return 'local lighting';
   if (tool === 'paint_recipe') return 'stroke recipe';
   return null;
 }

@@ -25,6 +25,7 @@ import { selectionTools, askForArea, areaMaskPath, loadAreaMask } from './paint-
 import { repaintTools } from './repaint-from-asset.ts';
 import { readFound } from './find-it.ts';
 import { canvasShape, checkPassLimits, passShape, shapeReport, shapeSchema, shapeTimings } from './shapes/use.ts';
+import { surfaceTools } from './surface-tools.mjs';
 import { recipeTool } from './recipe-tool.mjs';
 import { contourTool } from './contour-tool.mjs';
 import { brushCards, CATALOG, measuredModels, mixingModelCards } from './brush-catalog.mjs';
@@ -431,7 +432,8 @@ export function paintingTools(runtime) {
   // A pass may name a brush the painter made, as "<material>/<name>", where a preset goes (pass-brush.ts): wrapped last, so
   // the mixing policy above reads the brush's base preset. The library is read only for such a pass.
   withBrush(tools.find(t => t.name === 'paint_pass'), () => loadBrushes(libraryFolder(runtime)));
-  tools.push(recipeTool(runtime, tools.find(t=>t.name==='paint_pass').execute));
+  const executePass = tools.find(t=>t.name==='paint_pass').execute;
+  tools.push(recipeTool(runtime, executePass), ...surfaceTools(runtime, executePass, nativeExecute(runtime, 'relight')));
   tools.push(contourTool(runtime, tools.find(t=>t.name==='painting_toolbox').execute));
   tools.push(...referenceTools(runtime,tools.find(t=>t.name==='paint_pass').execute,tools.find(t=>t.name==='fill_region').execute));
   // Reference first (studio.mjs fillNudge): the painter's own fill_region, alone or in a batch, may be nudged toward the

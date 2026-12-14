@@ -27,7 +27,7 @@ function methodOf({ tool, args }: Action, canvas: Canvas): string[] {
     case 'clone_layer': return ['clone'];
     case 'krita_action': return ['action'];
     case 'observe_canvas': return ['look'];
-    case 'paint_pass': case 'paint_recipe': case 'paint_contours': case 'painting_toolbox': {
+    case 'paint_pass': case 'paint_recipe': case 'repaint_surface': case 'paint_contours': case 'painting_toolbox': {
       const mass = plain({ tool, args }) && area({ tool, args }) / (canvas.width * canvas.height) >= MASS_SHARE;
       return mass ? ['strokes', 'strokes_mass'] : ['strokes'];
     }

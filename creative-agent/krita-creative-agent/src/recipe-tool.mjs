@@ -35,7 +35,7 @@ async function gestureContext(runtime, recipe, canvas) {
     }
     const seen = runtime.decisionObservation, path = seen?.unguided_path ?? seen?.image_path;
     if (!field && typeof path === 'string') {
-      const { pixels } = await viewPixels(cache, path);
+      const { pixels } = await viewPixels(runtime, path);
       const target = Array.isArray(seen.region) && seen.region.length === 4 ? seen.region.map(Number) : [0, 0, canvas.width, canvas.height];
       field = directionField(pixels, { source: [0, 0, pixels.width, pixels.height], target }, recipe.region);
       if (field) report.form_from = 'canvas';
@@ -50,20 +50,21 @@ const FORM_SIDE = 2048;
 export function recipeTool(runtime,executePass) {
   return defineTool({name:'paint_recipe',label:'Painting generated strokes',executionMode:'sequential',parameters:recipeSchema,
     description:'Generate native brush curves locally from a compact recipe. Use for broad coverage, irregular scumbling and overlapping texture instead of writing hundreds of coordinates. Region is a rectangular clip (brush marks cannot cross it); irregularity 0 is ordered placement, 1 adds jitter, clumps, wander and cross-strokes. Direction is horizontal/vertical/diagonal/random, an angle in degrees, or follow_form: every stroke follows the form at its spot, which is what brushwork over a form needs (one direction word over a box reads as machine-made rows). inside_shape keeps the strokes to one element\u2019s own shape with a soft boundary. Length, angle, bend and spacing always vary a little, and every stroke has a pressure shape (taper by default). For brushwork over several areas (floor, wall, dress) send one paint_recipe call per area, not one batch of all: each area is then judged and kept on its own. Size, opacity and optional length are [min,max]; palette uses exactly the supplied colours. Seed makes the command plan repeatable. Runs saved, reversible paint_pass chunks of up to 256 curves; each chunk is a named layer, not an independent stage review. Stop prevents the next chunk. Returns the last canvas image and execution counts. Does not sample references automatically or guarantee a material effect; inspect the result.',
-    execute:async(id,recipe,signal)=>{
+    execute:recipeExecutor(runtime,executePass)});
+}
+
+// Replay against the artist's request before measuring a possibly changed canvas again.
+// The saved recipe and summary record the resolved material choices that actually ran.
+export function recipeExecutor(runtime,executePass,adapt=null) {
+  return async(id,input,signal)=>{
       signal?.throwIfAborted();
       if(runtime.mode!==undefined && (!isPaintingMode(runtime.mode) || runtime.executionPhase!=='agent'))throw new Error('Painting recipes are only available in active Agent execution.');
       if(runtime.cancelRequested || runtime.faulted)throw new Error('Painting is stopped or needs recovery.');
-      if(!Value.Check(recipeSchema,recipe))throw new Error('Invalid stroke recipe. Use the documented fields and numeric ranges.');
+      if(!adapt && !Value.Check(recipeSchema,input))throw new Error('Invalid stroke recipe. Use the documented fields and numeric ranges.');
       const canvas={width:Number(runtime.decisionObservation?.width),height:Number(runtime.decisionObservation?.height)};
       if(!(canvas.width>0&&canvas.height>0))throw new Error('Recipe region must fit the observed canvas.');
-      const {context,shape,report}=await gestureContext(runtime,recipe,canvas);
-      signal?.throwIfAborted();
-      const strokes=gestureStrokes(recipe,canvas,context);
-      // Inside a shape the plugin keeps the paint to the shape's own mask; a box would cut the strokes at its sides.
-      const limit=shape?{inside_shape:{mask_path:shape.mask_path,bounds:shape.bounds}}:{region:recipe.region};
       const key=createHash('sha256').update(id).digest('hex');
-      const fingerprint=createHash('sha256').update(JSON.stringify(recipe)).digest('hex');
+      const fingerprint=createHash('sha256').update(JSON.stringify(adapt ? {surface:input} : input)).digest('hex');
       const folder=join(runtime.study.directory,'recipes');await mkdir(folder,{recursive:true});
       const filename=join(folder,key+'.json');
       const persist=async record=>{await writeFile(filename+'.tmp',JSON.stringify(record)+'\n');await rename(filename+'.tmp',filename);};
@@ -75,8 +76,15 @@ export function recipeTool(runtime,executePass) {
         if(old.status==='running' || old.status==='failed')throw new Error('This recipe has an interrupted execution record. Inspect its native operation receipts before starting more paint.');
         return {content:[{type:'text',text:JSON.stringify({...old.summary,replayed:true})}],details:{...old.summary,replayed:true}};
       }
+      const {recipe,surface}=adapt?await adapt(runtime,input):{recipe:input,surface:null};
+      if (adapt && !Value.Check(recipeSchema,recipe)) throw new Error('Invalid adaptive stroke recipe.');
+      const {context,shape,report}=await gestureContext(runtime,recipe,canvas);
+      signal?.throwIfAborted();
+      const strokes=gestureStrokes(recipe,canvas,context);
+      // Inside a shape the plugin keeps the paint to the shape's own mask; a box would cut the strokes at its sides.
+      const limit=shape?{inside_shape:{mask_path:shape.mask_path,bounds:shape.bounds}}:{region:recipe.region};
       /** @type {Record<string, any>} */
-      const record={version:GENERATOR_VERSION,fingerprint,recipe,canvas:{width:runtime.decisionObservation.width,height:runtime.decisionObservation.height},status:'running',chunks:[],summary:{requested_strokes:strokes.length,completed_strokes:0,completed_chunks:0,recipe_file:filename,...report}};
+      const record={version:GENERATOR_VERSION,fingerprint,recipe,canvas:{width:runtime.decisionObservation.width,height:runtime.decisionObservation.height},status:'running',chunks:[],summary:{requested_strokes:strokes.length,completed_strokes:0,completed_chunks:0,recipe_file:filename,...report,...(surface?{surface}:{})}};
       await persist(record);
       let last;
       try {
@@ -99,5 +107,5 @@ export function recipeTool(runtime,executePass) {
         throw error;
       }
       return {content:[{type:'text',text:JSON.stringify(record.summary)},...(last?.content??[]).filter(c=>c.type==='image')],details:record.summary};
-    }});
+    };
 }
