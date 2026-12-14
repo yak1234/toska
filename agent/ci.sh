@@ -5,14 +5,22 @@
 #                            agent/ci-tests.txt through agent/run-tests.sh (needs a build: agent/build-macos.sh --tests)
 #   agent/ci.sh --no-cpp     only the first group (no build needed)
 #   agent/ci.sh --only-cpp   only the C++ programs
+#   agent/ci.sh --plugin or --companion   one half of --no-cpp for parallel Linux jobs
 #
 # Exits 0 only when every group passed. Each group prints one verdict line; details are printed for failures only.
 # Python runs through uv (the system python has no PyQt); JS needs `npm ci` once in creative-agent/krita-creative-agent.
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 agent="$root/creative-agent/krita-creative-agent"
-cpp=1; plain=1
-case "${1:-}" in --no-cpp) cpp=0 ;; --only-cpp) plain=0 ;; "") ;; *) sed -n 2,9p "$0"; exit 2 ;; esac
+cpp=1; plugin=1; companion=1
+case "${1:-}" in
+    --no-cpp) cpp=0 ;;
+    --only-cpp) plugin=0; companion=0 ;;
+    --plugin) cpp=0; companion=0 ;;
+    --companion) cpp=0; plugin=0 ;;
+    "") ;;
+    *) sed -n 2,9p "$0"; exit 2 ;;
+esac
 failed=0
 log="$(mktemp "${TMPDIR:-/tmp}/ci.XXXXXX")"; trap 'rm -f "$log"' EXIT
 
@@ -22,7 +30,7 @@ group() {                                                 # group NAME COMMAND..
     if "$@" > "$log" 2>&1; then echo "PASS   $name"; else echo "FAIL   $name"; grep -E '^[[:space:]]*not ok |^(FAIL|ERROR): ' "$log" | head -20; tail -40 "$log"; failed=1; fi
 }
 
-if [ "$plain" = 1 ]; then
+if [ "$plugin" = 1 ]; then
     cd "$agent" || exit 1
     # Python: pass on "OK" in the last lines (unittest exits non-zero on failure, so the exit code is enough).
     group "plugin Python suite" uv run -q --with pyqt5 --with pillow --with numpy --with httpx --with opencv-python-headless \
@@ -32,6 +40,9 @@ if [ "$plain" = 1 ]; then
     group "panel UI scripts" sh -c 'uv run -q --with pyqt5 python tests/ui_panel_layout.py && uv run -q --with pyqt6 python tests/ui_panel_layout.py && uv run -q --with pyqt5 python tests/ui_panel_tabs.py && uv run -q --with pyqt6 python tests/ui_panel_tabs.py && uv run -q --with pyqt5 python tests/ui_panel_no_document.py && uv run -q --with pyqt5 python tests/ui_panel_features.py && uv run -q --with pyqt6 python tests/ui_panel_features.py && uv run -q --with pyqt5 python tests/ui_smoke.py && uv run -q --with pyqt5 python tests/ui_panel_folder.py && uv run -q --with pyqt6 python tests/ui_panel_folder.py && uv run -q --with pyqt5 python tests/ui_panel_plan_steps.py && uv run -q --with pyqt6 python tests/ui_panel_plan_steps.py && uv run -q --with pyqt5 python tests/ui_panel_auto_approve.py && uv run -q --with pyqt6 python tests/ui_panel_auto_approve.py && uv run -q --with pyqt5 python tests/ui_panel_paint_only_here.py && uv run -q --with pyqt6 python tests/ui_panel_paint_only_here.py && uv run -q --with pyqt5 python tests/ui_panel_canvas_reference.py && uv run -q --with pyqt6 python tests/ui_panel_canvas_reference.py && uv run -q --with pyqt5 python tests/ui_panel_custom_effects.py && uv run -q --with pyqt6 python tests/ui_panel_custom_effects.py && uv run -q --with pyqt5 python tests/ui_panel_creative_direction.py && uv run -q --with pyqt6 python tests/ui_panel_creative_direction.py'
     # The layout blob is a Qt 6 saveState: test it under PyQt6 too (the suite above runs on PyQt5).
     group "new-install defaults (Qt 6)" uv run -q --with pyqt6 python -m unittest tests.test_new_install_defaults
+fi
+if [ "$companion" = 1 ]; then
+    cd "$agent" || exit 1
     group "companion JS suite" npm run -s test:unit
     group "companion typecheck" npm run -s typecheck
 fi
@@ -47,8 +58,15 @@ if [ "$cpp" = 1 ]; then
         exit 1
     fi
     programs=$(grep -v '^[[:space:]]*#' "$root/agent/ci-tests.txt" | grep -v '^[[:space:]]*$')
-    # shellcheck disable=SC2086
-    if "$root/agent/run-tests.sh" --timeout 600 $programs > "$log" 2>&1 && ! grep -qE '^(FAIL!|HUNG|CRASH|ENDED|MISSING)' "$log"; then
+    run_native_programs() {
+        if [ "${TOSKA_DEV_PARALLEL_TESTS:-}" = 1 ]; then
+            python3 -B "$root/agent/run_native_suites.py"
+        else
+            # shellcheck disable=SC2086
+            "$root/agent/run-tests.sh" --timeout 600 $programs
+        fi
+    }
+    if run_native_programs > "$log" 2>&1 && ! grep -qE '^(FAIL!|HUNG|CRASH|ENDED|MISSING)' "$log"; then
         echo "PASS   C++ programs ($(grep -c '^Totals' "$log") run, $(grep -c '^SKIP' "$log") skipped)"
     else
         echo "FAIL   C++ programs"; grep -E '^(FAIL!|HUNG|CRASH|ENDED|MISSING|QFATAL)' "$log" | head -20; failed=1

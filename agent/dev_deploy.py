@@ -105,7 +105,10 @@ def poll():
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (STATE / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sha, run = fetch.latest()
+        try:
+            sha, run = fetch.latest()
+        except fetch.DeferredBuild:
+            return 'deferred'
         key = sha + '-' + run
         previous = previous_result(STATE, key)
         if previous:

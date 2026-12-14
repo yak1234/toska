@@ -79,3 +79,16 @@ version to the next, is not started.
       quit, two notarized builds and a test feed.
 - [ ] 6.2 A tampered update is refused.
 - [ ] 6.3 First public release that contains the updater; README and release notes tell 0.1.0 users to download once.
+
+## 7. Reduce repeated builds
+
+- [x] 7.1 Classify complete push diffs including deletions and renames, default to full CI and test mixed paths.
+- [x] 7.2 Keep the two agent suites, batch companion-only Dev packaging and lint the workflows.
+- [ ] 7.3 Observe a lightweight main push followed by a successful full scheduled build and Dev deployment.
+- [x] 7.4 Isolate public branch replay refs so a draft cannot advance the stable release pointer.
+- [x] 7.5 Limit the default Dev CI build to the native tests on Toska's list and their dependencies, retaining the complete app.
+- [x] 7.6 Preserve compiler output after a later packaging failure without publishing a failed build.
+- [ ] 7.7 Measure hosted cold and warm build times after integration.
+- [x] 7.8 Require both Linux suites on lightweight pushes and preserve supported-platform checks on full runs.
+- [x] 7.9 Split compiler cache publication from packaging and verify native revision identity at the boundary.
+- [x] 7.10 Add isolated native test groups with checks for missing test files and incomplete results.

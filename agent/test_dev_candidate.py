@@ -29,9 +29,17 @@ class CandidateTest(unittest.TestCase):
     def test_latest(self):
         run = dict(head_branch='main', head_sha=self.sha, event='workflow_dispatch', id=5,
                    head_repository={'full_name': fetch.REPO}, conclusion='success')
-        with patch.object(fetch, 'output', side_effect=[self.sha, '']), \
-             patch.object(fetch, 'api', side_effect=[{'sha': self.sha}, {'workflow_runs': [run]}]):
-            self.assertEqual(fetch.latest(), (self.sha, '5'))
+        for state in ('success', 'skipped', 'failure', None):
+            jobs = [] if state is None else [dict(name='Build and test Toska Dev (Apple Silicon)', conclusion=state)]
+            with self.subTest(state=state), patch.object(fetch, 'output', side_effect=[self.sha, '']), patch.object(
+                    fetch, 'api', side_effect=[{'sha': self.sha}, {'workflow_runs': [run]}, {'jobs': jobs}]):
+                if state == 'success':
+                    self.assertEqual(fetch.latest(), (self.sha, '5'))
+                else:
+                    expected = fetch.DeferredBuild if state == 'skipped' else ValueError
+                    with self.assertRaises(expected) as raised:
+                        fetch.latest()
+                    self.assertIs(type(raised.exception), expected)
 
     def test_stage_refreshes_even_if_previous_bundle_appears_valid(self):
         def execute(args, check):
