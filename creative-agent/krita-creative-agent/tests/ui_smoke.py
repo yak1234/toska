@@ -560,6 +560,31 @@ assert panel.provider_filter.findData('local-studio')>=0
 panel.provider_filter.setCurrentIndex(panel.provider_filter.findData('local-studio'))
 assert 'No models are registered' in panel.provider_note.text() and panel.model.count()==0
 panel.handle_event({'type':'model','model':{'provider':model_a['provider'],'id':model_a['id']}})
+# Sign in with ChatGPT: the companion runs the browser login; the panel opens only the provider's sign-in page and offers Cancel meanwhile.
+from creative_ui_test import creative_docker as _docker_module
+opened=[]
+_real_open=_docker_module.QDesktopServices.openUrl
+_docker_module.QDesktopServices.openUrl=lambda url: opened.append(url.toString())
+try:
+    assert panel.sign_in_button.text()=='Sign in with ChatGPT' and panel.sign_in_button.accessibleName()=='Sign in with ChatGPT'
+    panel.sign_in_button.click(); assert commands[-1]=={'type':'sign_in','provider':'openai-codex'}
+    panel.handle_event({'type':'sign_in','provider':'openai-codex','stage':'started','message':'Opening the ChatGPT (Codex) sign-in…'})
+    assert panel.sign_in_button.text()=='Cancel sign-in'
+    panel.handle_event({'type':'sign_in','provider':'openai-codex','stage':'browser','url':'https://evil.example/oauth','message':'x'})
+    assert opened==[], 'only the provider\'s own sign-in page opens'
+    panel.handle_event({'type':'sign_in','provider':'openai-codex','stage':'browser','url':'https://auth.openai.com/oauth/authorize?a=1','message':'Finish signing in to ChatGPT (Codex) in your browser.'})
+    assert opened==['https://auth.openai.com/oauth/authorize?a=1'] and 'browser' in panel.status.text()
+    panel.sign_in_button.click(); assert commands[-1]=={'type':'sign_in','action':'cancel'}
+    panel.handle_event({'type':'sign_in','provider':'openai-codex','stage':'cancelled','message':'Sign-in cancelled.'})
+    assert panel.sign_in_button.text()=='Sign in with ChatGPT'
+    panel.handle_event({'type':'models','models':[model_a,model_b],'providers':[{'id':'openai-codex','name':'OpenAI Codex','configured':True,'auth':'oauth','model_count':0}]})
+    panel.handle_event({'type':'sign_in','provider':'openai-codex','stage':'done','message':'Signed in with ChatGPT (Codex).'})
+    assert panel.sign_in_button.text()=='Sign in with ChatGPT again' and panel.status.text()=='Signed in with ChatGPT (Codex).'
+finally:
+    _docker_module.QDesktopServices.openUrl=_real_open
+panel.handle_event({'type':'models','models':[model_a,model_b,direct,unconnected,batch],
+    'providers':[{'id':'local-studio','name':'Local Studio','configured':True,'model_count':0}]})
+panel.handle_event({'type':'model','model':{'provider':model_a['provider'],'id':model_a['id']}})
 # The generic settings come from the companion's declarations (src/settings-schema.mjs), as at startup.
 import subprocess
 SCHEMA=json.loads(subprocess.run(['node','-e',"import('./src/settings-schema.mjs').then(m=>process.stdout.write(JSON.stringify(m.panelSchema())))"],
@@ -746,7 +771,7 @@ assert 'private_key' not in QApplication.clipboard().text() and 'must never' not
 assert json.loads(QApplication.clipboard().text())['ui']['build_id']==build['build_id']
 assert not panel.diagnostics_text.isVisible()
 settings_controls=[panel.source,panel.name,panel.canvas_width,panel.canvas_height,panel.experiment,
-    panel.theme_selector,panel.text_size,W['concurrency'],panel.reasoning_selector,panel.filter,panel.connect_button,panel.restore_button,
+    panel.theme_selector,panel.text_size,W['concurrency'],panel.reasoning_selector,panel.filter,panel.connect_button,panel.sign_in_button,panel.restore_button,
     panel.diagnostics_toggle,panel.copy_diagnostics]
 for text_size in (14,20):
     panel.text_size.setValue(text_size)

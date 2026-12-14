@@ -77,6 +77,7 @@ async function handle(command) {
       case 'models': runtime.emitModels(); break;
       case 'refresh_models': await runtime.refreshModels(command.provider || 'openrouter'); break;
       case 'configure_provider': await runtime.configureProvider(command); break;
+      case 'sign_in': await runtime.signIn(command); break;   // Sign in with ChatGPT (Pi's browser login), or cancel it
       case 'decisions': await runtime.configureDecisions(command); break;
       case 'move': await runtime.moveAction(command); break;
       case 'plan_step': await runtime.planStep(command); break;     // Skip, Restore, Good enough, Met, Redo (plan-steps.ts validates)

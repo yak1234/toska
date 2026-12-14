@@ -12,6 +12,7 @@ import { Value } from 'typebox/value';
 import { scanFolder } from '../src/project-folder.ts';
 import { stepKeys } from '../src/folder-notes.ts';
 import { StudioRuntime, freshGoal, validateReview, normalizeBrief, repeatedReviewFailures, progressStalled, approvedReviewScope, restoredReviewStart, agentMoveInstructions } from '../src/studio.mjs';
+import { signInMessage } from '../src/runtime.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const brief = { title:'Two characters', objective:'A quiet portrait of two people.', requirements:['Mara wears a red coat.','Ivo has green eyes.'],
@@ -1819,6 +1820,48 @@ test('a blur that twice fails to move the step is refused for the rest of the st
   assert.deepEqual(h.runtime.goal.pace_history.filter(p=>p.method).map(p=>p.method),['smoothing filter','smoothing filter','smoothing filter']);
   assert.equal(h.calls.filter(c=>c.operation==='paint_pass').length,1,'painting by hand is never refused');
   assert.equal(h.runtime.goal.status,'complete');
+ } finally {await h.close();}
+});
+
+test('Sign in with ChatGPT runs Pi\'s browser login from the panel: the address to open, then Signed in; cancel and failure are reported', {timeout:20000}, async () => {
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  const said=()=>h.events.filter(e=>e.type==='sign_in');
+  const provider=h.runtime.models.getProvider.bind(h.runtime.models);
+  h.runtime.models.getProvider=id=>id==='openai-codex' ? {id, auth:{oauth:{name:'OpenAI (ChatGPT Plus/Pro)'}}} : provider(id);
+  let login;
+  h.runtime.models.login=async(id,type,interaction)=>login(id,type,interaction);
+  // The browser login: the method is chosen, the address is shown, the pasted-code fallback waits for the callback.
+  let seen;
+  login=async(id,type,interaction)=>{
+    seen={id,type,method:await interaction.prompt({type:'select',message:'Select OpenAI Codex login method:',options:[{id:'browser',label:'Browser login (default)'},{id:'device_code',label:'Device code login (headless)'}]})};
+    interaction.notify({type:'auth_url',url:'https://auth.openai.com/oauth/authorize?x=1'});
+    const paste=new AbortController(), waiting=interaction.prompt({type:'manual_code',message:'paste',signal:paste.signal});
+    paste.abort(); await assert.rejects(waiting);                       // the callback won: the fallback prompt ends
+    return {type:'oauth',access:'a',refresh:'r',expires:Date.now()+1e6};
+  };
+  await h.runtime.signIn({provider:'openai-codex'});
+  assert.deepEqual(seen,{id:'openai-codex',type:'oauth',method:'browser'});
+  assert.deepEqual(said().map(e=>e.stage),['started','browser','done']);
+  assert.equal(said()[1].url,'https://auth.openai.com/oauth/authorize?x=1');
+  assert.match(said().at(-1).message,/Signed in with ChatGPT/);
+  assert.ok(h.events.some(e=>e.type==='models'),'the model list is sent again');
+  assert.equal(h.runtime.authKind('openai-codex'),'oauth','ChatGPT is a sign-in provider before its first sign-in');
+  // Cancel while it waits for the browser.
+  h.events.length=0;
+  login=(id,type,interaction)=>new Promise((_,reject)=>interaction.signal.addEventListener('abort',()=>reject(new Error('aborted'))));
+  const waiting=h.runtime.signIn({provider:'openai-codex'});
+  await h.runtime.signIn({action:'cancel'});
+  await waiting;
+  assert.equal(said().at(-1).stage,'cancelled');
+  // A refused login says why; a provider Toska does not sign into is refused.
+  h.events.length=0;
+  login=async()=>{ throw Object.assign(new Error('OAuth refresh failed'),{cause:new Error('access_denied')}); };
+  await h.runtime.signIn({provider:'openai-codex'});
+  assert.equal(said().at(-1).stage,'failed'); assert.match(said().at(-1).message,/Could not sign in to ChatGPT \(Codex\): access_denied/);
+  await assert.rejects(h.runtime.signIn({provider:'anthropic'}),/cannot sign in to Claude itself/);
+  assert.match(signInMessage('openai-codex',true),/Sign in with ChatGPT in Settings/);
+  assert.match(signInMessage('anthropic'),/run pi in a terminal, then \/login/);
  } finally {await h.close();}
 });
 

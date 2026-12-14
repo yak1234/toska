@@ -1664,6 +1664,11 @@ class CreativeAgentDocker(DockWidget):
         self.refresh_models_button.clicked.connect(lambda: self.send({'type': 'refresh_models', 'provider': self.provider_filter.currentData()}))
         connection.addRow(self.refresh_models_button)
         self.connect_button = QPushButton('Connect a model…'); self.connect_button.clicked.connect(self.connect_provider); connection.addRow(self.connect_button)
+        # Sign in with ChatGPT: the companion runs Pi's browser login (no Pi install needed); the button cancels while it waits.
+        self.sign_in_pending = False
+        self.sign_in_button = QPushButton('Sign in with ChatGPT'); self.sign_in_button.setAccessibleName('Sign in with ChatGPT')
+        self.sign_in_button.setToolTip('Use your ChatGPT Plus or Pro plan for ChatGPT models and image assets. Your browser opens to sign in.')
+        self.sign_in_button.clicked.connect(self.sign_in_clicked); connection.addRow(self.sign_in_button)
         self.restore_button = QPushButton('Locate a painting or plan…'); self.restore_button.clicked.connect(self.restore_conversation); connection.addRow(self.restore_button)
         self.connection_status = QLabel('Connecting…'); self.connection_status.setWordWrap(True)
         self.connection_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred); connection.addRow(self.connection_status)
@@ -3708,9 +3713,12 @@ class CreativeAgentDocker(DockWidget):
             if self.history_dialog: self.history_dialog.set_items(event.get('items', []), event.get('total_bytes'), event.get('query', ''))
         elif kind == 'passes':
             if self.pass_dialog: self.pass_dialog.set_passes(event.get('passes', []))
+        elif kind == 'sign_in':
+            self.show_sign_in(event)
         elif kind in ('ready', 'models'):
             self.models = event['models']
             self.providers = event.get('providers') or []
+            self.label_sign_in()
             selected = self.accepted_model if self.study_active else event.get('selected') or self.model.currentData()
             # Nothing chosen yet (a fresh install): the default painter when it is connected (the artist, 2026-10-24).
             if not selected and not self.accepted_model:
@@ -4025,9 +4033,9 @@ class CreativeAgentDocker(DockWidget):
             suffix = (' · sign in' if oauth else ' · connect') if not item.get('configured') else ' · batch' if not item.get('interactive', True) else ''
             self.model.addItem(item['name'] + suffix, {'provider': item['provider'], 'id': item['id']})
             row = self.model.model().item(self.model.count() - 1); row.setEnabled(bool(available))
-            reason = ('Sign in to this provider in Pi (run pi, then /login).' if oauth else 'Connect this provider with Connect a model below.') if not item.get('configured') else 'Batch models do not support interactive chat.' if not item.get('interactive', True) else item.get('capability_message') or 'Ready for interactive chat.'
+            reason = (('Press Sign in with ChatGPT below.' if item['provider'] == self.SIGN_IN_PROVIDER else 'Sign in to this provider in Pi (run pi, then /login).') if oauth else 'Connect this provider with Connect a model below.') if not item.get('configured') else 'Batch models do not support interactive chat.' if not item.get('interactive', True) else item.get('capability_message') or 'Ready for interactive chat.'
             if oauth and item.get('configured'):
-                reason += '\nSigned in through Pi. If the sign-in lapses, the run pauses until you sign in again.'
+                reason += '\nSigned in. If the sign-in lapses, the run pauses until you sign in again.'
             row.setToolTip(provider_name(item['provider']) + '\n' + item['id'] + '\n' + reason)
         preferred = next((i for i in range(self.model.count()) if self.model.itemData(i) == selected), -1)
         if preferred < 0 and self.study_active and self.accepted_model and provider != self.accepted_model['provider']:
@@ -4041,11 +4049,41 @@ class CreativeAgentDocker(DockWidget):
         provider_models = [m for m in self.models if not provider or m['provider'] == provider]
         if provider and not provider_models:
             self.provider_note.setText('No models are registered for ' + provider_name(provider) + ' yet. Use Connect a model below.')
+        elif provider == self.SIGN_IN_PROVIDER and not any(m.get('configured') for m in provider_models):
+            self.provider_note.setText('Sign in with ChatGPT below to use your ChatGPT plan’s models.')
         elif provider and not any(m.get('configured') for m in provider_models):
             self.provider_note.setText('Connect ' + provider_name(provider) + ' with Connect a model below. Choose a connected provider to send messages.')
         else:
             self.provider_note.setText('Choose a provider beside the composer. The next dropdown shows only that provider’s models.')
         self.update_controls()
+
+    SIGN_IN_PROVIDER = 'openai-codex'
+    SIGN_IN_HOSTS = ('auth.openai.com',)
+
+    def chatgpt_signed_in(self):
+        records = [p for p in self.providers if p.get('id') == self.SIGN_IN_PROVIDER]
+        return bool(records and records[0].get('configured')) or any(m.get('configured') for m in self.models if m.get('provider') == self.SIGN_IN_PROVIDER)
+
+    def label_sign_in(self):
+        if self.sign_in_pending: text = 'Cancel sign-in'
+        else: text = 'Sign in with ChatGPT again' if self.chatgpt_signed_in() else 'Sign in with ChatGPT'
+        self.sign_in_button.setText(text)
+
+    def sign_in_clicked(self):
+        if not self.process or self.process.state() != QProcess.ProcessState.Running:
+            self.status.setText('Connect the assistant before signing in.'); return
+        if self.sign_in_pending: self.send({'type': 'sign_in', 'action': 'cancel'})
+        else: self.send({'type': 'sign_in', 'provider': self.SIGN_IN_PROVIDER})
+
+    def show_sign_in(self, event):
+        stage = event.get('stage')
+        self.sign_in_pending = stage in ('started', 'browser', 'progress')
+        if stage == 'browser' and event.get('url'):
+            url = QUrl(str(event['url']))
+            # Only the provider's own sign-in page opens: the address comes from the companion's login.
+            if url.scheme() == 'https' and url.host() in self.SIGN_IN_HOSTS: QDesktopServices.openUrl(url)
+        if event.get('message'): self.status.setText(str(event['message']))
+        self.label_sign_in()
 
     def connect_provider(self):
         dialog = ProviderDialog(self, self.providers, self.provider_filter.currentData())

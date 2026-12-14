@@ -115,10 +115,10 @@ export function codexSize(aspect) {
 // One image from the ChatGPT Codex backend: a Responses call whose only job is to call the built-in
 // image_generation tool; the image arrives as base64 in the image_generation_call output item.
 export async function requestCodexImage({ prompt, inputs = [], size = 'auto', transparent = false, quality = 'medium', token, fetchImpl = globalThis.fetch, signal }) {
-  if (!token) throw new Error('Image assets use your ChatGPT (Codex) sign-in: sign in with Codex in the Creative Agent panel, or choose OpenRouter under Image assets in its settings.');
+  if (!token) throw new Error('Image assets use your ChatGPT (Codex) sign-in: press Sign in with ChatGPT in Settings › Connections and history, or choose OpenRouter under Image assets.');
   let account;
   try { account = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString())['https://api.openai.com/auth']?.chatgpt_account_id; } catch {}
-  if (!account) throw new Error('The Codex sign-in has no ChatGPT account. Sign in with Codex again in the Creative Agent panel.');
+  if (!account) throw new Error('The Codex sign-in has no ChatGPT account. Press Sign in with ChatGPT again in Settings › Connections and history.');
   const body = { model: CODEX_MODEL, store: false, stream: true,
     instructions: 'You are generating bitmap image assets. For this request, call the image_generation tool exactly once. Do not answer with only text unless image generation is unavailable.',
     input: [{ role: 'user', content: [{ type: 'input_text', text: prompt }, ...inputs.map(({ data, mimeType }) => ({ type: 'input_image', image_url: dataUrl(data, mimeType) }))] }],
@@ -129,7 +129,7 @@ export async function requestCodexImage({ prompt, inputs = [], size = 'auto', tr
     accept: 'text/event-stream', 'content-type': 'application/json' } });
   const text = await response.text();
   // Never echo tokens back in an error.
-  if (!response.ok) throw new Error('The Codex image request failed (' + response.status + '): ' + text.slice(0, 240).replace(/eyJ[\w.-]+/g, '[redacted]'));
+  if (!response.ok) throw Object.assign(new Error('The Codex image request failed (' + response.status + '): ' + text.slice(0, 240).replace(/eyJ[\w.-]+/g, '[redacted]')), { status: response.status });
   let image, failure;
   for (const line of text.split('\n')) {
     if (!line.startsWith('data:')) continue;
@@ -165,9 +165,20 @@ export const assetBackend = runtime => ASSET_BACKENDS.includes(runtime.execution
  * An edit keeps its input's framing on OpenRouter; on Codex `size` follows `aspect` (an edit of a canvas passes the
  * canvas's proportions, so a wide canvas comes back wide). */
 export async function requestAssetImage(runtime, /** @type {{mode: 'generate'|'draft'|'edit', prompt: string, inputs?: {data: Buffer, mimeType: string}[], aspect?: string, transparent?: boolean, fetchImpl?: typeof fetch, signal?: AbortSignal}} */ { mode, prompt, inputs = [], aspect, transparent = false, fetchImpl, signal }) {
-  return assetBackend(runtime) === 'codex'
-    ? requestCodexImage({ prompt, inputs, size: codexSize(aspect), transparent, quality: CODEX_QUALITY[mode], token: await runtime.codexKey?.(), fetchImpl, signal })
-    : requestImage({ choice: ASSET_MODELS[mode], prompt, inputs, aspect: mode === 'edit' ? undefined : aspect, key: await runtime.imageKey?.(), fetchImpl, signal });
+  if (assetBackend(runtime) === 'codex') {
+    const codex = async token => requestCodexImage({ prompt, inputs, size: codexSize(aspect), transparent, quality: CODEX_QUALITY[mode], token, fetchImpl, signal });
+    try { return await codex(await runtime.codexKey?.()); } catch (error) {
+      // A sign-in revoked on OpenAI's side before its saved expiry (another sign-in rotated it): Pi refreshes only past that
+      // date, so refresh it now and retry once; still refused, the artist signs in again.
+      if (error?.status !== 401) throw error;
+      const fresh = await runtime.codexKey?.({ refresh: true });
+      try { return await codex(fresh); } catch (again) {
+        if (again?.status === 401) again.message += ' Press Sign in with ChatGPT again in Settings › Connections and history.';
+        throw again;
+      }
+    }
+  }
+  return requestImage({ choice: ASSET_MODELS[mode], prompt, inputs, aspect: mode === 'edit' ? undefined : aspect, key: await runtime.imageKey?.(), fetchImpl, signal });
 }
 
 // Assets and the sandbox's work files live in <study>/assets; Python can write there and nowhere else.

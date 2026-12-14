@@ -243,7 +243,7 @@ test('Codex is the default image backend: the sign-in, a transparent cut-out fro
     assert.ok(answer.transparent_share > 0.3, 'the model\'s transparency is kept');
     assert.equal(codexSize('16:9'), '1536x1024'); assert.equal(codexSize(undefined), 'auto');
     h.runtime.codexKey = async () => null;
-    await assert.rejects(makeAsset.execute('m', { name: 'Tree', prompt: 'a fir tree in oil paint', mode: 'generate' }), /sign in with Codex.*or choose OpenRouter/);
+    await assert.rejects(makeAsset.execute('m', { name: 'Tree', prompt: 'a fir tree in oil paint', mode: 'generate' }), /Sign in with ChatGPT.*or choose OpenRouter/);
   } finally { await h.close(); }
 });
 
@@ -377,4 +377,22 @@ test('a picture that is no plain PNG is converted in the sandbox for a canvas re
     const { readdir } = await import('node:fs/promises');
     assert.deepEqual((await readdir(join(h.runtime.study.directory, 'assets'))).filter(n => n.startsWith('convert-')), []);
   } finally { await h.close(); }
+});
+
+test('a Codex sign-in revoked before its saved expiry (401 token_expired): the sign-in is refreshed once and the request retried', async () => {
+  const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'acct-123' } })).toString('base64url');
+  const token = name => 'eyJhbGciOiJub25lIn0.' + claims + '.' + name;
+  const image = subjectPng(40, 30), seen = [];
+  const sse = 'data: ' + JSON.stringify({ type: 'response.output_item.done', item: { type: 'image_generation_call', result: image.toString('base64') } }) + '\n';
+  const expired = JSON.stringify({ error: { message: 'Your authentication token has expired. Please try refreshing it.', code: 'token_expired' }, status: 401 });
+  const fetchImpl = async (url, options) => { const auth = options.headers.Authorization; seen.push(auth);
+    return auth.endsWith('.old') ? { ok: false, status: 401, text: async () => expired } : { ok: true, status: 200, text: async () => sse }; };
+  const refreshes = [];
+  const runtime = { executionSettings: {}, codexKey: async (options = {}) => { refreshes.push(!!options.refresh); return token(options.refresh ? 'new' : 'old'); } };
+  const made = await requestAssetImage(runtime, { mode: 'edit', prompt: 'more snow', inputs: [{ data: Buffer.from('x'), mimeType: 'image/png' }], aspect: '4:3', fetchImpl });
+  assert.deepEqual(made.data, image);
+  assert.deepEqual(refreshes, [false, true]); assert.equal(seen.length, 2);
+  // Still refused after the refresh: one retry only, and the error says to sign in again.
+  const stale = { executionSettings: {}, codexKey: async () => token('old') };
+  await assert.rejects(requestAssetImage(stale, { mode: 'edit', prompt: 'more snow', inputs: [], aspect: '4:3', fetchImpl }), /Codex image request failed \(401\)[\s\S]*Sign in with ChatGPT again/);
 });

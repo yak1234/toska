@@ -23,9 +23,15 @@ const SIGN_IN_NAMES = { 'openai-codex': 'ChatGPT (Codex)', 'anthropic': 'Claude'
 /** How to restore a lapsed or missing OAuth sign-in. The chat keeps its model. */
 export function signInMessage(provider, lapsed = false) {
   const name = SIGN_IN_NAMES[provider] ?? provider;
+  const how = SIGN_IN_PROVIDERS.includes(provider) ? `Press Sign in with ${SIGN_IN_BUTTON[provider]} in Settings › Connections and history`
+    : 'Sign in again in Pi (run pi in a terminal, then /login)';
   return (lapsed ? `Your ${name} sign-in has lapsed, so the run is paused. ` : `${name} is not signed in. `)
-    + 'Sign in again in Pi (run pi in a terminal, then /login), then send a message or press Resume to continue on the same model.';
+    + how + ', then send a message or press Resume to continue on the same model.';
 }
+/** Providers the panel signs into itself (Sign in with ChatGPT): Pi's browser login, run by the companion. */
+export const SIGN_IN_PROVIDERS = ['openai-codex'];
+const SIGN_IN_BUTTON = { 'openai-codex': 'ChatGPT' };
+const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
  * What a subclass (StudioRuntime) may add. The base runtime works without them, so they are read
@@ -144,7 +150,51 @@ export class PaintingRuntime {
     try { await this.models.refresh?.({ providers: [provider], allowNetwork: false, signal: AbortSignal.timeout(6000) }); } catch { /* keep the last snapshot */ }
     await this.refreshKeyProviders();
   }
-  authKind(provider) { return this.oauthProviders?.has(provider) ? 'oauth' : 'api_key'; }
+  // A provider the panel signs into is a sign-in provider before its first sign-in too (Sign in with ChatGPT, not a key).
+  authKind(provider) { return this.oauthProviders?.has(provider) || SIGN_IN_PROVIDERS.includes(provider) ? 'oauth' : 'api_key'; }
+  /** The panel's Sign in with ChatGPT: Pi's own browser login for `provider` (a local callback on the artist's machine),
+   * its steps as sign_in events (the panel opens the address in the browser); cancel stops a sign-in still waiting.
+   * The credential lands in Pi's auth.json, where every model request and image asset reads it. */
+  /** @param {{provider?: string, action?: string}} [command] */
+  async signIn({ provider = 'openai-codex', action } = {}) {
+    if (action === 'cancel') { this.signInFlow?.abort(new Error('Sign-in cancelled.')); return; }
+    const name = SIGN_IN_NAMES[provider] ?? provider;
+    if (!SIGN_IN_PROVIDERS.includes(provider) || !this.models.getProvider?.(provider)?.auth?.oauth) throw new Error(`Toska cannot sign in to ${name} itself.`);
+    this.signInFlow?.abort(new Error('A new sign-in started.'));
+    const flow = new AbortController(); this.signInFlow = flow;
+    const timer = setTimeout(() => flow.abort(new Error('The sign-in timed out. Press Sign in again to retry.')), SIGN_IN_TIMEOUT_MS);
+    const say = (stage, message, extra = {}) => this.emit({ type: 'sign_in', provider, stage, message, ...extra });
+    say('started', `Opening the ${name} sign-in…`);
+    try {
+      await this.models.login(provider, 'oauth', { signal: flow.signal,
+        notify: event => {
+          if (event.type === 'auth_url') say('browser', `Finish signing in to ${name} in your browser.`, { url: event.url });
+          else if (event.type === 'device_code') say('browser', `Enter the code ${event.userCode} at ${event.verificationUri}.`, { url: event.verificationUri, code: event.userCode });
+          else if (event.message) say('progress', String(event.message));
+        },
+        prompt: async request => {
+          if (request.type === 'select') return (request.options.find(option => /browser/i.test(option.id + ' ' + option.label)) ?? request.options[0]).id;
+          // The pasted-code fallback: the panel has no paste box, so it waits for the browser's callback (or a cancel).
+          if (request.type === 'manual_code') return new Promise((_, reject) => {
+            const stop = () => reject(flow.signal.aborted ? flow.signal.reason : request.signal?.reason ?? new Error('Sign-in cancelled.'));
+            if (flow.signal.aborted || request.signal?.aborted) return stop();
+            flow.signal.addEventListener('abort', stop, { once: true }); request.signal?.addEventListener('abort', stop, { once: true });
+          });
+          throw new Error(`${name} asks for more than a browser sign-in here: sign in in Pi (run pi, then /login).`);
+        } });
+      await this.refreshKeyProviders();
+      try { await this.models.refresh?.({ providers: [provider], allowNetwork: false, signal: AbortSignal.timeout(6000) }); } catch { /* the stored credential is enough */ }
+      this.emitModels(this.study ? { provider: this.study.provider, id: this.study.model } : undefined);
+      say('done', `Signed in with ${name}.`);
+    } catch (error) {
+      const reason = flow.signal.aborted ? flow.signal.reason : error;
+      const cancelled = flow.signal.aborted && /cancel|new sign-in/i.test(String(reason?.message ?? ''));
+      say(cancelled ? 'cancelled' : 'failed', cancelled ? 'Sign-in cancelled.' : `Could not sign in to ${name}: ${this.redact?.(String(reason?.cause?.message ?? reason?.message ?? reason)) ?? reason}`);
+    } finally {
+      clearTimeout(timer);
+      if (this.signInFlow === flow) this.signInFlow = null;
+    }
+  }
   assertConnected(provider) {
     if (this.models.hasConfiguredAuth(provider)) return;
     throw new Error(this.oauthProviders?.has(provider) ? signInMessage(provider) : 'Connect this provider with an API key before selecting it.');
@@ -279,8 +329,12 @@ export class PaintingRuntime {
     catch { return process.env.OPENROUTER_API_KEY ?? null; }
   }
   // The artist's ChatGPT (Codex) sign-in, for Codex image assets; Pi refreshes it.
-  async codexKey() {
-    try { return (await this.models?.getAuth?.('openai-codex'))?.auth?.apiKey ?? null; } catch { return null; }
+  // refresh: the server refused the token before its saved expiry, so mark it expired and let Pi refresh it now.
+  async codexKey({ refresh = false } = {}) {
+    try {
+      if (refresh) await this.models?.credentials?.modify?.('openai-codex', async current => current?.type === 'oauth' ? { ...current, expires: 0 } : current);
+      return (await this.models?.getAuth?.('openai-codex'))?.auth?.apiKey ?? null;
+    } catch { return null; }
   }
   async openSession(model, sessionFile) {
       const { directory, id } = this.study;
