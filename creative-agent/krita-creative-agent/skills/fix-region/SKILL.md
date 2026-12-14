@@ -5,6 +5,14 @@ description: Repair one area of a painting by editing a crop of it (a patchy or 
 
 # Fix a region
 
+For a small repair in a bound study, use `observe_canvas` with
+`{"inspect":{"track":[x,y,width,height]}}` before the move. Use document pixels,
+up to 1024 on each side. After painting, request `{"inspect":{"compare":true}}`
+once. Leave out `region` for both. Compare the whole painting, the margin and
+the same detail at actual size. A change count measures visible differences,
+including possible manual edits. Judge those against the artist’s goal.
+If tracking is unavailable, inspect the region directly.
+
 **An image the artist attached for this part comes first.** When the artist names an attached image for the part
 ("paint the buildings with this reference"), neither route below applies: call `repaint_from_asset` with that image
 and the part. The host asks for the part's area, checks that the image fits it and repaints only there. Do not make

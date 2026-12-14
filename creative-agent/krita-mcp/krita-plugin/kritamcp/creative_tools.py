@@ -588,8 +588,15 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         if operation == 'observe':
             fields(params, ('region', 'guides', 'inspect'))
             # guides: false is the painting as Luna and the review judge it, without the agent's guide lines.
-            observation = self._feature_observation(doc, self._creative_observe(doc, session, params.get('region'), **self._creative_guides_flag(params)))
-            if 'inspect' in params:
+            query = params.get('inspect')
+            changes = isinstance(query, dict) and bool({'track', 'compare', 'preview'} & query.keys())
+            options = self._creative_guides_flag(params)
+            if changes:
+                if params.get('region') is not None or params.get('guides') is False:
+                    raise ValueError('Use a whole canvas observation with visible layers for native comparisons or mask previews.')
+                options['change_query'] = query
+            observation = self._feature_observation(doc, self._creative_observe(doc, session, params.get('region'), **options))
+            if 'inspect' in params and not changes:
                 from .native_perception import inspect_masks
                 observation['inspection'] = inspect_masks(doc, params['inspect'])
             # Looks also list seams baked into the painting, found once a chat (on the whole canvas), as candidates for
@@ -2511,7 +2518,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
                                          {'size': getattr(self, 'current_brush_size', None), 'opacity': getattr(self, 'current_opacity', None)},
                                          stop=stop_requested.is_set)
 
-    def _creative_observe(self, doc, session, region=None, guides=True):
+    def _creative_observe(self, doc, session, region=None, guides=True, change_query=None):
         # Where an observation's time goes: Krita's recomposite (refresh) against the plugin's own work
         # on the full-size canvas (read, revision hash, view encode, details). The canvas operation reports it.
         # guides=False: the view is the painting without the agent's guide lines (guide_craft.py), for judging it;
@@ -2535,6 +2542,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         else:
             doc.waitForDone()
             lap('refresh')
+        native_revision = doc.revision() if change_query and callable(getattr(doc, 'revision', None)) else None
         projection = doc.projection(0, 0, doc.width(), doc.height())
         if projection.isNull():
             raise RuntimeError('Could not read the canvas projection')
@@ -2597,6 +2605,19 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             observation['guides_note'] = guides_note
         if area_note:
             observation['area_refresh_differed'] = area_note   # a diagnostic: the view by area was not the whole one
+        if change_query:
+            from .native_perception import change_evidence, preview_mask
+            def save_crop(image, bounds):
+                return self._creative_save_view(previews, image, bounds)
+            if 'preview' in change_query:
+                evidence = preview_mask(doc, change_query, native_revision, save_crop)
+            else:
+                evidence = change_evidence(doc, session, change_query, projection, native_revision, document_id(doc), save_crop)
+            views = evidence.pop('views', [])
+            if views:
+                observation['comparison_views'] = views
+            observation['inspection'] = evidence
+            lap('comparison')
         session['observe_ms'] = parts
         return observation
 

@@ -44,3 +44,32 @@ Toska SHALL associate change evidence with one document and revision interval an
 #### Scenario: Stale baseline
 - **WHEN** the document changes or the before view is unavailable
 - **THEN** report unavailable comparison evidence and never compare unrelated documents
+
+### Requirement: Count visible differences in bounded projection crops
+The document SHALL count different premultiplied RGBA8 pixels in aligned images of at most 4,194,304 pixels without writing to the canvas.
+
+#### Scenario: Transparent colour changes
+- **WHEN** hidden RGB values change beneath zero alpha
+- **THEN** the count excludes those pixels
+
+#### Scenario: Invalid input
+- **WHEN** a crop is empty, oversized or a different size from its counterpart
+- **THEN** the result is unavailable rather than a zero change count
+
+### Requirement: Invalidate cached spatial results
+The Finder SHALL include the live document identity, full observation revision and canvas dimensions in its canvas cache key.
+
+#### Scenario: A small edit is invisible in the preview
+- **WHEN** the full observation revision changes while the resized image remains identical
+- **THEN** the old canvas mask is not reused
+
+### Requirement: Preview detached masks
+Toska SHALL provide a read-only native mask preview using a short outline or foreground and background seeds inside a requested rectangle. It SHALL discard stale or unavailable results.
+
+#### Scenario: Candidate boundaries
+- **WHEN** a native candidate is available at the observed revision
+- **THEN** the painter receives a labelled grayscale preview without changing the document selection or history
+
+#### Scenario: The artist paints during a preview
+- **WHEN** the revision changes during the native computation
+- **THEN** the candidate is discarded

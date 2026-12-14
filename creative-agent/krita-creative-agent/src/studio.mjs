@@ -2409,7 +2409,7 @@ export class StudioRuntime extends PaintingRuntime {
         const seen = await this.bridge.call('peek', {output_dir:directory, guides:false, ...(documentId ? {document_id:documentId} : {})}, this.study.id);
         if (!seen?.image_path) throw new FindError('invalid', 'Open your painting first: Find it for me looks at the painting.');
         this.findView = seen;
-        return {path:seen.unguided_path ?? seen.image_path, width:Number(seen.width), height:Number(seen.height), revision:seen.revision ?? null};
+        return {documentId:seen.document_id ?? null, path:seen.unguided_path ?? seen.image_path, width:Number(seen.width), height:Number(seen.height), revision:seen.revision ?? null};
       },
       pixels: path => path === placed?.path ? this.findGoalPixels(placed) : viewPixels(this, path, [Number(this.findView?.image_width), Number(this.findView?.image_height)]),
       goal: async () => (placed = await this.placedGoal()),

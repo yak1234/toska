@@ -13,6 +13,7 @@ class TestDocumentChanges : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
+    void testChangedProjectionPixels();
     void testRevisionStartsPositiveAndStaysWithoutChanges();
     void testRevisionIncreasesOnPixelChange();
     void testChangedRectIsExactlyTheChangedArea();

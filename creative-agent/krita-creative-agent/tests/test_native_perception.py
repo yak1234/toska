@@ -84,3 +84,100 @@ class PerceptionTests(Setup, unittest.TestCase):
                 inspect_masks(self.doc, query)
         self.doc.featuresAt.assert_not_called()
         self.doc.featuresTouching.assert_not_called()
+
+
+class ChangeEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.doc = Mock()
+        self.doc.width.return_value = self.doc.height.return_value = 1000
+        self.doc.revision.return_value = 13
+        self.doc.changedRect.return_value = SimpleNamespace(x=lambda: 0, y=lambda: 0,
+                                                           width=lambda: 1000, height=lambda: 1000)
+        self.session = {'document_id': 'alpha'}
+        self.image = Mock()
+        self.image.width.return_value = self.image.height.return_value = 1000
+        self.image.copy.side_effect = self.crop
+
+    def crop(self, x, y, w, h):
+        return SimpleNamespace(isNull=lambda: False, width=lambda: w, height=lambda: h, copy=self.crop)
+
+    def query(self, query, identity='alpha'):
+        from creative_test_package.native_perception import change_evidence
+        return change_evidence(self.doc, self.session, query, self.image, 13, identity,
+                               lambda image, bounds: 'preview.png')
+
+    def test_expired_history_is_not_pixel_damage(self):
+        self.assertEqual(self.query({'track': [0, 0, 30, 10]})['context'], [0, 0, 94, 74])
+        self.doc.changedProjectionPixels.side_effect = [0, 0]
+        result = self.query({'compare': True})
+        self.assertEqual(result['changed_target_pixels'], 0)
+        self.assertEqual(result['redraw_bounds_only'], [0, 0, 1000, 1000])
+        self.assertEqual([v['scale'] for v in result['views']], [1, 1, 1, 1])
+        self.assertEqual(self.query({'compare': True})['status'], 'unavailable')
+
+    def test_edited_margin_is_separate(self):
+        self.query({'track': [930, 910, 70, 90]})
+        self.doc.changedProjectionPixels.side_effect = [50, 30]
+        result = self.query({'compare': True})
+        self.assertEqual(result['changed_context_outside_target_pixels'], 20)
+        self.assertEqual(result['changed_target_pixels'], 30)
+        self.assertEqual(result['outside_context'], 'unmeasured')
+
+    def test_stale_or_missing(self):
+        self.query({'track': [0, 0, 1, 1]})
+        self.session['document_id'] = 'beta'
+        self.assertEqual(self.query({'compare': True}, 'beta')['status'], 'unavailable')
+        self.doc.changedProjectionPixels.assert_not_called()
+        self.doc.revision.return_value = 14
+        self.assertEqual(self.query({'track': [0, 0, 1, 1]}, 'beta')['status'], 'unavailable')
+        self.doc.revision.return_value = 13
+        self.doc.changedProjectionPixels = None
+        self.assertEqual(self.query({'track': [0, 0, 1, 1]}, 'beta')['status'], 'unavailable')
+
+    def test_validate(self):
+        for q in ({'compare': False}, {'track': [0,0,1001,2]}, {'track': [True,0,1,1]},
+                  {'track': [0,0,1,1], 'compare': True}, {'track': [0,0,1,1], 'feature': 'Sky'}):
+            with self.assertRaises(ValueError):
+                self.query(q)
+
+
+class MaskPreviewTests(unittest.TestCase):
+    def test_invalid_or_stale_requests_do_not_run(self):
+        from creative_test_package.native_perception import preview_mask
+        doc = Mock()
+        doc.width.return_value = doc.height.return_value = 2048
+        doc.revision.return_value = 2
+        for args in ({'seeds': [[2, 3], [2, 3]]}, {'seeds': [[0, 0], [4, 3]]},
+                     {'outline': [[1, 2], [2, 1]]}, {'outline': [], 'seeds': []}):
+            with self.assertRaises(ValueError):
+                preview_mask(doc, {'preview': {'region': [0, 0, 4, 4], **args}}, 2, Mock())
+        reply = preview_mask(doc, {'preview': {'region': [0, 0, 4, 4], 'seeds': [[0, 0], [3, 3]]}}, 1, Mock())
+        self.assertEqual(reply['status'], 'unavailable')
+        doc.maskSnapOutline.assert_not_called()
+        doc.maskSegments.assert_not_called()
+
+    def test_detached_preview_and_revision_race(self):
+        from unittest.mock import patch
+        from creative_test_package.native_perception import preview_mask
+        import sys
+        doc = Mock()
+        doc.width.return_value = doc.height.return_value = 64
+        doc.revision.return_value = 2
+        mask = Mock()
+        mask.pixelData.return_value = bytes([255, 0, 0, 0])
+        doc.maskSnapOutline.return_value = mask
+        doc.maskSegments.return_value = [mask, Mock()]
+        image = Mock()
+        image.return_value.copy.return_value.isNull.return_value = False
+        save = Mock(return_value='candidate.png')
+        with patch.dict(sys.modules, {'creative_test_package.qt_compat': SimpleNamespace(QPointF=Mock(), QImage=image),
+                                      'krita': SimpleNamespace(Selection=Mock())}):
+            for args in ({'outline': [[1,1], [1,2], [2,1]]}, {'seeds': [[1,1], [2,2]]}):
+                query = {'preview': {'region': [1,1,2,2], **args}}
+                reply = preview_mask(doc, query, 2, save)
+                self.assertFalse(reply['applied'])
+                self.assertEqual(reply['views'][0]['path'], 'candidate.png')
+            doc.revision.side_effect = [2, 3]
+            self.assertEqual(preview_mask(doc, query, 2, save)['status'], 'unavailable')
+        self.assertEqual(save.call_count, 2)
+        doc.setSelection.assert_not_called()

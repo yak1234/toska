@@ -89,6 +89,25 @@ QString rectText(const QRect &rect)
 
 } // namespace
 
+void TestDocumentChanges::testChangedProjectionPixels()
+{
+    ChangesDocument d;
+    const auto revision = d.doc->revision();
+    QImage before(7, 3, QImage::Format_ARGB32);
+    before.fill(Qt::transparent);
+    QImage after = before;
+    after.setPixel(0, 0, qRgba(80, 30, 10, 0));
+    QCOMPARE(d.doc->changedProjectionPixels(before, after), 0);
+    after.setPixel(6, 2, qRgb(80, 30, 10));
+    after.setPixel(2, 1, qRgba(0, 0, 0, 128));
+    QCOMPARE(d.doc->changedProjectionPixels(before, after.convertToFormat(QImage::Format_RGBA8888)), 2);
+    QCOMPARE(d.doc->changedProjectionPixels(before, after.copy(1, 0, 6, 3)), -1);
+    QCOMPARE(d.doc->changedProjectionPixels(QImage(), QImage()), -1);
+    QImage large(2049, 2048, QImage::Format_Grayscale8);
+    QCOMPARE(d.doc->changedProjectionPixels(large, large), -1);
+    QCOMPARE(d.doc->revision(), revision);
+}
+
 void TestDocumentChanges::testRevisionStartsPositiveAndStaysWithoutChanges()
 {
     ChangesDocument d;

@@ -23,6 +23,7 @@ public:
 public Q_SLOTS:
     qint64 revision() const;
     QRect changedRect(qint64 sinceRevision) const;
+    int changedProjectionPixels(const QImage &before, const QImage &after) const;
     void setAgentActive(bool active);
     bool agentActive() const;
     QString changeSource() const;

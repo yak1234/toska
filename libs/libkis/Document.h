@@ -84,6 +84,11 @@ public Q_SLOTS:
      */
     QRect changedRect(qint64 sinceRevision) const;
 
+    /** Count pixels with different visible premultiplied RGBA8 values in two aligned
+     * projection crops. Returns -1 on empty, mismatched or over 4 MP inputs.
+     * Does not measure perceptual similarity, document damage or edit attribution. */
+    int changedProjectionPixels(const QImage &before, const QImage &after) const;
+
     /**
      * @brief setAgentActive marks the changes requested from now on as made by the agent ("agent") instead of the
      * artist ("artist"), until called with false. The mark shows in Notifier.imageChanged() and
