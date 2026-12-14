@@ -1,3 +1,4 @@
+import { previewTurn, commitPreview } from './preview-pair.mjs';
 import { MODES as modes, isPaintingMode } from './modes.mjs';
 import {LunaRouter, routingState, contextIdentity, routingAdvice} from './routing.mjs';
 import { DecisionService } from './decisions/service.ts';
@@ -3191,7 +3192,7 @@ export class StudioRuntime extends PaintingRuntime {
     for (const item of items ?? []) {
       if (this.study.references.some(r => r.source_path === item.path || r.path === item.path || r.id === item.id)) continue;
       // The artist's own references stop at four; the project folder's goal and elements come on top (they have their card).
-      if (!item.folder && this.study.references.filter(r => r.role !== 'asset' && r.source !== 'folder').length >= 4) throw new Error('Attach up to four reference images per conversation.');
+      if (!item.folder && this.study.references.filter(r => r.role !== 'asset' && r.source !== 'folder' && r.source !== 'composition').length >= 4) throw new Error('Attach up to four reference images per conversation.');
       const data = item.folder ? await this.readFolderImage(item.path) : await readFile(item.path);
       if (data.length > 12 * 1024 * 1024) throw new Error('Use references smaller than 12 MB.');
       const info = imageInfo(data); const id = 'reference-' + randomUUID();
@@ -4654,6 +4655,7 @@ export class StudioRuntime extends PaintingRuntime {
       await this.refreshPlanIdentity();
       if (command.start_plan && this.goal.target_needs_review) throw new Error('The canvas changed since this plan was made. Review or regenerate the plan before painting.');
       const moveKind = skillCommand(text)?.move_kind ?? (command.move_kind === 'guides' ? 'guides' : undefined);
+      if (this.mode === 'agent' && await previewTurn(this,{text,command,answered,moveKind,images})) return;
       // A project folder's plan is approved before anything paints: Start painting approves it, anything else revises it.
       if (this.mode === 'agent' && this.folderPlanning() && !this.folderPlanApproved()) {
         if (command.start_plan && !command.keep_follow && this.goal.brief && this.goal.folder_plan_root === this.study.folder.root) { this.goal.approved_revision = this.goal.revision; this.goal.done_steps ??= []; }
@@ -5282,7 +5284,7 @@ export class StudioRuntime extends PaintingRuntime {
     return path;
   }
 
-  async runMove(text, contextImages = [], command = {}) {
+  async runMove(text, contextImages = [], command = {}, approval = null) {
     if (this.bridgeCompatible === false) throw new Error('Reload the matching Creative Agent build in Krita before painting.');
     if (!this.models.getModel(this.study.provider,this.study.model)?.input.includes('image')) throw new Error('Painting requires a vision model. Switch to Ask or Plan for a text-only conversation.');
     await this.recoverOnResume('message');                       // the artist's message is the go-ahead
@@ -5421,7 +5423,8 @@ export class StudioRuntime extends PaintingRuntime {
       // Refine after the whole-picture Finish (refine-goal.ts): the whole picture runs refine_to_goal, a part is asked for and refined fine.
       const refineNote = guidesOnly || command.move_kind || folderMove ? '' : refineToGoalNote({text:said, area:!!this.goal.paint_only_here,
         finished:this.wholeFinished(), reading:this.messageReading?.text === said ? this.messageReading.reading : null});
-      await super.runPrompt(this.context('agent') + agentMoveInstructions(this.executionSettings?.move_size, {referenceFirst:state, guidesOnly}) + referenceFirst + underpaintingNote + skillNote + folderMove + continueNote + routesNote + detailNote + (move.repaint ? repaintNote : partNote) + (refineNote ? '\n' + refineNote + '\n' : '') + (move.ask_next ? askWhenDoneNote(move.ask_next.reason, this.layerNeed.area, move.ask_next.elements) : '') + this.canvasReferenceNote() + '\nArtist:\n' + text, images);
+      if (approval) await commitPreview(this,approval);
+      else await super.runPrompt(this.context('agent') + agentMoveInstructions(this.executionSettings?.move_size, {referenceFirst:state, guidesOnly}) + referenceFirst + underpaintingNote + skillNote + folderMove + continueNote + routesNote + detailNote + (move.repaint ? repaintNote : partNote) + (refineNote ? '\n' + refineNote + '\n' : '') + (move.ask_next ? askWhenDoneNote(move.ask_next.reason, this.layerNeed.area, move.ask_next.elements) : '') + this.canvasReferenceNote() + '\nArtist:\n' + text, images);
       if (move.stage_history && move.actions && !this.faulted)
         move.stage_history.after_path = await this.stageSnapshot(await this.observeJudged());
       if (before && move.actions) {

@@ -5585,6 +5585,174 @@ test('painting_tool_help with the real tools: small answers while planning; an i
  } finally {await h.close();}
 });
 
+async function layoutChat(h) {
+ const { encodeRgba } = await import('../src/shapes/png.ts');
+ await h.start('ask','Hello');
+ const refs = [];
+ for (const [name, color] of [['sky', [20,40,70,255]], ['leaf',[90,160,40,210]]]) {
+  const path = join(h.output,name+'.png');
+  await writeFile(path,encodeRgba({width:2,height:2,data:Buffer.from(Array(4).fill(color).flat())}));
+  refs.push({path,name});
+ }
+ await h.runtime.addReferences(refs);
+ await h.runtime.setMode('agent');
+}
+
+test('composition preview pair: revise without painting, select an immutable target, then approve the plan separately', async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  await layoutChat(h);
+  const ids=h.runtime.study.references.map(r=>r.id);
+  await h.runtime.prompt('Compose these into a single painting');
+  const first=h.runtime.goal.question;
+  assert.ok(first?.image_path && (await readFile(first.image_path)).length);
+  assert.deepEqual(first.options.slice(0,2),['Use A','Use B']);
+  assert.ok(!first.options.includes('Refine with Codex'));
+  assert.equal(h.runtime.study.references.length,2);
+  await h.runtime.prompt('Move the leaf to the left');
+  const next=h.runtime.goal.question;
+  assert.notEqual(first.image_path,next.image_path);
+  await h.runtime.prompt('Use B');
+  const g=h.runtime.goal, ref=h.runtime.study.references[0];
+  assert.deepEqual(g.composition.source_ids,ids);
+  assert.equal(g.composition.reference_id,ref.id);
+  assert.equal(g.composition.choice,'B');
+  assert.match(g.single_plan.request,/leaf to the left/);
+  assert.equal(g.brief.steps.length,5);
+  assert.equal(g.approved_revision,null);
+  assert.ok(!h.calls.some(c=>['paint_pass','begin'].includes(c.operation)));
+ } finally {await h.close();}
+});
+
+test('composition preview pair: a changed canvas invalidates acceptance',async()=>{
+ let changed=false;
+ const h=await harness(()=>({content:'Hello.'}),op=>changed && op==='context'?{document_id:'doc',active_document_id:'doc',revision:'revision-2',width:768,height:1024}:undefined);
+ try {
+  await layoutChat(h);
+  await h.runtime.prompt('Combine these assets into one painting');
+  assert.ok(h.runtime.goal.question);
+  changed=true;
+  await h.runtime.prompt('Use A');
+  assert.ok(!h.runtime.goal.composition);
+  assert.equal(h.runtime.study.references.length,2);
+  assert.ok(!h.calls.some(c=>c.operation==='begin'));
+ } finally {await h.close();}
+});
+
+test('composition preview pair: a project without a goal uses its elements and vision reader, never altering the project', async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ const root=await projectFolder(['01-forest','02-stag']);
+ try {
+  await rm(join(root,'final_goal.png')); await rm(join(root,'finished_review.png'));
+  const original=await folderSnapshot(root);
+  await h.start('ask','Hello');
+  await h.runtime.openFolder({path:root});
+  await h.runtime.setMode('agent');
+  let seen;
+  h.runtime.studyReader=async({images})=>{
+   seen=images;
+   return {text:JSON.stringify({A:[[1,0,0,1,1],[2,.4,.2,.6,.6]],B:[[2,0,0,1,1],[1,0,.1,.5,.6]]})};
+  };
+  await h.runtime.prompt('Paint the project');
+  assert.equal(seen?.length,2);
+  assert.equal(h.runtime.goal.question.preview_pair.fallback,false);
+  await h.runtime.prompt('Use A');
+  assert.equal(h.runtime.goal.composition.layout[1][1],.4);
+  assert.equal(h.runtime.goal.composition.source_ids.length,2);
+  assert.equal(await folderSnapshot(root),original);
+ } finally {await h.close(); await rm(root,{recursive:true,force:true});}
+});
+
+test('composition preview pair: guide can recommend one allowance-limited Codex edit and the artist can discard it',async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  await layoutChat(h);
+  await h.runtime.setLimits({minutes:0,passes:0,ai_images:1});
+  h.runtime.lunaClient=fakeLuna(req=>req.purpose==='preview-pair'?{answers:{candidate:{type:'choice',choice:'neither',confidence:.94}}}:{fallback:'service_or_response_error'});
+  await h.runtime.setExecutionSettings({routing:'guide'});
+  h.runtime.codexKey=async()=>['test',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture'}})).toString('base64url'),'test'].join('.');
+  let edits=0;
+  h.runtime.imageFetch=async(_url,{body})=>{
+   edits++;
+   assert.equal(JSON.parse(body).input[0].content[1].type,'input_image');
+   return new Response('data: '+JSON.stringify({type:'response.output_item.done',item:{type:'image_generation_call',result:png.toString('base64')}}));
+  };
+  await h.runtime.prompt('Compose these together');
+  assert.equal(h.runtime.goal.question.recommended,'Refine with Codex');
+  assert.equal(edits,0);
+  await h.runtime.prompt('Refine with Codex');
+  assert.equal(edits,1);
+  assert.equal(h.runtime.goal.ai_images_used,1);
+  assert.equal(h.runtime.goal.question.recommended,null);
+  assert.ok(!h.runtime.goal.question.options.includes('Refine with Codex'));
+  await h.runtime.prompt('Discard');
+  assert.equal(h.runtime.goal.question,null);
+  assert.equal(h.runtime.study.references.length,2);
+  assert.equal(h.runtime.goal.ai_images_used,1);
+ } finally {await h.close();}
+});
+
+test('lighting preview pair: dramatic lighting asks first and commits only the displayed choice',async()=>{
+ const h=await harness(()=>({content:'Hello.'}),(operation,params)=>{
+  if(operation==='relight_preview'){
+   const image_path=join(h.runtime.study.directory,'view.png');
+   return {revision:'revision-0',image_path,before_path:image_path};
+  }
+ });
+ try {
+  await h.start('ask','Hello');
+  await h.runtime.setMode('agent');
+  Object.assign(h.runtime.study,{bound:true,target_document_id:'doc'});
+  await h.runtime.prompt('Give it dramatic lighting');
+  const options=h.calls.filter(c=>c.operation==='relight_preview');
+  assert.equal(options.length,2);
+  assert.ok(!h.calls.some(c=>c.operation==='relight'));
+  await h.runtime.prompt('Use B');
+  const commits=h.calls.filter(c=>c.operation==='relight');
+  assert.equal(commits.length,1);
+  assert.equal(commits[0].params.amount,options[1].params.amount);
+  assert.equal(h.runtime.goal.moves.at(-1).status,'ready');
+ } finally {await h.close();}
+});
+
+test('composition preview pair: Auto-approve can use the painter to compare both layouts when Luna is off',async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  await layoutChat(h);
+  await h.runtime.setExecutionSettings({routing:'off',auto_approve:0});
+  const reads=[];
+  h.runtime.studyReader=async({images,prompt})=>{
+   reads.push(images.map(i=>i.label));
+   return {text:reads.length===1?'invalid response':'B'};
+  };
+  await h.runtime.prompt('Compose these together');
+  assert.equal(h.runtime.goal.question.recommended,'Use B');
+  assert.equal(reads.length,2);
+  assert.deepEqual(reads.at(-1),['A','B']);
+  await h.runtime.prompt('You decide');
+  assert.equal(h.runtime.goal.composition.choice,'B');
+ } finally {await h.close();}
+});
+
+test('composition preview pair: Codex failure returns to the native previews without an automatic retry',async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  await layoutChat(h);
+  await h.runtime.setLimits({minutes:0,passes:0,ai_images:1});
+  h.runtime.codexKey=async()=>null;
+  await h.runtime.prompt('Compose these together');
+  const pair=h.runtime.goal.question;
+  await h.runtime.prompt('Refine with Codex');
+  const retry=h.runtime.goal.question;
+  assert.equal(retry.image_path,pair.image_path);
+  assert.notEqual(retry.id,pair.id);
+  assert.equal(retry.recommended,null);
+  assert.equal(h.runtime.goal.ai_images_used,0);
+  await h.runtime.prompt('Use A');
+  assert.equal(h.runtime.goal.composition.choice,'A');
+ } finally {await h.close();}
+});
+
 // Plans for a single goal image (openspec single-image-plans, the artist 2026-10-25: "Should plans work differently for
 // single"; "Should Luna decide if it's a thing request or multipart request" -> "Yes").
 const DOSTOEVSKY_REQUEST='Paint this scene from the goal image: an underpainting, the finish, then refine it to the goal. Then add to it: falling snow over the whole scene, and fresh snow settled on the shoulders, hats, the posts and the rooftops';

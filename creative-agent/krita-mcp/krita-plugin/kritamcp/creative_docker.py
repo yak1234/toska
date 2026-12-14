@@ -1181,7 +1181,7 @@ class ChatTranscript(QScrollArea):
             item['layout'].insertWidget(1 + index + bool(item.get('receipt')) + bool(item.get('region_receipt')), button)
         item['reference_receipts'] = snapshots
 
-    def add_question(self, question, options, answer, image_path=None):
+    def add_question(self, question, options, answer, image_path=None, candidates=None, inspect=None):
         item = self.add_message('A quick question', question)
         item['card'].setObjectName('questionMessage')
         # A picture the question is about (a close-up's place drawn on the goal image), scaled to the card.
@@ -1189,6 +1189,14 @@ class ChatTranscript(QScrollArea):
         if not pixmap.isNull():
             picture = QLabel(); picture.setObjectName('questionImage')
             item['layout'].addWidget(picture); self.add_picture(picture, pixmap)
+        if candidates and inspect:
+            row = QHBoxLayout()
+            for letter, candidate in zip('AB', candidates):
+                button = QPushButton('Inspect ' + letter)
+                button.setObjectName('inspectCandidate')
+                button.clicked.connect(lambda _checked=False, name=letter, path=candidate['path']: inspect({'path': path, 'name': 'Preview ' + name}))
+                row.addWidget(button)
+            item['layout'].addLayout(row)
         choices = list(options)
         if not any(choice.casefold().strip(' .') == 'you decide' for choice in choices): choices.append('You decide')
         controls = []
@@ -3990,10 +3998,15 @@ class CreativeAgentDocker(DockWidget):
         elif kind == 'question':
             self.flush_stream(); self.reply_open = False
             if self.question_id != event['id']:
+                for button in self.question_controls: button.setEnabled(False)
                 self.question_id = event['id']
+                def inspect_candidate(canvas):
+                    self.auto_approve.cancel()
+                    self.preview_canvas(canvas)
                 # The painter asks for a selection (ask_for_selection): Select with Freehand, Use my selection, Paint everywhere.
                 self.question_controls = (self.paint_only.select_card(event) if event.get('select_area') else
-                                          self.transcript.add_question(event['question'], event.get('options', []), self.answer_question, event.get('image_path')))
+                                          self.transcript.add_question(event['question'], event.get('options', []), self.answer_question, event.get('image_path'),
+                                                                       (event.get('preview_pair') or {}).get('options'), inspect_candidate))
                 self.offer_recommended(event['id'], 'question', self.question_controls, event.get('recommended'), ready=lambda panel: not panel.busy)
             self.prompt.setPlaceholderText('Answer here, or choose an option above…')
         elif kind == 'review':
