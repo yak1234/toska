@@ -3,10 +3,10 @@
 export const stageSkills = ['reference-transfer','study-edges','study-brushwork','study-lighting','study-finish'];
 const techniques:Record<string,string[]> = {
  'reference-transfer':['paint_from_reference','continue_reference_painting','paint_reference_edges','paint_reference_surface'],
- 'study-edges':['paint_finish','refine_to_goal'], 'study-brushwork':['paint_recipe'],
- 'study-lighting':['paint_accents','paint_recipe'], 'study-finish':['paint_accents','paint_recipe','refine_to_goal'],
- 'texture-and-brushwork':['paint_recipe'], 'lighting-and-shadow':['fill_region'],
- 'repaint-area':['paint_recipe','paint_pass'], 'paint-sky':['paint_recipe'],
+ 'study-edges':['paint_finish','refine_to_goal'], 'study-brushwork':['repaint_surface','paint_recipe'],
+ 'study-lighting':['relight_region','paint_accents','paint_recipe'], 'study-finish':['paint_accents','paint_recipe','refine_to_goal'],
+ 'texture-and-brushwork':['repaint_surface','paint_recipe'], 'lighting-and-shadow':['relight_region','fill_region'],
+ 'repaint-area':['repaint_surface','paint_recipe','paint_pass'], 'paint-sky':['paint_recipe'],
  'repeat-motif':['stamp_material'], 'guided-trace':['draw_guide']
 };
 const unique=(names:string[])=>[...new Set(names)];
@@ -61,7 +61,7 @@ export function surfaceDefault(request:string) {
 type Call={tool:string;args?:{actions?:{tool:string}[]}};
 export function recipeCapInput(call:Call,approvedBrushwork:boolean) {
  if(!approvedBrushwork)return call;
- if(call.tool==='paint_recipe')return null;
+ if(call.tool==='paint_recipe'||call.tool==='repaint_surface')return null;
  if(call.tool!=='paint_batch'||!Array.isArray(call.args?.actions))return call;
  return {...call,args:{...call.args,actions:call.args.actions.filter(a=>a.tool!=='paint_recipe')}};
 }

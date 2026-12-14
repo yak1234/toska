@@ -21,3 +21,8 @@ export function studySteps() {
     ['Final review', 'Compare the full canvas with the artist’s intent and inspect important small details at native scale. Resolve the weakest passage.'],
   ].map(([title, done_when]) => ({title, done_when, scope:'whole composition', kind:'whole' as const}))];
 }
+
+/** Only whole-image requests. Edits to a specific area keep the ordinary move route. */
+export function requestsReferencePainting(text:string):boolean {
+  return /^(?:please )?(?:paint|(?:make|create) a painting (?:of|from)) (?:from )?(?:(?:this|that|the|my|our) )?(?:whole |entire |attached |supplied )?(?:reference(?: image)?|image|picture|scene|this|it)(?: from scratch)?[.!]*$/i.test(text.trim());
+}

@@ -1,4 +1,5 @@
 // @ts-check
+import { paintFolder } from './folder-paintings.mjs';
 import { LiveDiagnostics } from './live-diagnostics.mjs';
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -51,6 +52,7 @@ async function handle(command) {
       case 'set_reference_purpose': await runtime.setReferencePurpose(command); break;
       case 'remove_reference': await runtime.removeReference(command); break;
       case 'creative_direction': await runtime.creativeDirection(command); break;   // the Creative direction section: presets, sliders, overrides, locks
+      case 'folder_paintings': await paintFolder(runtime,command); break;
       case 'open_folder': await runtime.openFolder(command); break;
       case 'folder_guess': await runtime.folderGuess(command); break;
       case 'folder_goal': await runtime.setFolderGoal(command); break;      // the Folder tab's Goal image list

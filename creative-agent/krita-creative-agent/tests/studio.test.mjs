@@ -5737,7 +5737,7 @@ test('five-stage painting advances on Keep, preserves intent and offers transfer
   await singleGoalChat(h); await h.runtime.setMode('agent');
   await h.runtime.prompt(request);
   h.runtime.finishGoal=async()=>({underpainted:true,goal:{reference:{...h.runtime.study.references[0],width:768,height:1024},source:[0,0,768,1024],target:[0,0,768,1024]}});
-  await h.runtime.prompt('',{start_plan:true});
+  await h.runtime.prompt('',{start_plan:true,run_stages:false});
   for(let i=0;i<5;i++) {
    const move=h.runtime.goal.moves.at(-1);
    assert.deepEqual([move.step,move.status,move.intent],[i,'ready',request]);
@@ -5838,5 +5838,35 @@ test('actual skill reads, a successful recipe and a visible move produce separat
   assert.deepEqual(move.skill_execution.evidence,[{skill:'repaint-area',tool:'paint_recipe'}]);
   assert.deepEqual(move.skill_execution.visually_verified,['repaint-area']);
   assert.equal(move.needs_artist,undefined);
+ }finally{await h.close();}
+});
+
+test('a reference painting starts once and records five independently kept stages without manual Keep',{timeout:45000},async()=>{
+ const called=new Set();
+ const h=await harness(()=>{
+  const move=h.runtime.currentMove;
+  if(!move)return {content:'Hello'};
+  if(called.has(move.number))return call('finish_move',{summary:'Stage complete'});
+  called.add(move.number);
+  return call('paint_batch',{summary:'Stage',actions:[{tool:'paint_pass',arguments:{...pass,name:'Stage '+move.number}}]});
+ },async(op,_p,_s,id)=>op==='paint_pass'?paintResult(h,id):undefined);
+ try{
+  await singleGoalChat(h);await h.runtime.setMode('agent');
+  await h.runtime.prompt('Paint this reference.');
+  assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
+  assert.equal(called.size,0);
+  h.runtime.checkPaintingCompletion=async()=>({status:'visible'});
+  await h.runtime.prompt('',{start_plan:true});
+  const g=h.runtime.goal;
+  assert.equal(g.status,'complete');
+  assert.equal(called.size,5);
+  assert.ok(g.moves.every(m=>m.status==='kept' && m.stage_history?.after_path && m.stage_history?.before_path));
+  assert.equal(g.moves.filter(m=>m.automatic_stage).length,5);
+  assert.equal(new Set(g.moves.map(m=>m.stage_history.step_id)).size,5);
+  assert.equal(h.calls.filter(c=>c.operation==='merge_passes').length,5);
+  const id=h.runtime.study.id;
+  await h.runtime.end();
+  const restored=await h.runtime.store.load(id);
+  for(const move of restored.goal.moves)assert.ok((await readFile(move.stage_history.after_path)).length);
  }finally{await h.close();}
 });

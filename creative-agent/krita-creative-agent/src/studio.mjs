@@ -60,7 +60,7 @@ import { transferRefusal, existingPainting, WHOLE_SHARE } from './reference-tool
 import { typedStrokeRefusal, handPaintingRequested, MAX_MARKS, widthCap } from './typed-strokes.ts';
 import { openRoutesLine } from './open-routes.ts';
 import { scanFolder, readFolderText, elementStep, elementGuess, folderStepKind, elementsNamed, goalChoices, goalNamed, layoutPlanSteps, FOLDER_LIMITS, FOLDER_STEP_KINDS } from './project-folder.ts';
-import { requestsStudy, studySteps } from './painting-study.ts';
+import { requestsStudy, requestsReferencePainting, studySteps } from './painting-study.ts';
 import { explicitlyGlobal, stagePolicy, reviseStages, stagesNamed, orderStages, folderPlanSteps, shapePlan, nextStages, STAGE_CARD, stagesFromCard, PLAN_STAGES, planOrNot, PLAN_CARD, planFromCard, additionsNamed, refinePartsNamed } from './plan-stages.ts';
 import { refineGroups, partsOf, unionFound } from './refine-parts.ts';
 import { goalSharpener, sharpenedContext, noMoreDetailNote, refineRequested, pictureGoal, ENLARGEMENT } from './goal-sharpen.ts';
@@ -312,10 +312,10 @@ function moveReviewLine({verdict,findings,undone_batches,batches}) {
 const LIKENESS_CACHE=8;
 const COMPARISON_DEADLINE_MS=6000;   // Luna's goal comparison, crops included: past this the batch is kept (review, 2026-10-24)
 // Tools whose calls an element step checks (element-step-rules.ts): colour splits and selections, typed strokes, and a batch of them.
-const ELEMENT_STEP_GUARDED=['refine_to_goal','select','split_by_color','paint_pass','paint_batch','painting_toolbox','paint_contours','paint_recipe','bucket_fill','enclose_and_fill','fill_region','apply_filter','create_layer'];
+const ELEMENT_STEP_GUARDED=['refine_to_goal','select','split_by_color','paint_pass','paint_batch','painting_toolbox','paint_contours','paint_recipe','repaint_surface','relight_region','bucket_fill','enclose_and_fill','fill_region','apply_filter','create_layer'];
 // The moves that read the goal's pixels (the goal crops of brushwork and dabs wait in brushworkHost().goal).
 const GOAL_READING_TOOLS=['paint_from_reference','continue_reference_painting','paint_reference_edges','paint_reference_surface','paint_finish','refine_to_goal','texture_architecture','paint_accents','paint_snow'];
-const PACED_TOOLS=['paint_batch','paint_pass','paint_recipe','paint_contours','adjust_layer','painting_toolbox','stamp_material',...CRAFT_OPERATIONS,'letter','paint_from_reference','continue_reference_painting','paint_reference_edges','paint_reference_surface','paint_finish','refine_to_goal','paint_accents','paint_snow','paint_effect'];
+const PACED_TOOLS=['paint_batch','paint_pass','paint_recipe','repaint_surface','relight_region','paint_contours','adjust_layer','painting_toolbox','stamp_material',...CRAFT_OPERATIONS,'letter','paint_from_reference','continue_reference_painting','paint_reference_edges','paint_reference_surface','paint_finish','refine_to_goal','paint_accents','paint_snow','paint_effect'];
 /** Agent mode's request for "Paint this plan": the plan's current step, one move at a time. */
 // Project folder (B3): with a folder, Agent mode plans first. Nothing paints before the artist approves with Start painting.
 // The plan's shape (the artist, 2026-10-23; the finish added 2026-10-24, finish-stage): underpainting, finish, accents,
@@ -336,7 +336,7 @@ const TEXTURE_DOWNLOAD_MS = 120000;                    // one texture material's
 const FOLDER_PLAN_ELEMENTS = 15;                       // a plan holds 16 steps: the underpainting and 15 elements
 function studyStageOf(runtime, move) {
   const ids = runtime.goal?.single_plan?.study_steps;
-  if (!ids || runtime.study?.folder || !Number.isInteger(move?.step)) return -1;
+  if (!ids || !Number.isInteger(move?.step)) return -1;
   const id = runtime.goal.brief?.steps[move.step]?.id;
   return id ? ids.indexOf(id) : -1;
 }
@@ -2291,7 +2291,7 @@ export class StudioRuntime extends PaintingRuntime {
     // Skills (read opens skill files only) and image assets, while planning and painting.
     if (vision && (phase === 'plan' || phase === 'agent')) names.push('read','make_asset','run_skill_script');
     if (phase === 'plan' && this.mode === 'autopilot' && this.goal?.brief) names.push('start_painting');
-    if (phase === 'agent') names.push('ask_for_selection','repaint_from_asset','paint_with_asset','propose_protection','paint_from_reference','continue_reference_painting','paint_reference_edges','paint_reference_surface','paint_finish','refine_to_goal','texture_architecture','paint_accents','paint_snow','paint_effect','make_brush','list_brushes','mix_colors','paint_batch','paint_pass','paint_recipe','paint_contours','adjust_layer',...CRAFT_TOOLS,...GUIDE_TOOLS,'letter','finish_move','painting_toolbox','painting_tool_help','ask_question','record_progress','request_review');
+    if (phase === 'agent') names.push('ask_for_selection','repaint_from_asset','paint_with_asset','propose_protection','paint_from_reference','continue_reference_painting','paint_reference_edges','paint_reference_surface','paint_finish','refine_to_goal','texture_architecture','paint_accents','paint_snow','paint_effect','make_brush','list_brushes','mix_colors','paint_batch','paint_pass','paint_recipe','repaint_surface','relight_region','paint_contours','adjust_layer',...CRAFT_TOOLS,...GUIDE_TOOLS,'letter','finish_move','painting_toolbox','painting_tool_help','ask_question','record_progress','request_review');
     // Agent (collaborative) paints one move per turn: no review or progress bookkeeping tools.
     // With Luna pacing, Autopilot's host tracks plan steps; request_review stays as a backstop.
     const hidden = phase !== 'agent' ? [] : this.mode === 'agent' ? ['record_progress','request_review','ask_question',...(this.executionSettings?.move_size === 'quick' ? ['finish_move'] : [])]
@@ -2308,7 +2308,7 @@ export class StudioRuntime extends PaintingRuntime {
   /** Merge each stage's kept work into one layer, once the artist no longer needs per-pass undo: its group whole (Finish and
    * accents groups, craft layers, hidden leftovers; layer-plan goal 4), else runs of plain strokes; `lock` locks the merged
    * layer (the kept underpainting, goal 1); `force` merges even with Merge kept work off (a plan step's Met). Returns layers saved. */
-  async mergeKept(stageIds, label, {lock = false, force = false, preserve = false} = {}) {
+  async mergeKept(stageIds, label, {lock = false, force = false, preserve = false, history} = {}) {
     if (!this.study?.bound || this.faulted) return 0;
     // merging changes the layers; the artist may keep them apart. preserve (a local asset edit): never merged, only tidied.
     const merge = !preserve && (force || this.executionSettings?.merge_kept !== false);
@@ -2325,6 +2325,7 @@ export class StudioRuntime extends PaintingRuntime {
         if (result?.image_path) { this.lastObservation = result; this.study.last_image = result.image_path; }
         if (result?.passes) this.emit({type:'passes', passes:result.passes});
         if (!result?.merged_layers) break;
+        if (history) (history.layers ??= []).push({name:label(stage),id:result.layer_id});
         saved += result.merged_layers - 1;
         if (!result.remaining_runs) break;
       }
@@ -3245,7 +3246,7 @@ export class StudioRuntime extends PaintingRuntime {
         // Always, whatever Merge kept work says (the artist, 2026-10-25: option 2).
         const index=move.step_key ? this.planSteps.indexOf(move.step_key) : move.step, kept=keptLayer(this.goal.brief?.steps?.[index],move);
         // A local asset edit's coarse base, Finish and Accents stay editable layers (preserve_layers: unified asset painting).
-        await this.mergeKept(['move-'+move.number],()=>kept.name,{lock:kept.lock,force:true,preserve:!!move.preserve_layers});
+        await this.mergeKept(['move-'+move.number],()=>kept.name,{lock:kept.lock,force:true,history:move.stage_history,preserve:!!move.preserve_layers});
       },
       // An architectural refine step is met only with its texture pass (extensions/architecture-texture.ts).
       // Asked once: Met (Keep) pressed again keeps the move without it, never a loop.
@@ -3720,6 +3721,7 @@ export class StudioRuntime extends PaintingRuntime {
   /** The goal image of a chat without a folder plan: the reference with the canvas's proportions, else the first whole one. */
   singleGoal() {
     const refs = this.study?.references ?? [];
+    if (this.goal?.composition?.reference_id) return refs.find(r=>r.id===this.goal.composition.reference_id) ?? null;
     return goalReference(refs, this.lastObservation) ?? refs.find(r => r.role === 'reference' && !r.part_kind && r.source !== 'folder') ?? null;
   }
   /** Agent mode on a goal image with no folder plan (no folder, or one without elements). */
@@ -3761,7 +3763,7 @@ export class StudioRuntime extends PaintingRuntime {
     }
     if (this.goal.single_plan && steps.length && !this.singlePlanApproved()) { await this.planSingle(text, images, {revising:true}); return 'done'; }
     if (steps.length && this.firstOpenStep() < steps.length) return null;   // a plan in progress: a correction for its move
-    if (requestsStudy(said) && !this.study.folder && !this.goal.paint_only_here) {
+    if ((requestsStudy(said) || requestsReferencePainting(said)) && !this.goal.paint_only_here) {
       this.proposeStudy(said);
       await this.persist(); this.publish();
       this.setActivity('idle', 'Five stages ready. Review the plan and press Start painting.');
@@ -3787,6 +3789,7 @@ export class StudioRuntime extends PaintingRuntime {
     g.brief = withStepIds(normalizeBrief({title:'Five-stage painting', objective, requirements:[], freedom:[],
       completion:['The painting meets the approved brief at full size and in detail.'], steps}));
     g.revision++; g.approved_revision = null;
+    if (this.study.folder) g.folder_plan_root = this.study.folder.root;
     g.single_plan = {request:objective, study_steps:g.brief.steps.map(step=>step.id)};
     g.current_step = 0; g.done_steps = []; g.status = 'ready';
     delete g.plan_stages;
@@ -3897,7 +3900,7 @@ export class StudioRuntime extends PaintingRuntime {
     if (!Number.isInteger(move.step) || !this.goal.brief?.steps[move.step]) return '';
     const step = this.goal.brief.steps[move.step], file = stepFile(step), name = layerName(step.title);
     const element = file && this.study.references.find(r => r.folder_name === file);
-    const goal = this.study.references.find(r => r.source === 'folder' && r.role === 'reference') ?? (this.study.folder ? null : this.singleGoal());
+    const goal = this.goal.composition ? this.singleGoal() : this.study.references.find(r => r.source === 'folder' && r.role === 'reference') ?? (this.study.folder ? null : this.singleGoal());
     if (studyStageOf(this, move) > 0) {
       return '\nPAINTING STUDY: ' + name + '. ' + step.done_when + '\nArtist request: ' + (move.intent ?? this.goal.single_plan.intent ?? this.goal.brief.objective)
         + '\nWork on the existing paint in editable layers. Use native brushwork for this stage only. Respect all protected areas. Inspect the result before finish_move.\n';
@@ -4566,6 +4569,8 @@ export class StudioRuntime extends PaintingRuntime {
       this.pendingText.push({ text, command }); this.stop(false);
       this.setActivity('stopping', 'Finishing this brush action, then reading your message…'); return;
     }
+    let automaticMove;
+    const generation = this.stops;
     this.busy = true; this.cancelRequested = false; this.runError = undefined; this.emit({ type:'busy', busy:true });
     void this.goalSharpen?.check().catch(() => {});      // Always: the sharpening starts as soon as the goal and the canvas are known
     if (this.mode==='autopilot') this.sleepGuard.start();
@@ -4676,7 +4681,14 @@ export class StudioRuntime extends PaintingRuntime {
       if (this.mode === 'agent' && !moveKind && await this.holdForCanvasReference(text, command)) { this.setActivity('awaiting_user', REFERENCE_WAITING); return; }
       // The move is the artist's held request when a card answered it (its button is no request: review, 2026-10-24).
       const typed = !optionAnswer && !areaRequest && !addAnswer && !/^you decide[.!]*$/i.test(text.trim());
-      if (this.mode === 'agent') { await this.runMove(movePrompt, images, {...command, display_text:areaRequest ?? text, typed, ...(moveKind ? {move_kind:moveKind} : {})}); return; }
+      if (this.mode === 'agent') {
+        const sequence = command.start_plan && this.goal.single_plan?.study_steps;
+        if (sequence && !command.keep_follow) this.goal.run_stages = command.run_stages !== false;
+        const prior = this.goal.moves?.at(-1);
+        await this.runMove(movePrompt, images, {...command, display_text:areaRequest ?? text, typed, ...(moveKind ? {move_kind:moveKind} : {})});
+        if (sequence && this.goal.run_stages && prior !== this.goal.moves?.at(-1)) automaticMove = this.goal.moves.at(-1);
+        return;
+      }
       // Autopilot works toward the brief like a goal: an answer to a question the painter asked
       // mid-run goes straight back to painting, without a planning turn.
       const resumeRun = this.mode === 'autopilot' && answered?.asked_in === 'agent' && this.goal.brief && this.goal.approved_revision === this.goal.revision;
@@ -4723,11 +4735,20 @@ export class StudioRuntime extends PaintingRuntime {
     } finally {
       this.sleepGuard.stop();
       await this.persist(); this.publish();
-      this.busy = false; this.emit({ type:'busy', busy:false });
+      this.busy = false;
+      try {
       await this.goalSharpen?.settle().catch(() => {});   // a sharpened goal approved while it painted; a goal the canvas now shows small
       await this.planSteps.afterRun().catch(error => this.setActivity('error', this.redact(error.message)));   // a "good enough" move: kept, next step
       const next = this.pendingText.splice(0);
       if (next.length) await this.prompt(next.map(p => p.text).join('\n\n'), next.at(-1).command);
+      else if (automaticMove && generation === this.stops && this.canAdvanceStage(automaticMove)) {
+        automaticMove.automatic_stage = true;
+        await this.planSteps.met(automaticMove,true).catch(error => {
+          delete automaticMove.automatic_stage;
+          this.setActivity('error', this.redact(error.message));
+        });
+      }
+      } finally { if (!this.busy) this.emit({type:'busy',busy:false}); }
     }
   }
   // References go to models shrunk to MODEL_IMAGE_SIDE: APIs downscale larger images themselves,
@@ -5216,6 +5237,26 @@ export class StudioRuntime extends PaintingRuntime {
         {traceName:'skill-execution',sessionId:this.study.id,version:this.tracing.release,tags:['painter',...traceTags()]});
     } catch { /* Telemetry cannot interrupt the painting. */ }
   }
+  canAdvanceStage(move) {
+    const g = this.goal;
+    return this.mode === 'agent' && !this.cancelRequested && !this.runError && !this.faulted &&
+      g?.moves?.at(-1) === move && g.status === 'move_ready' && g.revision === g.approved_revision &&
+      !g.question && !g.pending_direction && !g.pending_requirement && !g.target_needs_review &&
+      !move.needs_artist && !move.ask_next && !move.luna_stop && !move.host_undos && !move.review?.undone_batches &&
+      move.status === 'ready' && move.actions > 0 && (move.finished || move.underpainting?.closed) &&
+      move.stage_history?.before_path && move.stage_history.after_path && move.completion?.status !== 'insufficient';
+  }
+
+  async stageSnapshot(canvas) {
+    const root = this.study.directory;
+    const data = await readFile(await containedFile(root,canvas.unguided_path ?? canvas.image_path));
+    const folder = join(root,'.previews');
+    await mkdir(folder,{recursive:true});
+    const path = join(folder,'stage-'+createHash('sha256').update(data).digest('hex')+(data[0]===255?'.jpg':'.png'));
+    await writeFile(path,data,{flag:'wx'}).catch(error=>{if(error.code!=='EEXIST')throw error;});
+    return path;
+  }
+
   async runMove(text, contextImages = [], command = {}) {
     if (this.bridgeCompatible === false) throw new Error('Reload the matching Creative Agent build in Krita before painting.');
     if (!this.models.getModel(this.study.provider,this.study.model)?.input.includes('image')) throw new Error('Painting requires a vision model. Switch to Ask or Plan for a text-only conversation.');
@@ -5233,7 +5274,7 @@ export class StudioRuntime extends PaintingRuntime {
       // The artist's own typed text (not Keep, a retry, guides, a plan step or a card's button): a Good enough pressed while
       // it starts lets it paint one batch first (plan-steps.ts).
       ...(command.typed && !command.start_plan && !command.keep_follow && !['continue','retry','guides'].includes(command.move_kind) && String(text ?? '').trim() ? {artist_message:true} : {}),
-      ...((this.folderPlanning() && this.folderPlanApproved()) || (!this.study.folder && (command.start_plan || retryStep >= 0) && this.goal.brief?.steps?.length)
+      ...((this.folderPlanning() && this.folderPlanApproved()) || ((!this.study.folder || this.goal.single_plan?.study_steps) && (command.start_plan || retryStep >= 0) && this.goal.brief?.steps?.length)
         ? this.folderStepOf(Math.min(this.goal.current_step ?? 0, this.goal.brief.steps.length - 1)) : {})};
     // A continue move (Keep of an unfinished move) carries the request it continues: "Kept. Continue my request" is a button,
     // not a request, and became the move's title and the retry's "it kept. Continue ..." (LIVE 2026-10-24).
@@ -5290,6 +5331,8 @@ export class StudioRuntime extends PaintingRuntime {
         if (Array.isArray(listed?.passes)) this.seenPasses = {study:this.study, ids:listed.passes.map(entry => entry.id)};
       }
       canvas = await this.ensureComicPage() ?? canvas;
+      if (studyStage >= 0) move.stage_history = {step_id:move.step_key,title:this.goal.brief.steps[move.step].title,
+        before_path:await this.stageSnapshot(canvas)};
       await this.checkLayerNeed(text, canvas);
       const maybeDone = !command.move_kind && this.layerNeed?.may_be_done && await this.underpainted(canvas) ? this.layerNeed.may_be_done : null;
       if (maybeDone) move.ask_next = {reason:maybeDone, elements:this.elementsToOffer()};
@@ -5322,7 +5365,7 @@ export class StudioRuntime extends PaintingRuntime {
       if (studyStage > 0) skillNote += await this.inspectStudy(move,studyStage,canvas);
       const dotNote = move.prefer_recipe && dotGuidance(move.intent ?? move.request);
       if (dotNote) skillNote += '\n'+dotNote+'\n';
-      if (move.prefer_recipe) skillNote += '\nPrefer paint_recipe for broad surfaces, one bounded recipe per material. Sample local colors, protect edges, and use typed strokes for small details. Follow the artist’s explicit method and all tool restrictions.\n';
+      if (move.prefer_recipe) skillNote += '\nPrefer paint_recipe for broad generic surfaces. Use repaint_surface for adaptive strokes on known materials and relight_region for lighting. Sample local colors, protect edges, and use typed strokes for small details. Follow the artist’s explicit method and all tool restrictions.\n';
       move.skill_execution = beginSkills(recommended,injected);
       const before = this.lunaMode()==='off' || guidesOnly || canvas.region ? null :
         !contextImages?.length && !canvas.unguided_path ? images.at(-1) :
@@ -5346,6 +5389,8 @@ export class StudioRuntime extends PaintingRuntime {
       const refineNote = guidesOnly || command.move_kind || folderMove ? '' : refineToGoalNote({text:said, area:!!this.goal.paint_only_here,
         finished:this.wholeFinished(), reading:this.messageReading?.text === said ? this.messageReading.reading : null});
       await super.runPrompt(this.context('agent') + agentMoveInstructions(this.executionSettings?.move_size, {referenceFirst:state, guidesOnly}) + referenceFirst + underpaintingNote + skillNote + folderMove + continueNote + routesNote + detailNote + (move.repaint ? repaintNote : partNote) + (refineNote ? '\n' + refineNote + '\n' : '') + (move.ask_next ? askWhenDoneNote(move.ask_next.reason, this.layerNeed.area, move.ask_next.elements) : '') + this.canvasReferenceNote() + '\nArtist:\n' + text, images);
+      if (move.stage_history && move.actions && !this.faulted)
+        move.stage_history.after_path = await this.stageSnapshot(await this.observeJudged());
       if (before && move.actions) {
         const step = studyStage>=0 ? this.goal.brief.steps[move.step] : null;
         move.completion = await this.checkPaintingCompletion(move,before,step ? step.title+' — '+step.done_when : undefined);
