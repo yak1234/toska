@@ -11,6 +11,7 @@
 // transfer that ran and was undone), the text points to surface and edges over what is there, never to another transfer.
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isPictureReference } from './reference-policy.ts';
 
 /** The skills a move gets: lay the colours. Guides are not a default (the artist, 2026-10-23: traced lines were
  * distracting next to the solid underpainting); guided-trace comes only with a request for guides. */
@@ -40,13 +41,12 @@ export function massGuidance(transfer: boolean): string {
     + '; use fill_region only for flat design areas.';
 }
 
-export type Reference = { role?: string; purpose?: string; part_kind?: string };
+export type Reference = { role?: string; purpose?: string; part_kind?: string; roles?: readonly string[] };
 
 /** A goal or general reference: an attached picture (not an asset, a construction map or a cut-out part) that the
  * painting should look like. Palette, likeness and material references guide one aspect, not the whole picture. */
 export function hasGoalReference(references: readonly Reference[] | undefined): boolean {
-  return (references ?? []).some(r => (r.role ?? 'reference') === 'reference' && !r.part_kind
-    && ['general', 'composition'].includes(r.purpose ?? 'general'));
+  return (references ?? []).some(isPictureReference);              // reference-policy.ts: the one goal test
 }
 
 export type Job = { id?: string; completed?: number; recipe?: { mode?: string; name?: string; target?: number[] }; scope?: string | null;

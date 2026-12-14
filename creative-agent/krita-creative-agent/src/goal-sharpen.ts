@@ -20,6 +20,7 @@
 //   of the same goal asks nothing: a "sharpened" answer sharpens again by itself, "original" never offers again.
 // - A failure or a Stop keeps the original with a message; a Stop offers the card again.
 // - The swap waits while a move paints (it changes what the painter reads): it happens when the run ends.
+import { isPictureReference } from './reference-policy.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -109,7 +110,7 @@ export function pictureGoal(references: readonly GoalReference[] | undefined, ca
   if (folder) return folder;
   const cw = Number(canvas?.width), ch = Number(canvas?.height);
   if (!(cw > 0 && ch > 0)) return null;
-  return (references ?? []).find(r => (r.role ?? 'reference') === 'reference' && !r.part_kind && ['general', 'composition'].includes(r.purpose ?? 'general')
+  return (references ?? []).find(r => isPictureReference(r)
     && Number(r.width) > 0 && Number(r.height) > 0 && Math.abs(Number(r.width) / Number(r.height) / (cw / ch) - 1) <= ASPECT_TOLERANCE) ?? null;
 }
 

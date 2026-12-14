@@ -18,6 +18,8 @@
 import { basename } from 'node:path';
 import type { DecisionMaker, Questions, FallbackReason } from './decisions/types.ts';
 import { elementsNamed } from './project-folder.ts';
+import { ASPECTS, ASPECT_WORDS, type Aspect } from './creative-direction.ts';
+import { departureRequested, returnToReference } from './goal-likeness.ts';
 
 /** An answer counts from this probability (a noul) or confidence (a choice); a noul at or under 1 - SURE is a sure no. */
 export const SURE = 0.7;
@@ -41,6 +43,9 @@ export type Reading = {
   stages: StageReading | null;
   /** Only when asked (`plan`: a single-image chat could plan this message), else null. */
   plan: { choice: PlanAnswer; confidence: number } | null;
+  /** Only when asked (`aspects`: the chat has a creative direction): per aspect, the probability that the message asks to
+   * change it from the reference (creative-direction D6), else null. */
+  aspects: Record<Aspect, number | null> | null;
   elapsed_ms: number; cost: number; input_tokens: number; fallback?: FallbackReason;
 };
 export type MessagePolicy = {
@@ -57,6 +62,14 @@ const REFERENCE: Record<ReferenceAnswer, string> = {
   change: 'It asks for something that differs from or adds to the reference (another colour, light, mood, atmosphere, grade or style, an added or removed object, a changed shape).',
   return: 'It asks to go back to the reference or to match it more closely.',
   neither: 'It asks to paint, refine or finish what the reference shows, only says what not to paint or what to leave alone, or says nothing about the reference.',
+};
+// Per aspect (openspec creative-direction D6): which aspects of the picture the message asks to change from the reference.
+const ASPECT_TEXT: Readonly<Record<Aspect, string>> = {
+  composition: 'the composition: where things are placed, their size, the framing, the perspective, adding, moving or removing an object',
+  pose: 'a figure\u2019s pose or gesture', identity: 'who a figure is or how their face and features look',
+  silhouette: 'the outline, shape or proportions of a figure or object', environment: 'the setting: architecture, background, weather, snow, rain or season',
+  palette: 'the colours or palette', lighting: 'the light, shadows, time of day or atmosphere',
+  brushwork: 'the brushwork or rendering style: looser, more expressive, painterly or tighter strokes', detail: 'how much detail there is: simplified or more detailed',
 };
 const noul = (instructions: string, yes: string, no: string) => ({ type: 'noul' as const, instructions, criteria: { true: yes, false: no } });
 // The plan's stages (plan-from-request goal 1, the artist 2026-10-24: "paint the underpainting" still queued Finish, Refine
@@ -80,12 +93,14 @@ const STAGE_TEXT: Record<PlanStage, string> = {
 };
 
 /** Luna's reading of one typed message: one text decision. A fallback is no reading (every answer null). */
-export async function readMessage({ client, text, elements, signal, stages = false, plan = false }: { client: DecisionMaker; text: string; elements: readonly Element[]; signal?: AbortSignal;
+export async function readMessage({ client, text, elements, signal, stages = false, plan = false, aspects = false }: { client: DecisionMaker; text: string; elements: readonly Element[]; signal?: AbortSignal;
+  /** The chat has a creative direction: also ask which aspects the message changes from the reference. */
+  aspects?: boolean;
   /** A folder plan is being made: also ask which of its stages the message asks for. */
   stages?: boolean;
   /** A single-image chat could plan this message: also ask whether it asks for one thing or several steps. */
   plan?: boolean }): Promise<Reading> {
-  const empty: Reading = { element: null, one_part: null, negation: null, hand_painting: null, reference: null, stages: null, plan: null, elapsed_ms: 0, cost: 0, input_tokens: 0 };
+  const empty: Reading = { element: null, one_part: null, negation: null, hand_painting: null, reference: null, stages: null, plan: null, aspects: null, elapsed_ms: 0, cost: 0, input_tokens: 0 };
   const listed = elements.slice(0, 24);
   const questions: Questions = {
     ...(listed.length ? { element: { type: 'choice' as const,
@@ -105,6 +120,8 @@ export async function readMessage({ client, text, elements, signal, stages = fal
       ...Object.fromEntries(PLAN_STAGES.map(stage => [`stage_${stage}`, noul(`Does the message ask for ${STAGE_TEXT[stage]}? Saying not to do it, or to leave it for later, is no.`,
         'It asks for this stage.', 'It does not ask for this stage.')])),
     } : {}),
+    ...(aspects ? Object.fromEntries(ASPECTS.map(a => [`aspect_${a}`, noul(`Does the message ask to change ${ASPECT_TEXT[a]} from what the reference shows? Asking to paint or refine what the reference shows, or to leave it alone, is no.`,
+      'It asks to change this from the reference.', 'It does not ask to change this.')])) : {}),
     ...(plan ? { plan_steps: { type: 'choice' as const, instructions: 'The painting is made from a goal image. Does the message ask the painter for one thing, or for several steps to do one after another?', criteria: { ...PLAN_STEPS } } } : {}),
   };
   let result;
@@ -134,6 +151,7 @@ export async function readMessage({ client, text, elements, signal, stages = fal
     reference: reference as Reading['reference'],
     stages: stages ? { scope: scope as StageReading['scope'], asked: Object.fromEntries(PLAN_STAGES.map(stage => [stage, p(a[`stage_${stage}`])])) as Record<PlanStage, number | null> } : null,
     plan: steps as Reading['plan'],
+    aspects: aspects ? Object.fromEntries(ASPECTS.map(x => [x, p(a[`aspect_${x}`])])) as Record<Aspect, number | null> : null,
     elapsed_ms: result.elapsed_ms, cost: result.usage.cost, input_tokens: result.usage.input_tokens };
 }
 
@@ -156,4 +174,24 @@ export function messagePolicy({ reading, act, text, elements, planned }: { readi
   const named = elementsNamed(text, elements);
   const target = named.find(name => planned.includes(name)) ?? null;
   return { source: 'keywords', target, add: [], ask_add: named.filter(name => !planned.includes(name)), part: false, departure, hand_painting: null };
+}
+
+export type AspectChange = { aspect: Aspect; direction: 'open' | 'close' };
+/** What the message changes, aspect by aspect (creative-direction D6): the phrases first (a phrase that departs from or
+ * returns to the reference applies to the aspects the message names, or, naming none, to all of them on a return), then
+ * Luna's sure answers. Unsure or no reading adds nothing: the move keeps the direction's bands. */
+// Offline phrases for aspects (Luna's per-aspect reading decides any other wording): a request to stay closer to the
+// reference returns every aspect; a change verb with an aspect named ("change the palette", "paint the crowd more
+// loosely") opens that aspect, because the latest explicit request wins over the direction (brief §2).
+const CLOSER = /\b(stay|keep|get|stick|go)\b.{0,20}\b(closer|close|true|faithful)\b.{0,20}\b(reference|photo|picture|image|source|original)\b/i;
+const CHANGE_ASPECT = /\b(change|alter|swap|own thing|freely|invent)\b|\b(make|paint|repaint|turn|render)\b.{0,60}\b(more|less|different|instead|\w{3,}ier|colder|warmer|cooler|darker|lighter|brighter|softer|looser|bolder|stormy)\b/i;
+export function aspectChanges({ reading, text }: { reading: Reading | null; text: string }): AspectChange[] {
+  const said = String(text ?? ''), named = ASPECTS.filter(a => ASPECT_WORDS[a].test(said));
+  const changes = new Map<Aspect, AspectChange['direction']>();
+  const back = returnToReference(said) || CLOSER.test(said) || (reading && !reading.fallback && reading.reference?.choice === 'return' && reading.reference.confidence >= SURE);
+  if (back) for (const a of named.length ? named : ASPECTS) changes.set(a, 'close');
+  else if (departureRequested(said) || CHANGE_ASPECT.test(said)) for (const a of named) changes.set(a, 'open');
+  if (!back && reading && !reading.fallback && reading.aspects)
+    for (const a of ASPECTS) if ((reading.aspects[a] ?? 0) >= SURE) changes.set(a, 'open');
+  return ASPECTS.filter(a => changes.has(a)).map(a => ({ aspect: a, direction: changes.get(a)! }));
 }

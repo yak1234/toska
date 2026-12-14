@@ -7,6 +7,7 @@
 // own colours and shares, drawn as a flat colour bar, with one plain sentence. No outline picture: outlines over the
 // reference looked like the tracing the artist removed. Style, colour and close-up references get none. A failure only
 // means no mass map: it never stops a chat.
+import { isPictureReference } from './reference-policy.ts';
 import { REFERENCE_BYTES, WORKING_PIXELS } from './reference-limits.ts';
 import { boundedImage } from './bounded-image.ts';
 import { createHash } from 'node:crypto';
@@ -36,7 +37,7 @@ const MAX_BYTES = REFERENCE_BYTES;           // reference-limits.ts (reference-t
 export function wantsMassMap(reference: MassReference, canvas: { width?: unknown; height?: unknown } | null | undefined): boolean {
   if ((reference.role ?? 'reference') !== 'reference' || reference.part_kind) return false;
   if (reference.source === 'folder') return true;
-  if (!['general', 'composition'].includes(reference.purpose ?? 'general')) return false;
+  if (!isPictureReference(reference)) return false;                // reference-policy.ts: the one goal test
   const cw = Number(canvas?.width), ch = Number(canvas?.height), rw = Number(reference.width), rh = Number(reference.height);
   if (!(cw > 0 && ch > 0 && rw > 0 && rh > 0)) return false;
   return Math.abs(rw / rh / (cw / ch) - 1) <= ASPECT_TOLERANCE;

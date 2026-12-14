@@ -29,6 +29,8 @@ spec = importlib.util.spec_from_file_location("defects", HERE / "evaluate-luna-d
 defects = importlib.util.module_from_spec(spec); spec.loader.exec_module(defects)
 Q = json.loads((HERE.parent / "src/visual-check-questions.json").read_text())
 FAILURES = Q["pass"]["failures"]; THRESHOLD = Q["pass"]["threshold"]
+# Set VISUAL_CHECK_PREAMBLE to a creative-direction summary to measure the preamble against the same labelled cases.
+PREAMBLE = os.environ.get("VISUAL_CHECK_PREAMBLE", "").strip()[:600]
 # Cells where each injection is visible (see inject() in evaluate-luna-defects.py).
 ACCEPT = {"splice": {"middle_left", "center", "middle_right", "bottom_left", "bottom_center", "bottom_right"},
           "duplicate": {"middle_left", "center", "middle_right", "bottom_left", "bottom_center", "bottom_right"},
@@ -75,7 +77,9 @@ def decide(key, state, questions):
 
 def pass_check(key, before, after):
     questions = {k: {"type": "noul", "instructions": v["instructions"], "criteria": v["criteria"]} for k, v in FAILURES.items()}
-    first = decide(key, parts("BEFORE (canvas before this paint pass):", before, "AFTER (canvas after this paint pass):", after), questions)
+    # PREAMBLE (creative-direction D8): measure the intent preamble the companion sends in chats with a creative direction.
+    lead = ["INTENT (the artist\u2019s creative direction; a change it allows is intended, not damage): " + PREAMBLE] if PREAMBLE else []
+    first = decide(key, parts(*lead, "BEFORE (canvas before this paint pass):", before, "AFTER (canvas after this paint pass):", after), questions)
     if first.get("refused"):
         return {"refused": True, "cost": 0}
     p = {k: first["answers"][k]["noul"] for k in FAILURES}

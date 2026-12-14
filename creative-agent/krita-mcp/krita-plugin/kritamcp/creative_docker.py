@@ -30,6 +30,7 @@ except ImportError:                                       # command_queue is not
 from .protection import ProtectionCraft
 from .feature_guard import FeatureCraft
 from .paint_only_panel import PaintOnlyBar
+from .creative_direction_panel import CreativeDirectionSection
 from .canvas_reference_viewer import AssetEditViewer, PictureButton, ReferenceViewer, box_overlay_pixmap, mask_overlay_pixmap
 from .folder_study_panel import FolderStudyCard
 from .reference_parts import part_image, crop_image, opaque_bounds
@@ -391,8 +392,14 @@ class ImagePreview(QDialog):
         self.render_image()
 
 
-REFERENCE_PURPOSES = [('general', 'Overall direction'), ('likeness', 'Character likeness'), ('composition', 'Composition'), ('palette', 'Palette'), ('material', 'Material & texture')]
-REFERENCE_CAPTIONS = {'general': 'General', 'likeness': 'Likeness', 'composition': 'Composition', 'palette': 'Palette', 'material': 'Material'}
+# What a reference is for (openspec creative-direction D4, reference-policy.ts): the five older purposes keep their meaning;
+# the rest are the brief's roles. How closely each is followed is the Creative direction section's, not the purpose's.
+REFERENCE_PURPOSES = [('general', 'Overall direction'), ('likeness', 'Character likeness'), ('composition', 'Composition'), ('palette', 'Palette'), ('material', 'Material & texture'),
+                      ('exact_target', 'Exact target (reconstruct it)'), ('starting_image', 'Starting image (may evolve)'), ('pose', 'Pose & gesture'),
+                      ('architecture', 'Architecture'), ('lighting', 'Lighting'), ('brushwork', 'Brushwork'), ('inspiration', 'Inspiration only')]
+REFERENCE_CAPTIONS = {'general': 'General', 'likeness': 'Likeness', 'composition': 'Composition', 'palette': 'Palette', 'material': 'Material',
+                      'exact_target': 'Exact', 'starting_image': 'Start', 'pose': 'Pose', 'architecture': 'Architecture', 'lighting': 'Lighting',
+                      'brushwork': 'Brushwork', 'inspiration': 'Inspiration'}
 
 
 class ReferencePreview(ImagePreview):
@@ -1800,6 +1807,8 @@ class CreativeAgentDocker(DockWidget):
         # Protected: the painting's features, each with a box the artist ticks to protect it (our Krita only).
         self.feature_changing = False
         self.features_section = FeaturesSection(self.toggle_feature); self.features_section.hide(); layout.addWidget(self.features_section)
+        # Creative direction: how closely the painting follows its references, aspect by aspect (creative_direction_panel.py).
+        self.direction_section = CreativeDirectionSection(self.send, self.ask_preset_name); self.direction_section.hide(); layout.addWidget(self.direction_section)
         # What needs an answer, on every tab and at every scroll position (update_waiting).
         self.waiting_line = QFrame(); self.waiting_line.setObjectName('waitingLine')
         waiting = QHBoxLayout(self.waiting_line); waiting.setContentsMargins(8, 2, 4, 2); waiting.setSpacing(8)
@@ -3602,6 +3611,10 @@ class CreativeAgentDocker(DockWidget):
         self.status.setText('Assistant disconnected. Reconnect to continue.')
         self.update_controls()
 
+    def ask_preset_name(self):
+        name, ok = QInputDialog.getText(self, 'Save preset', 'Name for these creative direction values:')
+        return name if ok else None
+
     def send(self, command):
         if not self.process or self.process.state() != QProcess.ProcessState.Running:
             self.status.setText('Start the assistant first.')
@@ -3791,6 +3804,7 @@ class CreativeAgentDocker(DockWidget):
             self.options_dialog.hide()
             self.update_controls()
         elif kind == 'ended':
+            self.direction_section.present(None)
             self.study_active = False; self.update_controls()
             self.new_chat()
             self.status.setText('Ready for a new conversation.')
@@ -3822,6 +3836,7 @@ class CreativeAgentDocker(DockWidget):
             self.awake_indicator.setVisible(bool(event.get('active') and event.get('display')))
         elif kind == 'goal':
             self.goal = event['goal']
+            self.direction_section.present(event.get('creative_direction'))
             if 'painting_target' in event:
                 self.painting_target = event['painting_target'] or {}
                 if self.painting_target.get('filename'): self.saved_path = self.painting_target['filename']

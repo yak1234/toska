@@ -11,7 +11,8 @@
      "true": "AFTER has a new visible straight join with misaligned content.",
      "false": "No new join; content continues naturally."
     },
-    "reference_only": true
+    "reference_only": true,
+    "kind": "technical"
    },
    "duplicate": {
     "label": "duplicated band",
@@ -20,7 +21,8 @@
      "true": "AFTER has a new repeated or stacked copy of content.",
      "false": "No new repeated band."
     },
-    "reference_only": true
+    "reference_only": true,
+    "kind": "technical"
    },
    "flat_block": {
     "label": "flat block",
@@ -30,7 +32,8 @@
      "false": "No new rectangular patch."
     },
     "blockin_exempt": true,
-    "severe": true
+    "severe": true,
+    "kind": "technical"
    },
    "stripes": {
     "label": "mechanical stripes",
@@ -38,7 +41,8 @@
     "criteria": {
      "true": "AFTER has new mechanical, evenly spaced stripes.",
      "false": "No new mechanical stripe pattern."
-    }
+    },
+    "kind": "artistic"
    },
    "ellipses": {
     "label": "pasted ellipses",
@@ -48,7 +52,8 @@
      "false": "No new pasted ellipse shapes."
     },
     "blockin_exempt": true,
-    "severe": true
+    "severe": true,
+    "kind": "technical"
    },
    "hard_graphic": {
     "label": "hard graphic look",
@@ -57,7 +62,8 @@
      "true": "AFTER newly looks graphic: hard flat shapes, cut-out edges, ribbon-like strokes.",
      "false": "No new graphic flattening."
     },
-    "blockin_exempt": true
+    "blockin_exempt": true,
+    "kind": "artistic"
    }
   },
   "location": {
@@ -114,7 +120,8 @@
     "true": "AFTER flattens or blurs forms BEFORE showed.",
     "false": "Forms BEFORE showed are as clear or clearer."
    },
-   "blockin_exempt": true
+   "blockin_exempt": true,
+   "kind": "artistic"
   },
   "feature": {
    "label": "{feature} covered",
@@ -122,7 +129,8 @@
    "criteria": {
     "true": "AFTER covered or removed the {feature} BEFORE showed.",
     "false": "The {feature} is as visible as before, or BEFORE did not show it."
-   }
+   },
+   "kind": "technical"
   },
   "any_feature": {
    "label": "an object covered",
@@ -130,7 +138,17 @@
    "criteria": {
     "true": "A distinct object from BEFORE is gone or covered in AFTER.",
     "false": "Every distinct object from BEFORE is still visible."
-   }
+   },
+   "kind": "artistic"
+  },
+  "reference_flaw": {
+   "label": "reference flaw copied",
+   "instructions": "Does AFTER newly reproduce a flaw of the REFERENCE rather than the scene it shows: compression blocks or banding, sensor noise, a watermark or text laid over it, an AI-image glitch (melted or extra fingers, garbled lettering, a smeared or repeated background), colour fringes or heavy vignetting, or blown-out or crushed areas, that is not present in BEFORE?",
+   "criteria": {
+    "true": "AFTER newly copies a flaw of the reference.",
+    "false": "AFTER copies no flaw of the reference."
+   },
+   "kind": "artistic"
   }
  },
  "new_ground": {

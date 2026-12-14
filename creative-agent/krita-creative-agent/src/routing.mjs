@@ -1,4 +1,6 @@
 // @ts-check
+import { summary, bandsOf } from './creative-direction.ts';
+import { reconstructionDefault } from './reference-policy.ts';
 import {LunaClient} from './luna-decisions.ts';
 import {createHash} from 'node:crypto';
 
@@ -59,10 +61,15 @@ export function routingState(r, direction, capabilities={}) {
  layers:(c.layers ?? []).slice(0,40).map(l=>({id:l.id,name:clean(l.name),type:l.type,visible:l.visible,locked:l.locked})),
  references:refs.slice(0,4).map(x=>({id:x.id,purpose:x.purpose ?? x.role})),
  capabilities:Object.fromEntries(Object.entries(capabilities).map(([k,v])=>[k,{available:v.available===true,selection:v.selection,prerequisites:v.prerequisites}])),
- reference_jobs:'Use list_reference_paintings to resolve job identity; do not infer a resumable job from conversation alone.'
+ reference_jobs:'Use list_reference_paintings to resolve job identity; do not infer a resumable job from conversation alone.',
+ // A chat with a creative direction (creative-direction 2.8): its summary and bands, the aspects the artist opened, and
+ // whether the references are a target to reconstruct. Older chats send exactly what they did.
+ ...(r.study?.creative_direction ? {creative_direction:{summary:summary(r.study.creative_direction.values),bands:bandsOf(r.study.creative_direction.values),
+   open_aspects:r.goal?.open_aspects ?? [],reconstruction:reconstructionDefault(r.study)}} : {})
  };
 }
-export const contextIdentity = r => createHash('sha256').update(JSON.stringify([r.study?.id,r.mode,r.goal?.revision,r.goal?.current_step,r.canvasSelection,r.regionSelection,r.decisionObservation?.document_id,r.decisionObservation?.revision,r.canvasContext?.canvas?.document_id,r.canvasContext?.canvas?.revision,r.goal?.user_updates?.at(-1)])).digest('hex');
+export const contextIdentity = r => createHash('sha256').update(JSON.stringify([r.study?.id,r.mode,r.goal?.revision,r.goal?.current_step,r.canvasSelection,r.regionSelection,r.decisionObservation?.document_id,r.decisionObservation?.revision,r.canvasContext?.canvas?.document_id,r.canvasContext?.canvas?.revision,r.goal?.user_updates?.at(-1),
+ ...(r.study?.creative_direction ? [r.study.creative_direction.revision,r.goal?.open_aspects ?? []] : [])])).digest('hex');
 function answer(value, criteria) {
  if(!value || value.type!=='choice' || !Object.hasOwn(criteria,value.choice) || !Number.isFinite(value.confidence) || value.confidence<0 || value.confidence>1) throw new Error('Malformed routing answer');
  const keys=Object.keys(criteria), p=value.probabilities;
@@ -87,7 +94,7 @@ export class LunaRouter {
   try {operation=answer(result.answers?.operation,OPERATIONS);brush=answer(result.answers?.brush,BRUSHES);}
   catch {return {...base,reason:'service_or_response_error',elapsed_ms:result.elapsed_ms,image_sent:!!image};}
   // Gradients no longer need the native gradient tool: fill_region draws them.
-  const unsupported=(operation.choice==='repair'&&!state.capabilities?.smart_patch?.available)||(operation.choice==='reference_reconstruct'&&!state.references?.length);
+  const unsupported=(operation.choice==='repair'&&!state.capabilities?.smart_patch?.available)||(operation.choice==='reference_reconstruct'&&(!state.references?.length||state.creative_direction?.reconstruction===false));
   return {...base,operation,brush,model:safeText(result.model),usage:result.usage,elapsed_ms:result.elapsed_ms,image_sent:!!image,
    status:!unsupported&&operation.confidence>=.8&&operation.choice!=='mixed_unknown'?'recommended':'fallback',reason:unsupported?'unavailable_capability':operation.confidence<.8?'uncertain':operation.choice==='mixed_unknown'?'mixed_unknown':null};
  }

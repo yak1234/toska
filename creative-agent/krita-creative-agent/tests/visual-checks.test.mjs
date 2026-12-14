@@ -202,3 +202,26 @@ test('without intent (undefined, empty or blank) the request has no extra part',
  for (const r of c.requests) assert.deepEqual(r.parts,['BEFORE (canvas before this paint pass):',before,'AFTER (canvas after this paint pass):',after]);
  for (const r of m.requests) assert.deepEqual(r.parts,['BEFORE (canvas before this painting batch):',before,'AFTER (canvas after this painting batch):',after]);
 });
+// Creative direction (D8): the intent preamble leads, before the requested change; without one nothing is added.
+test('with a creative direction the intent preamble leads the request, capped; without one the parts are unchanged',async()=>{
+ const pass=client(()=>nouls({})), move=client(()=>({answers:{...nouls({}).answers,texture_over_forms:{type:'noul',noul:.01},any_feature:{type:'noul',noul:.01}}}));
+ await passCheck({client:pass,before,after,intent:'Warm the sky',preamble:'Preserve the composition; freely reinterpret the palette. Stage: Sky.'});
+ assert.match(pass.requests[0].parts[0],/^INTENT \(the artist’s creative direction; a change it allows is intended, not damage\): Preserve the composition/);
+ assert.match(pass.requests[0].parts[1],/^ARTIST REQUESTED CHANGE .*Warm the sky$/);
+ await moveCheck({client:move,before,after,features:[],preamble:'p'.repeat(900)});
+ assert.equal(move.requests[0].parts[0].split(': ').slice(1).join(': ').length,600);
+ await passCheck({client:pass,before,after,preamble:'  '});
+ assert.deepEqual(pass.requests[1].parts,['BEFORE (canvas before this paint pass):',before,'AFTER (canvas after this paint pass):',after]);
+});
+// Reference flaws (creative-direction D16): with the REFERENCE sent, the move check also asks whether a flaw was copied.
+test('moveCheck asks about a copied reference flaw only when the reference is sent, and reports it',async()=>{
+ const answers=flaw=>({answers:{...nouls({}).answers,texture_over_forms:{type:'noul',noul:.01},any_feature:{type:'noul',noul:.01},reference_flaw:{type:'noul',noul:flaw}}});
+ const plain=client(()=>answers(.01));
+ await moveCheck({client:plain,before,after,features:[]});
+ assert.ok(!('reference_flaw' in plain.requests[0].questions));
+ const flawed=client(request=>request.purpose==='detect-move-failures' ? answers(.92) : {answers:{reference_flaw:{type:'choice',choice:'center',confidence:.9}}});
+ const result=await moveCheck({client:flawed,before,after,features:[],reference:before});
+ assert.ok('reference_flaw' in flawed.requests[0].questions);
+ assert.equal(flawed.requests[0].parts.at(-2),'REFERENCE (what the painting follows; its flaws are not to be copied):');
+ assert.deepEqual(result.findings.map(f=>f.type),['reference_flaw']);
+});

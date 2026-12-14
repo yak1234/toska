@@ -316,3 +316,16 @@ test('guide: a batch undone for a brushwork fault is sent back with the fault as
   assert.equal(brushworkCorrection([moon]), '');
   for (const fault of ['stripes', 'hard_graphic', 'flat_block', 'ellipses']) assert.ok(BRUSHWORK_FAULTS[fault]);
 });
+
+test('under a creative direction an artistic finding is kept as advice, a technical one still undoes', async () => {
+  const block = { type: 'hard_graphic', label: 'hard graphic look', probability: 0.95, location: 'center' };
+  const { host, calls, result } = setup({ reviews: [{ findings: [block] }, { findings: [block, moon] }] });
+  host.undoable = f => f.type !== 'hard_graphic';
+  host.advice = findings => 'Kept as advice: ' + findings.map(f => f.label).join(', ');
+  const kept = await result();
+  assert.equal(calls.undo.length, 0);
+  assert.match(reviewOf(kept).note, /^Kept as advice: hard graphic look/);
+  assert.match(calls.record[0].reason, /kept as advice/);
+  await result();
+  assert.equal(calls.undo.length, 1, 'a covered named feature undoes the batch');
+});

@@ -16,7 +16,7 @@ import { ensureMaterial } from './texture-library.ts';
 import { transferJobId, underpaintingState, underpaintingRefusal, closedNote, UNDERPAINTING_MOVE_NOTE } from './underpainting-move.ts';
 import { goalSpec } from './goal-spec.ts';
 import { refineToGoalNote, TOUCH_UP } from './refine-goal.ts';
-import { readMessage, messagePolicy } from './message-reading.ts';
+import { readMessage, messagePolicy, aspectChanges } from './message-reading.ts';
 import { resolvedViewSide, resolvedCropSide, modelKey, VIEW_SIDE_TODAY } from './view-size.ts';
 import { addCloseupCrops, callArea, CROP_SIDE as CLOSEUP_SIDE } from './closeup-crops.ts';
 import { comparisonArea, cropPlan, goalSource, compareWithGoal, withContext, CROP_SIDE } from './goal-comparison.ts';
@@ -53,7 +53,7 @@ import { skillsForced, traceTags } from './test-env.ts';   // a study's tag on a
 import { paceQuestions, paceState, paceAction, parsePace, stalled, levelledOff, foundMistakes, stepChecks, stepWork, handPaintedBy, callMethod, exhaustedMethods, MIN_ACTIONS_BEFORE_REVIEW, closeUpRegion } from './pacing.ts';
 import { decisionId } from './decision-records.mjs';
 import { skillCommand } from './skill-commands.ts';
-import { fillNudge, massGuidance, hasGoalReference, paintedTransfers, referenceColourPassMade, referenceFirstContext } from './reference-first.ts';
+import { fillNudge, massGuidance, paintedTransfers, referenceColourPassMade, referenceFirstContext } from './reference-first.ts';
 import { transferRefusal, existingPainting, WHOLE_SHARE } from './reference-tool.mjs';
 import { typedStrokeRefusal, handPaintingRequested, MAX_MARKS, widthCap } from './typed-strokes.ts';
 import { openRoutesLine } from './open-routes.ts';
@@ -90,6 +90,15 @@ import { assertAiImageAllowed, assetBackend, assetCheck, attachAsset, pngFromIma
 import { decodeRgba } from './png-rgba.ts';
 import { blendIntoGoal, adoptEditedGoal, originalGoal, goalView } from './goal-edit.ts';
 import { decodePlane, encodeRgba } from './shapes/png.ts';
+import { readPresetStore, writePresetStore, directionView, directionCommand, newChatDirection, resumedDirection, proposeDirection, keepDirection, KEEP_DIRECTION, DISCARD_DIRECTION } from './creative-direction-host.ts';
+import { loadPresetStore, ASPECTS, checkAllowed, directionContext, effective, effectiveValues, summary } from './creative-direction.ts';
+import { provenanceOf } from './provenance.ts';
+import { geometryViolations } from './geometry-locks.ts';
+import { reviewDirection } from './review-weights.ts';
+import { undoable, adviceNote, kindOf } from './check-policy.ts';
+import { startExperiment, countCall, addPasses, deferred, checkpointQuestions, checkpointVerdict, refine as refineExperiment, failedObjective } from './experiment-policy.ts';
+import { PURPOSES, ROLES, isPictureReference, reconstructionDefault, flawGuidance, moveBands, likenessChannels, brushworkCompared, textureCompared } from './reference-policy.ts';
+const cleanRoles = roles => Array.isArray(roles) ? [...new Set(roles.filter(r => ROLES.includes(r)))] : [];
 
 /** A Find it failure for the diagnostics: the message as the panel showed it, and the FindError's code. */
 function findFailure(type, part, error, redact) {
@@ -110,6 +119,8 @@ export const briefSchema = object({ title: line, objective: line, requirements: 
     tool:Type.Optional(Type.String({minLength:1,maxLength:400,description:'The name of the painting tool this step uses, e.g. paint_finish (look it up with painting_tool_help).'})),
     parts:Type.Optional(Type.Array(Type.String({minLength:1,maxLength:400}),{maxItems:24,description:'A refine step\'s element files, as in folder_plan_draft.'})),
     id:Type.Optional(Type.String({pattern:STEP_ID.source,description:'The step\'s id: keep it when revising that step; leave it out for a new step.'})),
+    // With a creative direction, the aspect each check is about, in the order of checks (creative-direction D11).
+    check_aspects:Type.Optional(Type.Array(Type.Union([...ASPECTS,'none'].map(a=>Type.Literal(a))),{maxItems:5,description:'With a creative direction: for each check, in order, the aspect it judges (composition, pose, identity, silhouette, environment, palette, lighting, brushwork, detail) or none.'})),
     checks:Type.Optional(Type.Array(Type.String({minLength:1,maxLength:300}),{minItems:1,maxItems:5,description:'What the finished area visibly looks like, judged on the canvas. Describe the painted result, not the absence of a seam around the rectangle being repaired.'})),
     // An architectural "Refine: <parts>" step's texture materials, one per aspect (plan-materials.ts; architecture-texture goal 7).
     materials:Type.Optional(plannedMaterialsSchema),
@@ -282,6 +293,7 @@ function actionSucceeded(response, index, call) {
   return !['failed','stopped','paused','interrupted','partial','awaiting_review'].includes(details.status);
 }
 const listOr = items => items.length > 1 ? items.slice(0, -1).join(', ') + ' or ' + items.at(-1) : items.join('');
+const KEEP_EXPERIMENT = 'Keep the experiment', REVERT_EXPERIMENT = 'Revert the experiment';
 const listAnd = items => items.length > 1 ? items.slice(0, -1).join(', ') + ' and ' + items.at(-1) : items.join('');
 const countStrokes = ({tool, args = {}}) => tool === 'paint_batch' ? (args.actions ?? []).reduce((sum, a) => sum + countStrokes({tool:a.tool, args:a.arguments}), 0)
   : Array.isArray(args.strokes) ? args.strokes.length : Number(args.stroke_count) || (Array.isArray(args.contours) ? args.contours.length : 0);
@@ -698,6 +710,13 @@ export class StudioRuntime extends PaintingRuntime {
     const move = this.currentMove ?? null, previous = matchingElement(this.study.elements, entry.name);
     if (move) move.replaced_elements = [...(move.replaced_elements ?? []), previous ? structuredClone(previous) : null];
     this.study.elements = registerElement(this.study.elements ?? [], {...entry, move:move?.number ?? 0});
+    // Geometry locks (creative-direction 4.2): a locked position or scale that this edit broke is told to the painter and the artist.
+    const broken = geometryViolations(this.study.creative_direction?.constraints, entry.name, previous?.bounds, entry.bounds);
+    if (broken.length) {
+      this.goal.geometry_violations = [...(this.goal.geometry_violations ?? []), ...broken].slice(-10);
+      this.diagnostics?.record({type:'geometry_lock_broken', element:entry.name, reasons:broken});
+      this.emit({type:'action', seconds:0, error:true, message:broken.join(' ')});
+    }
     if (entry.fitted_id) {
       const fitted = this.study.references.find(r => r.id === entry.fitted_id);
       if (fitted) this.noteRepainted({part:entry.name, asset:entry.asset_name ?? fitted.name ?? fitted.id, fitted, bounds:entry.bounds});
@@ -1000,6 +1019,8 @@ export class StudioRuntime extends PaintingRuntime {
     }
     if (this.goal?.brief && this.executionPhase==='agent') this.goal.step_work=stepWork(this.goal.step_work,call,{revision:this.goal.revision,step:this.goal.current_step ?? 0});
     if (this.mode!=='autopilot' || this.executionPhase!=='agent' || this.lunaMode()!=='guide' || !canvasPath || !this.goal?.brief) return response;
+    // An experiment is one unit for pacing (D9): its calls are paced as one, after its checkpoint.
+    if (['running','due'].includes(this.goal.experiment?.status)) return response;
     const goal=this.goal, steps=goal.brief.steps ?? [], step=Math.min(goal.current_step ?? 0, Math.max(0, steps.length-1));
     const review=goal.reviews.at(-1);
     const actionsSinceReview=goal.passes-(review?.pass_count ?? 0);
@@ -1034,7 +1055,8 @@ export class StudioRuntime extends PaintingRuntime {
       this.emit({type:'visual_check',mode:'guide',pass_id:call.id,findings:mistakes});
       // Sure damage to an established painting is undone, not just reported: traced painters left
       // flat slabs over a finished skyline and a flat oval for a painted head after being told.
-      const severe=mistakes.filter(m=>m.severe);
+      const bands=this.study?.creative_direction ? this.moveBands() : null;
+      const severe=mistakes.filter(m=>m.severe && undoable(m, bands));   // D8: artistic findings undo only on held aspects
       const undone=severe.length && (goal.auto_rejects?.[step] ?? 0)<AUTO_REJECT_LIMIT ? await this.rejectDamage(painted) : null;
       if (undone) {
         goal.auto_rejects={...goal.auto_rejects,[step]:(goal.auto_rejects?.[step] ?? 0)+1};
@@ -1143,7 +1165,8 @@ export class StudioRuntime extends PaintingRuntime {
   /** The studio side of the architecture texture (extensions/architecture-texture.ts). */
   textureHost() {
     return {
-      step: () => this.textureStep(this.paintedStepIndex()),
+      // The architecture texture follows the goal only while the creative direction keeps detail at least Adapt.
+      step: () => textureCompared(this.moveBands()) ? this.textureStep(this.paintedStepIndex()) : null,
       done: () => { const step = this.textureStep(this.paintedStepIndex()); return !!step && this.textureDone(step.key); },
       record: entry => {
         const move = this.mode === 'agent' ? this.currentMove : null;
@@ -1262,7 +1285,8 @@ export class StudioRuntime extends PaintingRuntime {
    * (sharpened when it is), the record per step on the goal (goal.step_brushwork, read by the textured brushes). */
   brushworkHost() {
     return {
-      step: () => this.textureStep(this.paintedStepIndex()),
+      // The goal's brushwork is compared only while the creative direction keeps brushwork at least Adapt (reference-policy.ts).
+      step: () => brushworkCompared(this.moveBands()) ? this.textureStep(this.paintedStepIndex()) : null,
       goal: async () => {
         await this.waitForSharpenedGoal('brushwork');               // a goal crop from the sharpened goal (goal-sharpen.ts)
         const canvas = this.decisionObservation ?? this.lastObservation, placed = canvas?.width ? await this.goalPlacement(canvas) : null;
@@ -1360,8 +1384,9 @@ export class StudioRuntime extends PaintingRuntime {
     const said=String(text ?? ''), mode=this.lunaMode();
     // Kept for this text and Decision checks mode; a failed or timed-out reading is asked again (review, 2026-10-24). A
     // reading made with the plan's stage questions (plan-from-request goal 1) serves one asked without them too.
+    const aspects=!!this.study?.creative_direction;   // a chat with a creative direction reads the message per aspect (D6)
     if (this.messageReading?.text===said && this.messageReading.study===this.study && this.messageReading.mode===mode && !this.messageReading.reading?.fallback
-      && (!stages || this.messageReading.stages) && (!plan || this.messageReading.plan)) return this.messageReading;
+      && (!stages || this.messageReading.stages) && (!plan || this.messageReading.plan) && (!aspects || this.messageReading.aspects)) return this.messageReading;
     if (!this.goal) return null;
     const index=this.study?.folder ? this.folderIndex : null;
     const elements=(index?.elements ?? []).map(e=>({name:e.name, guess:String(this.folderGuessOf(e) || e.name)}));
@@ -1369,13 +1394,13 @@ export class StudioRuntime extends PaintingRuntime {
     let reading=null;
     if (mode!=='off') {
       const client=await this.luna().catch(()=>null);
-      reading=client ? await readMessage({client, text:said, elements, signal:this.lunaSignal(), stages, plan}) : null;
+      reading=client ? await readMessage({client, text:said, elements, signal:this.lunaSignal(), stages, plan, aspects}) : null;
       this.diagnostics?.record({type:'message_reading', mode, ...(reading ? {element:reading.element, one_part:reading.one_part, negation:reading.negation,
         reference:reading.reference, hand_painting:reading.hand_painting, ...(reading.stages ? {stages:reading.stages} : {}), ...(reading.plan ? {plan:reading.plan} : {}), elapsed_ms:reading.elapsed_ms, cost:reading.cost, input_tokens:reading.input_tokens,
         ...(reading.fallback ? {fallback:reading.fallback} : {})} : {fallback:'not_connected'})});
     }
     const policy=messagePolicy({reading, act:mode==='guide', text:said, elements, planned});
-    this.messageReading={study:this.study, text:said, mode, reading, policy, stages, plan};
+    this.messageReading={study:this.study, text:said, mode, reading, policy, stages, plan, aspects};
     return this.messageReading;
   }
   /** The move's open routes (open-routes.ts): what the host allows now and what it will refuse, from the same checks the
@@ -1454,12 +1479,12 @@ export class StudioRuntime extends PaintingRuntime {
       review: async ({before,after,features,scope}) => {
         const study=scope ?? this.study;
         const [b,a]=await Promise.all([before,after].map(path=>imageContent(study.directory,path)));
-        const client=await this.luna(), signal=this.lunaSignal(), intent=this.checkIntent();
+        const client=await this.luna(), signal=this.lunaSignal(), intent=this.checkIntent(), preamble=this.checkPreamble();
         // Blank-canvas review (blank-canvas.ts): what the batch painted on empty canvas is measured first, and that
         // part is judged by what it reads as, not as a change to a painting. No measure, the review of before.
         const map=await this.changeMap(b.content,a.content);
         return reviewBatch({map,
-          over: facts => moveCheck({client,before:b.content,after:a.content,features,signal,intent,...(facts ? {facts} : {})}),
+          over: async facts => moveCheck({client,before:b.content,after:a.content,features,signal,intent,preamble,...(facts ? {facts} : {}),...(await this.flawReference())}),
           ground: async facts => {
             // The new ground read from the document, with parts at actual pixels (full-detail-review-crops); else cut from the view.
             const detailed=await this.newGroundDetail(map);
@@ -1493,6 +1518,11 @@ export class StudioRuntime extends PaintingRuntime {
       stop: message => { if (this.currentMove) this.currentMove.luna_stopped=message; this.yieldRequested=true; },
       undos: this.moveUndos(),
       release: id => this.batchStarts?.delete(id),
+      // Only with a creative direction (D8): older chats undo every finding as before.
+      ...(this.study?.creative_direction ? {
+        undoable: finding => !deferred(this.goal?.experiment, kindOf(finding)) && undoable(finding, this.moveBands()),
+        advice: findings => adviceNote(findings.map(f => f.label), this.moveBands() ?? {brushwork:'adapt', detail:'adapt'}),
+      } : {}),
     };
   }
   /** What a batch painted on empty canvas, measured by the plugin from the two views (blank_canvas.py change_map), with
@@ -1554,6 +1584,7 @@ export class StudioRuntime extends PaintingRuntime {
     return {
       active: () => this.likenessMeasureOnly() ? 'measure' : 'protect',
       why: () => this.likenessMeasureOnly(),
+      channels: () => { const mode = likenessChannels(this.moveBands()).mode; return mode === 'measure' ? 'full' : mode; },
       undos: this.moveUndos(),
       move: () => this.mode==='agent' && this.executionPhase==='agent' ? this.currentMove?.number ?? null : null,
       painting: name => PACED_TOOLS.includes(name),
@@ -1744,8 +1775,20 @@ export class StudioRuntime extends PaintingRuntime {
   likenessMeasureOnly() {
     const move=this.currentMove;
     if (this.executionSettings?.reference_first === false) return 'the artist\u2019s Reference colours setting is off';
+    if (['running','due'].includes(this.goal?.experiment?.status)) return 'an experiment is running: likeness is judged at its checkpoint';
     if (move?.departure_unclassified && !move.departure) return 'the artist\u2019s message could not be classified (Luna is off or did not answer), so it may ask for a change from the reference';
+    const channels = likenessChannels(this.moveBands());
+    if (channels.mode === 'measure') return 'the creative direction leaves the composition free, so likeness to the reference is measured, never enforced';
     return null;
+  }
+  /** The bands the current move works under (reference-policy.ts moveBands): its element's, overrides inherited, else the
+   * chat's; null for a chat without a creative direction (everything as before). */
+  moveBands(move = this.currentMove) {
+    const element = move?.element ?? move?.direction_target ?? null;
+    const bands = moveBands(this.study?.creative_direction, element ? {id:String(element)} : null);
+    // The latest explicit request wins (brief §2): aspects the artist's messages opened are painted freely for now.
+    if (bands) for (const aspect of this.goal?.open_aspects ?? []) if (bands[aspect] && ['adapt','preserve','strict'].includes(bands[aspect])) bands[aspect] = 'reinterpret';
+    return bands;
   }
   /** The artist's typed message decides whether a change from the reference is allowed (goal-likeness.ts). A departure holds
    * until a later message points back to the reference; the phrases decide first, then Luna (any language); with Luna off
@@ -1758,12 +1801,23 @@ export class StudioRuntime extends PaintingRuntime {
       // Luna's reading of this message (luna-goal-reviewer goal 2, readArtistMessage) may only add a departure or a return:
       // a matched phrase still wins over Luna's neither (review, 2026-10-24: "make the sky warmer" must never be undone);
       // a message neither decides leaves the move measured only.
-      const luna=(await this.readArtistMessage(said))?.policy.departure ?? null;
+      const read=await this.readArtistMessage(said);
+      const luna=read?.policy.departure ?? null;
       const phrase=departureRequested(said);
       if (phrase) goal.departure=phrase;
       else if (luna==='departure') goal.departure='a change from the reference (Luna)';
       else if (luna==='return' || returnToReference(said)) goal.departure=null;
       else if (luna!=='neither' && !goal.departure) goal.departure_unclassified=true;
+      // With a creative direction, the message opens or closes aspects (creative-direction D6): an opened aspect is
+      // painted freely until a message returns it to the reference; the departure is derived from them for older code.
+      if (this.study?.creative_direction) {
+        const open=new Set(goal.open_aspects ?? []);
+        const changes=aspectChanges({reading:read?.reading ?? null, text:said});
+        for (const change of changes) change.direction==='open' ? open.add(change.aspect) : open.delete(change.aspect);
+        goal.open_aspects=[...open];
+        if (!open.size && !phrase && changes.some(change => change.direction==='close')) goal.departure=null;   // every aspect back on the reference
+        if (open.size && !goal.departure) { goal.departure=`a change to ${[...open].join(', ')} (the artist\u2019s message)`; goal.departure_unclassified=false; }
+      }
     }
     return {departure:goal.departure ?? null, unclassified:!!goal.departure_unclassified};
   }
@@ -2008,6 +2062,26 @@ export class StudioRuntime extends PaintingRuntime {
   }
   /** The artist's requested change for Luna's pass and move checks (visual-checks.ts intent: a requested removal or change is
    * not flagged as damage): the move's own (a local edit's instruction), else its request, else the latest typed message. */
+  /** The visual checks' intent preamble (creative-direction D8), or undefined in a chat without a direction: the summary,
+   * the step, the aspects the artist opened and the protected or locked elements. */
+  checkPreamble() {
+    const direction=this.study?.creative_direction;
+    // Off until measured on the labelled cases (D8: "measured before it ships"; tasks 3.2): TOSKA_CHECK_PREAMBLE=1 turns it on.
+    if (!direction || process.env.TOSKA_CHECK_PREAMBLE !== '1') return undefined;
+    const step=this.goal?.brief?.steps?.[this.currentMove?.step ?? this.goal?.current_step];
+    const open=this.goal?.open_aspects ?? [], locks=direction.constraints.map(c=>c.target?.name ?? c.target?.id).filter(Boolean);
+    return [summary(effectiveValues(direction)), step ? `Stage: ${step.title}.` : '', open.length ? `Opened by the artist: ${open.join(', ')}.` : '',
+      locks.length ? `Locked: ${locks.join(', ')}.` : ''].filter(Boolean).join(' ');
+  }
+  /** The picture reference for the "copied a reference flaw" question (D16), or nothing: only with a creative direction
+   * whose detail is not Strict, and off until measured on injected cases (TOSKA_CHECK_FLAWS=1 turns it on; tasks 3.2c). */
+  async flawReference() {
+    if (process.env.TOSKA_CHECK_FLAWS !== '1' || !flawGuidance(this.study?.creative_direction ? this.moveBands() : null)) return {};
+    const picture = (this.study.references ?? []).find(r => isPictureReference(r) && r.path);
+    if (!picture) return {};
+    const image = await imageContent(this.study.directory, picture.path).catch(() => null);
+    return image ? {reference:image.content} : {};
+  }
   checkIntent() {
     const move=this.currentMove;
     const text=move?.intent ?? move?.request ?? this.goal?.messages?.findLast?.(m=>m.role==='user')?.text ?? '';
@@ -2032,7 +2106,7 @@ export class StudioRuntime extends PaintingRuntime {
       try {
         const [before,after]=await Promise.all([entry.before_path,entry.after_path].map(path=>imageContent(study.directory,path)));
         // Reference chunks (stitched bands) are the only passes that can make a hard join or duplicated band.
-        check=await passCheck({client:await this.luna(),before:before.content,after:after.content,signal,reference:String(operationId).startsWith('reference-'),intent:this.checkIntent()});
+        check=await passCheck({client:await this.luna(),before:before.content,after:after.content,signal,reference:String(operationId).startsWith('reference-'),intent:this.checkIntent(),preamble:this.checkPreamble()});
       } catch { check={fallback:'service_or_response_error'}; }
       if (this.study!==study || signal.aborted) return null;
       this.diagnostics?.record({type:'visual_check',mode,pass_id:operationId,elapsed_ms:check.elapsed_ms,
@@ -2155,6 +2229,7 @@ export class StudioRuntime extends PaintingRuntime {
   publish() {
     if (this.goal) this.emit({type:'goal',goal:this.goal,mode:this.mode,references:this.study?.references ?? [],
       plan_steps:this.planSteps.view(this.goal),
+      creative_direction:directionView(this.study?.creative_direction, this.directionPresets ?? loadPresetStore(undefined)),
       painting_target:this.study ? {document_id:this.study.target_document_id ?? this.goal.plan_target?.document_id ?? null,
         filename:this.store.resolvePainting(this.study) || (this.study.canvas?.mode==='current' ? this.canvasContext.canvas?.filename : undefined),name:this.study.canvas?.mode==='current' ? (this.canvasContext.canvas?.name || this.study.name) : this.study.name,mode:this.study.needs_resume?'resume':this.study.canvas?.mode ?? 'new',
         bound:!!this.study.bound,missing:!!this.study.painting_missing}:null});
@@ -2191,6 +2266,8 @@ export class StudioRuntime extends PaintingRuntime {
     const names = vision ? ['observe_canvas','sample_canvas_colors','view_reference','list_reference_paintings']:[];
     // The planner looks up the painting tools it plans with (plan-from-request goal 3): painting_tool_help's catalogue.
     if (phase === 'plan') names.push('ask_question','propose_plan','revise_requirement','painting_tool_help');
+    if ((phase === 'plan' || phase === 'agent') && this.study?.creative_direction) names.push('propose_direction');
+    if (phase === 'agent' && this.study?.creative_direction) names.push('start_experiment','end_experiment');   // D9
     // Skills (read opens skill files only) and image assets, while planning and painting.
     if (vision && (phase === 'plan' || phase === 'agent')) names.push('read','make_asset','run_skill_script');
     if (phase === 'plan' && this.mode === 'autopilot' && this.goal?.brief) names.push('start_painting');
@@ -2671,6 +2748,7 @@ export class StudioRuntime extends PaintingRuntime {
       throw new Error(`Step "${layerName(current.title)}" refines only its parts: it needs their area first (ask_for_selection), never refine_to_goal on the whole picture.`);
     const part = this.elementStepPart() ?? (call.tool === 'refine_to_goal' && step && folderStepKind(step) === 'accents' ? `step "${step.title}"` : null);
     if (!part) return;
+    if (this.creativeStudy()) return;   // the element-step refusals guard a reconstruction (creative-direction D12)
     const request = String(this.goal?.messages?.findLast?.(m => m.role === 'user')?.text ?? '');
     // Hand painting as the artist's latest typed message asked it (Luna's reading or the phrases, noteHandPainting).
     const handPainting = this.goal && 'hand_painting' in this.goal ? !!this.goal.hand_painting : undefined;
@@ -2837,6 +2915,16 @@ export class StudioRuntime extends PaintingRuntime {
       const execute = tool.execute;
       tool.execute = (id, args, signal) => this.paced({id, tool: tool.name, args}, () => execute(id, args, signal));
     }
+    // An experiment's budget (D9): each painting call counts once; a spent budget refuses the next call until end_experiment.
+    for (const tool of tools.filter(t=>PACED_TOOLS.includes(t.name))) {
+      const execute = tool.execute;
+      tool.execute = async (id, args, ...rest) => {
+        if (this.goal?.experiment?.status === 'due') throw new Error('Nothing was painted: the experiment\u2019s budget is spent. Call end_experiment for its checkpoint.');
+        const result = await execute(id, args, ...rest);
+        if (this.goal?.experiment?.status === 'running') this.goal.experiment = countCall(this.goal.experiment, Date.now());
+        return result;
+      };
+    }
     // An element step's refusals (element-step-rules.ts) come first, before pacing or anything paints. The material tools
     // are a Pi extension: materialHost refuses them.
     for (const tool of tools.filter(t=>ELEMENT_STEP_GUARDED.includes(t.name))) {
@@ -2919,6 +3007,8 @@ export class StudioRuntime extends PaintingRuntime {
       if (this.executionPhase !== 'plan') throw new Error('Switch to Plan before changing the brief.');
       const comicProblem = this.goal.comic ? comicPlanProblems(brief, this.goal.comic.panels) : null;
       if (comicProblem) throw new Error(comicProblem);
+      const refusedChecks = this.refusedPlanChecks(brief);
+      if (refusedChecks.length) { this.diagnostics?.record({type:'plan_checks_refused', count:refusedChecks.length}); throw new Error(`Nothing was saved. ${refusedChecks.join(' ')} Rewrite those checks as the visible outcome you intend under the creative direction, tag each with its aspect in check_aspects, and call propose_plan again.`); }
       brief=this.shapeFolderBrief(this.folderScopes(structuredClone(brief)));this.protectDraftRequirements();
       // A step's tool is a painting tool's name or nothing: free text the planner wrote there is dropped (review 2026-10-24).
       {const known=this.knownTools(); brief={...brief,steps:brief.steps.map(({tool,...step})=>typeof tool==='string' && known.includes(tool.trim()) ? {...step,tool:tool.trim()} : step)};}
@@ -2960,6 +3050,44 @@ export class StudioRuntime extends PaintingRuntime {
         await this.persist(); this.publish(); this.emit({type:'question',...this.goal.question});
         return {message:'The proposed requirement change is awaiting explicit acceptance. Stop now.'};
       });
+    add('propose_direction', 'Propose a creative direction change the artist\u2019s latest message asked for: an override (an element, group, region, layer or reference painted with more or less freedom than the rest, e.g. the crowd\u2019s brushwork looser: values 0-100 per aspect, low = free, high = faithful) or a lock (a hard constraint: position, scale, pose, identity, silhouette, region, layer, detail or relationship). Quote the message exactly. Agent and Plan show a Keep / Discard card and stop; Autopilot applies it. Not for one-off instructions about the current move.',
+      object({ change: Type.Union([Type.Literal('override'), Type.Literal('lock')]),
+        target: object({ kind: Type.Union(['element','group','region','layer','reference'].map(k => Type.Literal(k))), id: Type.String({minLength:1,maxLength:120}),
+          name: Type.Optional(Type.String({maxLength:120})), parents: Type.Optional(Type.Array(Type.String({maxLength:120}),{maxItems:8})) }),
+        values: Type.Optional(object(Object.fromEntries(['composition','pose','identity','silhouette','environment','palette','lighting','brushwork','detail'].map(k => [k, Type.Optional(Type.Integer({minimum:0,maximum:100}))])))),
+        lock: Type.Optional(Type.Union(['position','scale','pose','identity','silhouette','region','layer','detail','relationship'].map(k => Type.Literal(k)))),
+        description: line, user_quote: Type.String({minLength:4,maxLength:2000}) }), async p => {
+        if (!['plan','agent'].includes(this.executionPhase)) throw new Error('Direction changes are proposed in Plan or Agent.');
+        const latest = this.goal.user_updates.at(-1) ?? this.goal.messages.filter(m => m.role === 'user').at(-1)?.text ?? '';
+        const proposal = proposeDirection(this.study.creative_direction, p, latest, randomUUID());
+        if (this.mode === 'autopilot') {
+          await this.keepDirectionProposal(proposal, this.goal.messages.filter(m => m.role === 'user').at(-1)?.id);
+          return {message:'Applied: '+proposal.question.replace(/ Keep this\?$/, '')+' Continue painting with it.'};
+        }
+        this.goal.pending_direction = proposal;
+        this.goal.question = {id:randomUUID(),question:proposal.question,options:[KEEP_DIRECTION,DISCARD_DIRECTION]};
+        this.goal.status = 'needs_input'; this.yieldRequested = true;
+        await this.persist(); this.publish(); this.emit({type:'question',...this.goal.question});
+        return {message:'The direction change is awaiting the artist\u2019s Keep or Discard. Stop now.'};
+      });
+    add('start_experiment', 'Start a bounded, reversible experiment toward one objective the creative direction leaves open (a new palette for the sky, a looser crowd): its criteria (what the canvas shows when it worked) and a budget of painting calls and seconds. While it runs, artistic review waits for its checkpoint; technical checks and protected areas still act at once. End it with end_experiment; a spent budget ends it.',
+      object({ objective: Type.String({minLength:1,maxLength:300}), criteria: Type.Array(Type.String({minLength:1,maxLength:300}),{minItems:1,maxItems:4}),
+        expected: Type.Optional(Type.String({maxLength:300})), area: Type.Optional(Type.String({maxLength:200})),
+        budget_calls: Type.Optional(Type.Integer({minimum:1,maximum:12})), budget_seconds: Type.Optional(Type.Integer({minimum:30,maximum:1200})) }), async args => {
+        if (!this.study.creative_direction) throw new Error('Experiments need a creative direction.');
+        if (['running','due'].includes(this.goal.experiment?.status)) throw new Error('An experiment is already running: call end_experiment first.');
+        if (failedObjective(this.goal.experiments, args.objective) >= 2) throw new Error('This objective was reverted twice as an experiment: that is a stall. Tell the artist what you tried and choose another approach.');
+        const experiment = startExperiment(args, {now:Date.now(), move:this.currentMove?.number ?? null, image_path:this.lastObservation?.image_path ?? null,
+          known_pass_ids:this.seenPasses?.study === this.study ? this.seenPasses.ids : []});
+        if (typeof experiment === 'string') throw new Error(experiment);
+        this.goal.experiment = experiment;
+        if (this.currentMove) this.currentMove.experiment = {objective:experiment.objective};
+        this.diagnostics?.record({type:'experiment_started', objective:experiment.objective, budget:experiment.budget});
+        await this.persist(); this.publish();
+        return {started:true, budget:experiment.budget, note:'Paint the experiment now. Artistic review waits for its checkpoint; technical damage and protected areas are still refused at once. Call end_experiment when it is done.'};
+      });
+    add('end_experiment', 'End the running experiment: the host compares the canvas before and now against its criteria and recommends keep, refine or revert. In Agent mode the artist decides on a card; Autopilot follows the recommendation.',
+      object({}), async () => this.experimentCheckpoint());
     add('record_progress', 'Record which plan step (0-based, in the suggested order) you are working on and the concrete visible improvement. Do not mark the overall painting complete.',
       object({ step: Type.Integer({ minimum: 0, maximum: 15 }), observation: line, next_focus: line }), async p => {
         if (this.executionPhase !== 'agent' || p.step >= (this.goal.brief?.steps.length ?? 0)) throw new Error('Use an existing painting step.');
@@ -3003,6 +3131,7 @@ export class StudioRuntime extends PaintingRuntime {
     return `HOST MODE: ${this.mode.toUpperCase()}. CURRENT PHASE: ${phase.toUpperCase()}.\n` + this.aiImageContext(phase) + JSON.stringify({
       routing_advice:this.lunaMode()==='guide' ? routingAdvice(this.routingDecision,{phase,offered:name=>this.toolOffered(name)}):null,
       brief: this.goal.brief, current_step_in_order:this.goal.brief?.steps[this.goal.current_step],
+      creative_direction:this.directionPrompt(),
       plan_step_marks:this.goal.brief ? stepMarksContext(this.goal.brief.steps,this.goal.step_marks) : undefined,
       ...(this.mode==='agent' ? {recent_moves:(this.goal.moves ?? []).slice(-4).map(({number,title,status,request})=>({number,title,status,request}))} : {}),
       model_can_receive_images:!!this.models.getModel(this.study.provider,this.study.model)?.input.includes('image'),
@@ -3047,7 +3176,7 @@ export class StudioRuntime extends PaintingRuntime {
         ? {part_of:original?.id ?? null, part_kind:item.part_kind, bounds:item.bounds} : {};
       // An image from the project folder keeps its name there (study.folder), so the plan and the panel can find it.
       const folder = typeof item.folder === 'string' && item.folder ? {source:'folder', folder_name:item.folder.slice(0,400)} : {};
-      this.study.references.push({ id, path, source_path: item.path, role: item.role ?? 'reference',purpose:['likeness','composition','palette','material','general'].includes(item.purpose)?item.purpose:'general',notes:String(item.notes ?? '').slice(0,2000),name:String(item.name || basename(item.path)).slice(0,200), ...info, ...part, ...folder });
+      this.study.references.push({ id, path, source_path: item.path, role: item.role ?? 'reference',purpose:PURPOSES.includes(item.purpose)?item.purpose:'general',...(cleanRoles(item.roles).length ? {roles:cleanRoles(item.roles)} : {}),notes:String(item.notes ?? '').slice(0,2000),name:String(item.name || basename(item.path)).slice(0,200), ...info, ...part, ...folder });
     }
     await this.persist(); this.publish();
     this.startMassMaps();
@@ -3753,10 +3882,32 @@ export class StudioRuntime extends PaintingRuntime {
       move.repaint = {reference_id:element.id, name:basename(file)};
       return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}". This folder has an underpainting, not a finished goal: repaint this element from its own image. One call: repaint_from_asset with reference_id ${element.id} (${file}) and part "${part}"${set ? `; its area is set (${chipLine(set)})` : ''}. The host opens the viewer: the artist confirms the element\u2019s area (proposed from the registry or found), sees a local picture made by the image model from the element\u2019s image (it needs the artist\u2019s AI image allowance) and presses Paint it; the host then paints it inside its area only, as its own move. When it says the viewer is open, stop and end your turn. If it says nothing was painted (AI images off, or the picture failed), tell the artist what it said and call finish_move: do not paint the element another way and do not make an image. Once it has painted, call finish_move: no paint_finish, surface, edge, accent or refine passes.\n`;
     }
+    // A creative study (creative-direction D12): the element is painted under its bands, not copied from the goal.
+    if (this.creativeStudy()) return this.creativeElementMove(move, {name, file, element, goalText, guides});
     const area = this.goal.paint_only_here, refused = 'No split_by_color, colour selections (magic wand, colour ranges), materials or typed strokes: the host refuses them in an element step unless the artist asks for them.';
     if (area && this.wholeFinished()) return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}", the element the artist asked for, inside the Paint only here area (${chipLine(area)}). The whole picture is finished: refine the element to the goal's real detail size, never underpaint it again: 1. paint_finish with detail "fine" (2-4 px strokes from ${goalText}), which works in the area by default (an area of more than 35% of the canvas: refine_to_goal, which works in it by default; fine works inside the area up to 35%); 2. paint_accents from ${goalText}, which works in the area by default. ${refused} Its look also comes from the element reference ${element.id} (${file}). Then finish_move.\n`;
     if (area) return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}", the element the artist asked for, inside the Paint only here area (${chipLine(area)}). The default sequence: 1. paint_from_reference of ${goalText}, the whole goal over the whole canvas with its default steps: the underpainting engine at full strength, and only the dabs inside the area are painted; 2. paint_finish, which works in the area by default (its soft parts blended, its forms restroked from the goal); 3. paint_accents from ${goalText}, which works in the area by default. ${refused} Its look also comes from the element reference ${element.id} (${file}). Then finish_move.\n`;
     return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}", the element the artist asked for, on a layer named "${name}". Its look comes from the element reference ${element.id} (${file}); ${goalText} decides where it sits. The artist chose to paint it without an area: refine it where the underpainting already has it with paint_accents on its area from ${goalText} (or the element's aligned close-up), Krita's layers and filters for its light and colour${guides ? `; over its guide (draw_guide with element "${name}") first` : '; draw a guide only when the artist asks for one'}. ${refused} Then finish_move. When it reads as finished you may propose protecting it (propose_protection).\n`;
+  }
+  /** A chat with a creative direction whose references are not a target to reconstruct (reference-policy.ts): folder
+   * element steps take the creative routes and the reconstruction refusals do not apply. Older chats never are. */
+  creativeStudy() {
+    // Only a study with a picture reference the direction frees: with none there is nothing to reconstruct or not.
+    return !!this.study?.creative_direction && (this.study.references ?? []).some(isPictureReference) && !reconstructionDefault(this.study);
+  }
+  /** A folder element step in a creative study (D12): the element's effective bands and the routes allowed to reach them. */
+  creativeElementMove(move, {name, file, element, goalText, guides}) {
+    const bands = this.moveBands({element:element.id}) ?? {}, area = this.goal.paint_only_here;
+    const held = Object.entries(bands).filter(([, b]) => b === 'preserve' || b === 'strict').map(([a]) => a);
+    const free = Object.entries(bands).filter(([, b]) => b === 'reinterpret' || b === 'reinvent').map(([a]) => a);
+    const routes = ['native brush strokes (paint_batch, paint_pass)', 'recolour or relight it to the scene (Krita\u2019s layers and filters, adjust_layer)',
+      'adapt its perspective and scale to where it sits', 'simplify or embellish it', ...(this.toolOffered('make_brush') ? ['a brush made from the asset\u2019s material (make_brush)'] : []),
+      'combine it with other assets', 'invent parts the asset lacks', `an initial repaint_from_asset with reference_id ${element.id}, then refine it in the scene\u2019s own brushwork`];
+    return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}", on a layer named "${name}"${area ? `, inside the Paint only here area (${chipLine(area)})` : ''}. `
+      + `Its asset is ${element.id} (${file}); ${goalText} decides where it sits. The creative direction for this element: `
+      + `${held.length ? `keep its ${listAnd(held)} close to the asset` : 'nothing is held to the asset'}${free.length ? `; its ${listAnd(free)} are yours to develop` : ''}; everything else is adapted to the painting. `
+      + `Choose the route that serves that: ${routes.join('; ')}. Never paste the asset in as an image. When a fit fails, change technique rather than repeating it`
+      + `${guides ? `; draw its guide (draw_guide with element "${name}") first` : ''}. Then finish_move. When it reads as finished you may propose protecting it (propose_protection).\n`;
   }
   /** Ask when it may be done: the elements the painter offers the artist. The project folder's elements, else the plan's
    * steps not yet done; empty when there are neither (the painter names what it sees). Goal 1 (close-ups) may narrow this. */
@@ -4070,12 +4221,119 @@ export class StudioRuntime extends PaintingRuntime {
   }
   async setReferencePurpose(command) {
     if (this.busy || !this.study) throw new Error('Pause the conversation before changing a reference.');
-    if (!['likeness','composition','palette','material','general'].includes(command.purpose)) throw new Error('Choose how this reference guides the painting.');
+    if (!PURPOSES.includes(command.purpose)) throw new Error('Choose how this reference guides the painting.');
     const reference=this.study.references.find(r=>(command.id && r.id===command.id) || (command.path && r.path===command.path));
     if (!reference) throw new Error('This reference is no longer attached.');
     reference.purpose=command.purpose;reference.notes=String(command.notes ?? '').slice(0,2000);
+    // Roles (reference-policy.ts): the artist's own list when the command sends one, else the purpose decides them.
+    if (Array.isArray(command.roles)) { const roles = cleanRoles(command.roles); if (roles.length) reference.roles = roles; else delete reference.roles; }
+    else delete reference.roles;
     if (this.goal.brief) {this.goal.approved_revision=null;this.goal.revision++;this.goal.status='ready';}
     await this.persist();this.publish();
+  }
+  /** The running experiment's checkpoint (D9): Luna compares before and now against its criteria (no answer: keep, nothing
+   * is undone blind). Agent mode asks the artist on a card; Autopilot follows the recommendation. */
+  async experimentCheckpoint() {
+    const experiment = this.goal?.experiment;
+    if (!experiment || !['running','due'].includes(experiment.status)) throw new Error('No experiment is running.');
+    let verdict = {better:null, recommendation:'keep'};
+    const before = experiment.checkpoint.image_path, now = this.lastObservation?.image_path;
+    if (this.lunaMode() !== 'off' && before && now && before !== now) {
+      try {
+        const [b, a] = await Promise.all([before, now].map(path => imageContent(this.study.directory, path)));
+        const result = await (await this.luna()).decide({signal:this.lunaSignal(), purpose:'experiment-checkpoint', questions:checkpointQuestions(experiment),
+          parts:['BEFORE (the canvas when the experiment started):', b.content, 'NOW (the canvas after the experiment):', a.content]});
+        if (!result.fallback) verdict = checkpointVerdict(experiment, result.answers);
+      } catch { /* no comparison: keep */ }
+    }
+    this.diagnostics?.record({type:'experiment_checkpoint', objective:experiment.objective, calls:experiment.calls, passes:experiment.passes.length, ...verdict});
+    if (this.mode === 'agent' && verdict.recommendation !== 'refine') {
+      this.goal.experiment = {...experiment, status:'decided', ...verdict};
+      const rated = verdict.better === null ? 'I could not compare it with before' : `Luna rates it ${Math.round(verdict.better * 100)}% likely better at its criteria`;
+      this.goal.question = {id:randomUUID(), question:`Experiment "${experiment.objective}": ${rated}. I recommend to ${verdict.recommendation === 'keep' ? 'keep' : 'revert'} it.`, options:[KEEP_EXPERIMENT, REVERT_EXPERIMENT]};
+      this.goal.status = 'needs_input'; this.yieldRequested = true;
+      await this.persist(); this.publish(); this.emit({type:'question', ...this.goal.question});
+      return {recommendation:verdict.recommendation, better:verdict.better, message:'The artist decides on the card: stop now.'};
+    }
+    return this.applyExperimentVerdict(verdict.recommendation, verdict);
+  }
+  /** Keep, refine (one fresh half budget) or revert (its passes rejected through the pass history) the experiment. */
+  async applyExperimentVerdict(choice, verdict = {}) {
+    let experiment = this.goal?.experiment;
+    if (!experiment) return {message:'No experiment.'};
+    if (choice === 'refine') {
+      this.goal.experiment = refineExperiment(experiment, Date.now());
+      await this.persist(); this.publish();
+      return {recommendation:'refine', better:verdict.better ?? null, budget:this.goal.experiment.budget, message:'Not clearly better yet: one refinement with half the budget, then end_experiment again.'};
+    }
+    let undone = null;
+    if (choice === 'revert' && experiment.passes.length) undone = await this.rejectDamage(experiment.passes);
+    experiment = {...experiment, status:choice === 'revert' ? 'reverted' : 'kept', ...verdict};
+    this.goal.experiments = [...(this.goal.experiments ?? []), {objective:experiment.objective, status:experiment.status, calls:experiment.calls, better:experiment.better ?? null}].slice(-20);
+    this.goal.experiment = null;
+    this.emit({type:'action', seconds:0, message:`Experiment "${experiment.objective}" ${experiment.status === 'reverted' ? 'reverted' : 'kept'}.`});
+    await this.persist(); this.publish();
+    return {recommendation:choice, better:verdict.better ?? null, ...(choice === 'revert' ? {reverted_pass_ids:undone?.ids ?? [], message:undone ? 'Reverted: the canvas is as it was before the experiment.' : 'Nothing to revert.'} : {message:'Kept.'})};
+  }
+  /** The creative direction for this turn's prompt (creative-direction D7, D16): the summary, the bands of the current
+   * move's element with overrides inherited, the locks, the aspects the artist's messages opened, the reference-flaw
+   * guidance, and the locks still waiting for their protected area. Undefined in a chat without a direction. */
+  directionPrompt() {
+    const direction = this.study?.creative_direction;
+    if (!direction) return undefined;
+    const element = this.currentMove?.element ?? this.currentMove?.direction_target ?? null;
+    const lines = [directionContext(direction, element ? {kind:'element', id:String(element)} : undefined)];
+    const open = this.goal?.open_aspects ?? [];
+    if (open.length) lines.push(`The artist's messages opened ${open.join(', ')}: paint ${open.length > 1 ? 'them' : 'it'} freely until a message returns ${open.length > 1 ? 'them' : 'it'} to the reference.`);
+    const flaws = flawGuidance(this.moveBands());
+    if (flaws) lines.push(flaws);
+    if (this.executionPhase === 'plan') lines.push('PLAN CHECKS under this direction: steps state outcomes, not tools (name a tool only when the artist or the direction requires it); tag each check with its aspect in check_aspects; a check asking for the reference\u2019s look on a Freely reinterpret or Reinvent aspect is refused.');
+    const broken = this.goal?.geometry_violations ?? [];
+    if (broken.length) lines.push(`GEOMETRY LOCKS BROKEN: ${broken.slice(-3).join(' ')} Put it back (Undo the move or repaint it in place) unless the artist asks otherwise.`);
+    const due = this.goal?.direction_protection_due ?? [];
+    if (due.length) lines.push(`Locks kept by the artist that need a protected area: ${due.join(', ')}. Call propose_protection for each (by name) before painting near it.`);
+    return lines.join('\n');
+  }
+  /** Plan checks that ask for the reference's look on an aspect the direction leaves free (D11), as reasons; none without a direction. */
+  refusedPlanChecks(brief) {
+    const direction = this.study?.creative_direction;
+    if (!direction) return [];
+    const reasons = [];
+    for (const step of brief?.steps ?? []) {
+      const bands = effective(direction, step.scope ? {kind:'element', id:String(step.scope)} : undefined);
+      (step.checks ?? []).forEach((text, i) => {
+        const tagged = step.check_aspects?.[i];
+        const verdict = checkAllowed({text, aspect:tagged && tagged !== 'none' ? tagged : null}, bands);
+        if (!verdict.allowed) reasons.push(`Step "${step.title}": ${verdict.reason}`);
+      });
+    }
+    return reasons;
+  }
+  /** A kept direction proposal (propose_direction): the change, the locked requirement a semantic lock writes, and a
+   * note when a pixel or position lock still needs its protected area. */
+  async keepDirectionProposal(proposal, message_id) {
+    const kept = keepDirection(this.study.creative_direction, proposal, {message_id});
+    this.study.creative_direction = kept.direction;
+    if (kept.requirement && !this.goal.locked_requirements.includes(kept.requirement)) {
+      this.goal.locked_requirements.push(kept.requirement);
+      if (this.goal.brief && !this.goal.brief.requirements.includes(kept.requirement)) this.goal.brief.requirements.push(kept.requirement);
+    }
+    if (kept.needsProtection) this.goal.direction_protection_due = [...new Set([...(this.goal.direction_protection_due ?? []), kept.needsProtection])];
+    this.emit({type:'action',seconds:0,message:'Creative direction: '+proposal.question.replace(/ Keep this\?$/, '')});
+    await this.persist(); this.publish();
+  }
+  /** The panel's Creative direction section (creative-direction-host.ts): presets, sliders, Reset, Save preset, the
+   * overrides and locks lists. A stale base revision is refused and the panel reloads from the published state. */
+  async creativeDirection(command) {
+    if (!this.study || !this.goal) throw new Error('Start a conversation first.');
+    this.directionPresets ??= await readPresetStore(this.store.stateDirectory);
+    let result;
+    try { result = directionCommand(this.study.creative_direction, this.directionPresets, command); }
+    catch (error) { if (error?.code === 'stale_revision') this.publish(); throw error; }
+    if (result.storeChanged) { await writePresetStore(this.store.stateDirectory, result.store); this.directionPresets = result.store; }
+    if (result.changed) { this.study.creative_direction = result.direction; await this.persist(); }
+    this.publish();
+    if (result.message) this.emit({type:'action', seconds:0, message:result.message});
   }
   async removeReference(command) {
     if (this.busy) throw new Error('Pause before removing a reference.');
@@ -4120,6 +4378,9 @@ export class StudioRuntime extends PaintingRuntime {
     this.study = { id, directory, name: p.name ?? 'Creative painting', references: [], provider: p.provider, model: p.model,
       experiment: p.experiment ?? 'free', explicit_new_canvas:p.mode === 'new', bound: false, canvas: { mode: p.mode ?? 'current', width: p.width ?? 768, height: p.height ?? 1024,
         background: p.background ?? '#ece3d4' }, started_at: stamp() };
+    // Creative direction (creative-direction-host.ts): a new chat starts with the artist's last preset; older chats keep none.
+    this.directionPresets = await readPresetStore(this.store.stateDirectory);
+    this.study.creative_direction = newChatDirection(this.directionPresets);
     try {
       await mkdir(directory,{recursive:true});
       await this.addReferences(p.references);
@@ -4290,6 +4551,14 @@ export class StudioRuntime extends PaintingRuntime {
       this.goal.review_start_index=this.goal.reviews.length;
       const images = await this.prepareContext(message,contextRequest);
       this.routingStageKey=null;
+      if (this.goal.experiment?.status === 'decided' && [KEEP_EXPERIMENT, REVERT_EXPERIMENT].includes(text.trim())) {
+        await this.applyExperimentVerdict(text.trim() === REVERT_EXPERIMENT ? 'revert' : 'keep', {better:this.goal.experiment.better ?? null});
+        if (this.goal.question?.options?.includes(KEEP_EXPERIMENT)) this.goal.question = null;
+      }
+      if (this.goal.pending_direction) {
+        const proposal = this.goal.pending_direction; this.goal.pending_direction = null;
+        if ((text.trim() === KEEP_DIRECTION || command.direction_change_accept === true) && this.study.creative_direction) await this.keepDirectionProposal(proposal, message?.id);
+      }
       if (this.goal.pending_requirement) {
         const change = this.goal.pending_requirement;
         if (text.trim() === 'Apply this requirement change' || command.requirement_change_accept === true) {
@@ -4372,7 +4641,7 @@ export class StudioRuntime extends PaintingRuntime {
       // something awaits the artist (a question or requirement change, or a plan that no longer
       // fits the canvas). A finished painting starts again only for new direction: a revised
       // plan or start_painting. Ask and Plan are the modes for discussion without painting.
-      const openForArtist = this.goal.question || this.goal.pending_requirement || this.goal.target_needs_review;
+      const openForArtist = this.goal.question || this.goal.pending_requirement || this.goal.pending_direction || this.goal.target_needs_review;
       const proceed = !wasComplete || useReadyPlan || this.startRequested || this.goal.status === 'ready';
       if (this.mode === 'autopilot' && !this.cancelRequested && !this.runError && !openForArtist && this.goal.brief && proceed) {
         this.goal.approved_revision = this.goal.revision;
@@ -4616,7 +4885,7 @@ export class StudioRuntime extends PaintingRuntime {
     }
     // A stroke pass ended early: Stop in Krita, or the artist switched documents.
     if (result?.stopped && !this.cancelRequested) { this.stop(); this.setActivity('paused',result.stopped); }
-    this.noteProtection(operation, result);
+    this.noteProtection(operation, result, params);
     if (result?.image_path) {
       this.lastObservation = result;
       this.study.editable_layers = (result.layers ?? []).filter(l => l.editable_by_agent).map(l => l.id);
@@ -4627,6 +4896,7 @@ export class StudioRuntime extends PaintingRuntime {
     if (Array.isArray(result?.passes)) this.seenPasses = {study:this.study, ids:result.passes.map(entry => entry.id)};   // per chat
     if (mutates(operation) && !result.replayed) {
       this.goal.passes++; this.goal.stage_operations++; this.passesThisCycle++;
+      if (['running','due'].includes(this.goal.experiment?.status) && Array.isArray(result.passes)) this.goal.experiment = addPasses(this.goal.experiment, result.passes);
       this.goal.uncertain_streak = 0; this.goal.uncertain_strategy_at = 0;
       if (result.passes) this.emit({type:'passes',passes:result.passes});
       await this.persist(); this.publish();
@@ -4672,8 +4942,13 @@ export class StudioRuntime extends PaintingRuntime {
   }
   // Each time an operation reaches into a protected area the artist hears it at once; the painter is told in the
   // result, and plainly from the third time in one move or plan step.
-  noteProtection(operation, result) {
-    if (operation === 'propose_protection' && result?.area) this.emit({type:'protection_proposed', area:result.area});
+  noteProtection(operation, result, params = {}) {
+    if (operation === 'propose_protection' && result?.area) {
+      this.emit({type:'protection_proposed', area:result.area});
+      // A lock's protected area is now proposed: it is no longer due (creative-direction 1.4).
+      const named = String(params?.name ?? '').trim().toLowerCase();
+      if (this.goal?.direction_protection_due?.length && named) this.goal.direction_protection_due = this.goal.direction_protection_due.filter(n => String(n).toLowerCase() !== named);
+    }
     if (!result?.protected?.length) return;
     const move = this.mode === 'agent' && this.currentMove;
     const where = move ? 'Move '+move.number : 'Step '+((this.goal?.current_step ?? 0)+1);
@@ -4726,7 +5001,7 @@ export class StudioRuntime extends PaintingRuntime {
     if (this.lunaMode()!=='off' && before?.image_path && current.image_path) {
       try {
         const [b,a] = await Promise.all([judgedImage(before),judgedImage(current)].map(path=>imageContent(this.study.directory,path)));
-        check = await passCheck({client:await this.luna(),before:b.content,after:a.content,signal:this.lunaSignal(),intent:this.checkIntent()});
+        check = await passCheck({client:await this.luna(),before:b.content,after:a.content,signal:this.lunaSignal(),intent:this.checkIntent(),preamble:this.checkPreamble()});
       } catch { check = {fallback:'service_or_response_error'}; }
     }
     const message = this.redact(error.message);
@@ -4969,7 +5244,9 @@ export class StudioRuntime extends PaintingRuntime {
   /** Reference first (reference-first.ts): an Agent move, the setting on, a goal reference, and no reference colour pass in
    * this chat yet (a transfer whose moves were all undone counts as not done). Null, or whether a whole transfer is available. */
   async referenceFirstState(observation = this.decisionObservation ?? this.lastObservation) {
-    if (this.mode !== 'agent' || this.executionSettings?.reference_first === false || !hasGoalReference(this.study?.references)) return null;
+    // Reference first only where the painting reconstructs its reference (reference-policy.ts): every goal in a chat without
+    // a creative direction, as before; with one, an exact target or a faithful direction.
+    if (this.mode !== 'agent' || this.executionSettings?.reference_first === false || !reconstructionDefault(this.study)) return null;
     if (await referenceColourPassMade(this.study.directory, {revision:this.goal?.revision, undone:this.undoneReferenceJobs()})) return null;
     return {transfer: await this.wholeTransferAvailable(observation)};
   }
@@ -5461,7 +5738,9 @@ export class StudioRuntime extends PaintingRuntime {
       .finally(()=>{if (this.preparationTask===task) this.preparationTask=undefined;});
     task.key=key; this.preparationTask=task;
   }
-  preparationKey() { return [this.study?.id,this.study?.provider,this.study?.model,this.goal?.revision,this.goal?.current_step,this.executionSettings?.reasoning].join(':'); }
+  // The creative direction's revision is part of the key (D7): suggestions prepared under an older direction are dropped.
+  preparationKey() { return [this.study?.id,this.study?.provider,this.study?.model,this.goal?.revision,this.goal?.current_step,this.executionSettings?.reasoning,
+    ...(this.study?.creative_direction ? ['direction-'+this.study.creative_direction.revision] : [])].join(':'); }
   async prepareStageConcurrently(canvas) {
     const key=this.preparationKey();
     if (this.parallelPreparation?.key===key) return true;
@@ -5507,6 +5786,7 @@ export class StudioRuntime extends PaintingRuntime {
     try {
       if (this.cancelRequested) throw new Error('Preparation stopped.');
       await worker.runPrompt(JSON.stringify({role,brief:this.goal.brief,current_step:this.goal.brief.steps[this.goal.current_step],user_directions:this.goal.user_updates.slice(-10),brushes,
+        creative_direction:this.directionPrompt(),
         tool_schemas:paintingTools(this).filter(t=>['paint_pass','painting_toolbox','paint_recipe','paint_contours'].includes(t.name)).map(t=>({name:t.name,description:t.description,parameters:t.parameters})),
         canvas:{width:canvas.width,height:canvas.height,layers:canvas.layers,revision:canvas.revision}}),[...(await this.referenceImages()),(await imageContent(directory,canvas.image_path)).content]);
       if (this.cancelRequested || worker.runError || !proposal) throw new Error('Preparation did not produce a usable proposal.');
@@ -5604,7 +5884,8 @@ export class StudioRuntime extends PaintingRuntime {
       const images = [...references,(await imageContent(directory,canvas.image_path)).content];
       await reviewer.runPrompt('Image order: '+references.length+' reference images, then the CURRENT WHOLE CANVAS.\n' + JSON.stringify({ brief:this.goal.brief,
         ...(this.goal.comic ? {comic:{...comicContext(this.goal.comic),review:COMIC_REVIEW}} : {}),
-        technical_evidence:technicalEvidence,user_directions:this.goal.user_updates,approved_corrections:approvedReviewScope(this.goal.accepted_requirement_changes),references:this.study.references.map(({id,name,purpose,notes})=>({id,name,purpose,notes})),review_contract:'Every final requirement must be visibly fulfilled within the latest accepted user corrections. The brief steps are the painter\'s suggested order, not separate checks.',checks:criteria, dimensions:[canvas.width,canvas.height] }), images);
+        technical_evidence:technicalEvidence,user_directions:this.goal.user_updates,approved_corrections:approvedReviewScope(this.goal.accepted_requirement_changes),
+        creative_direction:reviewDirection(this.study.creative_direction, {requirements:this.goal.locked_requirements, asks:this.goal.user_updates}),references:this.study.references.map(({id,name,purpose,notes})=>({id,name,purpose,notes})),review_contract:'Every final requirement must be visibly fulfilled within the latest accepted user corrections. The brief steps are the painter\'s suggested order, not separate checks.',checks:criteria, dimensions:[canvas.width,canvas.height] }), images);
       if (reviewer.runError) throw new Error(reviewer.runError);
       if (!review) throw new Error('The visual reviewer did not finish its checks. Painting is paused for inspection.');
       // The verdict as scores on the review trace and the chat's session, for filtering and training data.
@@ -5631,6 +5912,16 @@ export class StudioRuntime extends PaintingRuntime {
     super.onEvent(event); this.countUsage(event);
     // Where the Agent move works: the area its newest call names, for the close-ups (closeup-crops.ts).
     if (event.type === 'tool_execution_start' && this.mode === 'agent' && this.currentMove) { const area=callArea(this.preparedArgs(event.toolName, event.args)); if (area) this.currentMove.area=area; }
+    // Provenance of each painting call that ran (creative-direction D13): per move and for the chat, shown in reports.
+    if (event.type === 'tool_execution_start') (this.provenancePending ??= new Map()).set(event.toolCallId, provenanceOf(event.toolName, this.preparedArgs(event.toolName, event.args)));
+    if (event.type === 'tool_execution_end' && this.provenancePending?.has(event.toolCallId)) {
+      const kinds = this.provenancePending.get(event.toolCallId); this.provenancePending.delete(event.toolCallId);
+      if (!event.isError && kinds.length && this.goal) {
+        this.goal.provenance ??= {};
+        for (const kind of kinds) this.goal.provenance[kind] = (this.goal.provenance[kind] ?? 0) + 1;
+        if (this.currentMove) this.currentMove.provenance = [...new Set([...(this.currentMove.provenance ?? []), ...kinds])];
+      }
+    }
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') this.replyText += event.assistantMessageEvent.delta;
     if (event.type === 'message_end' && event.message.role === 'assistant' && this.replyText) {
       const text = this.replyText; this.replyText = '';
@@ -5709,6 +6000,10 @@ export class StudioRuntime extends PaintingRuntime {
     if (goal && (goal.version !== 1 || !modes.includes(goal.mode) || (goal.brief && !Value.Check(briefSchema,goal.brief))))
       throw new Error('This saved plan needs a compatible version of the assistant.');
     this.study = {...info,id,directory,bound:false,binding_started:false,needs_resume:!!info.painting_file,painting_missing:record.missingPainting};
+    // A chat from before creative direction has none and keeps today's behaviour (design D2); a saved one is cleaned.
+    const direction = resumedDirection(info.creative_direction);
+    if (direction) this.study.creative_direction = direction; else delete this.study.creative_direction;
+    this.directionPresets = await readPresetStore(this.store.stateDirectory);
     if (!this.study.needs_resume && this.study.canvas?.mode==='new' && goal?.plan_target && !this.study.explicit_new_canvas) this.study.canvas.mode='current';
     this.goal = {...freshGoal(goal?.mode ?? 'ask'),...(goal ?? {})};
     // A chat saved before AI image allowances takes the Settings default (saved limits replace the fresh ones whole).

@@ -15,12 +15,15 @@ import { brushRecipe, type BrushRecipe } from '../brush-recipe.ts';
 export const MATERIALS = ['soft-pastel', 'oil', 'watercolour', 'ink', 'charcoal', 'gouache', 'tempera'] as const;
 export type Material = typeof MATERIALS[number];
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const FIELDS = ['material', 'name', 'mark', 'base', 'engine', 'size', 'settings', 'judged_by', 'learned_from', 'made_at'];
+const FIELDS = ['material', 'name', 'mark', 'base', 'engine', 'size', 'settings', 'judged_by', 'learned_from', 'made_at', 'provenance'];
+/** Where a brush came from (creative-direction 5.2): made from a reference's material, or invented without one. */
+export const BRUSH_PROVENANCES = ['reference_derived_brush', 'generated_brush'] as const;
 
 /** A brush as the painter made it. `judged_by`: 'luna' when Luna chose its swatch over the base preset's, 'unjudged' when
  * no decision model was there to ask. `learned_from`: the studies that taught it. */
 export type MadeBrush = { material: Material; name: string; mark: string; base: string; engine: string; size: number;
-  settings: Record<string, unknown>; judged_by: 'luna' | 'unjudged'; learned_from: string[]; made_at: string };
+  settings: Record<string, unknown>; judged_by: 'luna' | 'unjudged'; learned_from: string[]; made_at: string;
+  provenance?: typeof BRUSH_PROVENANCES[number] };
 export type LibraryBrush = MadeBrush & { recipe: BrushRecipe; file: string };
 export type BrushLibrary = { brushes: Map<string, LibraryBrush>; skipped: string[] };
 
@@ -49,10 +52,12 @@ function checked(value: unknown): MadeBrush & { recipe: BrushRecipe } {
   if (!Array.isArray(learned) || learned.length > 20 || learned.some(id => typeof id !== 'string' || id.length > 100)) throw new Error('learned_from is a list of up to 20 study ids');
   const made = b.made_at ?? '';
   if (typeof made !== 'string' || made.length > 40) throw new Error('made_at must be a date');
+  if (b.provenance !== undefined && !(BRUSH_PROVENANCES as readonly unknown[]).includes(b.provenance)) throw new Error(`provenance must be ${BRUSH_PROVENANCES.join(' or ')}`);
   const settings = (b.settings ?? {}) as Record<string, unknown>;
   const recipe = brushRecipe({ preset: b.base as string, engine: b.engine as string }, settings);
   return { material: b.material as Material, name, mark: b.mark as string, base: b.base as string, engine: b.engine as string, size: b.size,
-    settings, judged_by: judged, learned_from: learned as string[], made_at: made, recipe };
+    settings, judged_by: judged, learned_from: learned as string[], made_at: made, recipe,
+    ...(b.provenance ? { provenance: b.provenance as typeof BRUSH_PROVENANCES[number] } : {}) };
 }
 
 const shelf = (root: string, material: string) => join(root, 'materials', material, 'brushes');

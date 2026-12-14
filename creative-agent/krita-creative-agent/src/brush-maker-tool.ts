@@ -65,6 +65,11 @@ export type BrushMakerDependencies = {
   save(brush: MadeBrush, swatch: string): Promise<unknown>;
   random?(): number;
   now?(): string;
+  /** The creative direction leaves brushwork free (creative-direction 5.1): the swatch is judged by the intended mark,
+   * material or effect alone, with no close-up of the reference beside it. Absent: as before. */
+  freeBrushwork?(): boolean;
+  /** The chat that made the brush, recorded in learned_from for reuse within the study (5.2). */
+  studyId?(): string | null;
 };
 
 const DESCRIPTION = 'Make a brush of your own when no catalogue preset makes the mark the picture needs (the side of a pastel stick, a loaded impasto '
@@ -114,7 +119,8 @@ export function brushMakerTools(runtime: BrushMakerRuntime, dependencies: BrushM
       let judged: 'luna' | 'unjudged' = 'unjudged', luna = 'not asked', won = true;
       const client = await dependencies.luna().catch(() => null);
       if (client) {
-        const close = args.crop ? await dependencies.crop(args.crop, signal).catch(() => null) : null;
+        const free = dependencies.freeBrushwork?.() === true;
+        const close = args.crop && !free ? await dependencies.crop(args.crop, signal).catch(() => null) : null;
         const madeFirst = (dependencies.random ?? Math.random)() < 0.5;
         const parts: DecisionPart[] = ['Two brush swatch sheets, painted with the same strokes on the same ground.',
           ...(close ? ['Close-up of the painting:', close] : []),
@@ -122,7 +128,8 @@ export function brushMakerTools(runtime: BrushMakerRuntime, dependencies: BrushM
         const question: ChoiceQuestion = { type: 'choice',
           instructions: `A painter needs a brush that makes this mark: "${args.mark}"${close ? ' It is the mark in the close-up of the painting.' : ''} `
             + 'Each sheet shows one brush: a stroke from light to full pressure, a long curve, five short strokes, single dabs and two colours crossed. '
-            + 'Judge the marks themselves (their shape, edges, grain, how they thin and swell, how the dabs sit), not the sheet as a picture. Which sheet’s brush is closer to that mark?',
+            + 'Judge the marks themselves (their shape, edges, grain, how they thin and swell, how the dabs sit), not the sheet as a picture. '
+            + (free ? 'Judge by the material or effect that mark is meant to give, not by likeness to any reference. Which sheet’s brush gives it better?' : 'Which sheet’s brush is closer to that mark?'),
           criteria: { A: 'Sheet A’s brush is closer to the mark.', B: 'Sheet B’s brush is closer to the mark.', same: 'Neither is closer: no difference that matters for this mark.' } };
         const decision = await client.decide({ parts, questions: { closer: question }, signal, purpose: 'brush-choice' }).catch(() => null);
         const answer = decision && !decision.fallback ? decision.answers.closer : undefined;
@@ -137,7 +144,8 @@ export function brushMakerTools(runtime: BrushMakerRuntime, dependencies: BrushM
           note: `Not kept: the judge ${luna}. ${sheets} Compare them with the mark, change one or two settings and call make_brush again with the same name`
             + (left ? ` (${left} ${left === 1 ? 'try' : 'tries'} left).` : '; this was the last try.') });
       const brush: MadeBrush = { material: args.material as Material, name, mark: args.mark, base: args.base, engine: base.engine, size,
-        settings: args.settings as Record<string, unknown>, judged_by: judged, learned_from: [], made_at: (dependencies.now ?? (() => new Date().toISOString()))() };
+        settings: args.settings as Record<string, unknown>, judged_by: judged, learned_from: [dependencies.studyId?.()].filter((id): id is string => !!id),
+        provenance: args.crop ? 'reference_derived_brush' : 'generated_brush', made_at: (dependencies.now ?? (() => new Date().toISOString()))() };
       await dependencies.save(brush, made.path);
       return done({ kept: true, judged_by: judged, luna,
         note: (judged === 'luna' ? 'Kept: the judge chose it over the base preset. ' : 'Kept, but not judged: no decision model answered, so compare the two sheets yourself before you rely on it. ')

@@ -9,7 +9,7 @@ import type { MadeBrush } from '../src/library/brushes.ts';
 
 type Asked = { parts: unknown[]; questions: Record<string, { instructions: string; criteria: Record<string, string> }> };
 
-function harness(options: { luna?: 'made' | 'base' | 'same' | 'fallback' | null; same?: boolean; random?: number; engine?: string; reject?: string } = {}) {
+function harness(options: { luna?: 'made' | 'base' | 'same' | 'fallback' | null; same?: boolean; random?: number; engine?: string; reject?: string; free?: boolean; study?: string } = {}) {
   const swatches: Record<string, unknown>[] = [], asked: Asked[] = [], saved: { brush: MadeBrush; swatch: string }[] = [], events: Record<string, unknown>[] = [], crops: unknown[] = [];
   const dependencies: BrushMakerDependencies = {
     folder: () => '/chat',
@@ -33,6 +33,8 @@ function harness(options: { luna?: 'made' | 'base' | 'same' | 'fallback' | null;
     save: async (brush, swatch) => { saved.push({ brush, swatch }); },
     random: () => options.random ?? 0.1,
     now: () => '2026-11-15T10:00:00.000Z',
+    ...(options.free !== undefined ? { freeBrushwork: () => options.free! } : {}),
+    ...(options.study ? { studyId: () => options.study! } : {}),
   };
   const [tool] = brushMakerTools({ emit: event => events.push(event) }, dependencies);
   const make = async (args: Record<string, unknown> = {}) => {
@@ -59,7 +61,7 @@ test('a brush Luna prefers to its base is kept: both sheets painted, the choice 
   assert.deepEqual([report.kept, report.brush, report.judged_by, report.luna, report.tries_left], [true, 'soft-pastel/stick-side', 'luna', 'chose the new brush', MOST_TRIES - 1]);
   assert.equal(h.saved.length, 1);
   assert.deepEqual({ ...h.saved[0].brush }, { material: 'soft-pastel', name: 'stick-side', mark: 'A broad grainy drag.', base: 'b) Basic-5 Size',
-    engine: 'paintbrush', size: 60, settings: { tip: { shape: 'rectangle', ratio: 0.3 } }, judged_by: 'luna', learned_from: [], made_at: '2026-11-15T10:00:00.000Z' });
+    engine: 'paintbrush', size: 60, settings: { tip: { shape: 'rectangle', ratio: 0.3 } }, judged_by: 'luna', learned_from: [], provenance: 'generated_brush', made_at: '2026-11-15T10:00:00.000Z' });
   assert.ok(h.saved[0].swatch.endsWith('/made.png'));
   assert.deepEqual(images.map(i => (i as { data: string }).data), ['picture-of-base.png', 'picture-of-made.png'], 'the painter sees the base sheet, then the new one');
 });
@@ -132,4 +134,16 @@ test('what is refused before anything is painted', async () => {
 test('an engine with no vocabulary, and a swatch Krita refuses, are errors that name the cause', async () => {
   await assert.rejects(harness({ engine: 'hairybrush' }).make(), /hairybrush/);
   await assert.rejects(harness({ reject: 'no such pattern' }).make(), /no such pattern/);
+});
+
+// Creative direction (5.1, 5.2): free brushwork is judged by the intended effect, with no reference close-up; the brush
+// records where it came from and the chat that made it.
+test('with brushwork free the judge sees no close-up and judges the intended effect; the brush records its provenance and study', async () => {
+  const h = harness({ luna: 'made', free: true, study: 'study-7' });
+  await h.make({ crop: { reference_id: 'reference-1', rect: [10, 20, 300, 200] } });
+  assert.deepEqual(h.crops, [], 'no close-up is cut');
+  assert.ok(!h.asked[0].parts.some(p => (p as { data?: string })?.data === 'crop'));
+  assert.match(h.asked[0].questions.closer.instructions, /not by likeness to any reference/);
+  assert.equal(h.saved[0].brush.provenance, 'reference_derived_brush');
+  assert.deepEqual(h.saved[0].brush.learned_from, ['study-7']);
 });

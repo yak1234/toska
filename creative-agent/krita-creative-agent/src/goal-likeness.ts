@@ -15,6 +15,8 @@
 // Pure functions: the studio fetches grids (studio.mjs likenessHost), extensions/goal-likeness.ts decides.
 
 
+import { isPictureReference } from './reference-policy.ts';
+
 export const GRID_SIDE = 64;
 /** A cell the batch changed: delta E between before and after at this scale (texture-only noise is about 1-2). */
 export const MOVED_DE = 1.5;
@@ -127,6 +129,29 @@ export function measure(goal: Grid, before: Grid, after: Grid, target: Rect | nu
   };
 }
 
+/** What a creative direction leaves free is not compared (reference-policy.ts likenessChannels, design D3): `lightness`
+ * compares L* only (a recolour of the goal reads unchanged); `masses` compares L* on a grid a quarter as fine (light
+ * patterns free, the masses still count); `full` is the comparison as it always was. The same thresholds then apply. */
+export type Channels = 'full' | 'lightness' | 'masses';
+export function applyChannels(channels: Channels | undefined, goal: Grid, before: Grid, after: Grid): [Grid, Grid, Grid] {
+  if (!channels || channels === 'full') return [goal, before, after];
+  const lightness = (g: Grid): Grid => { const lab = new Float32Array(g.lab.length); for (let i = 0; i < lab.length; i += 3) lab[i] = g.lab[i]; return { ...g, lab }; };
+  if (channels === 'lightness') return [lightness(goal), lightness(before), lightness(after)];
+  const coarse = (g: Grid): Grid => {
+    const k = 4, width = Math.max(1, Math.ceil(g.width / k)), height = Math.max(1, Math.ceil(g.height / k)), lab = new Float32Array(width * height * 3);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      let sum = 0, n = 0;
+      for (let dy = 0; dy < k; dy++) for (let dx = 0; dx < k; dx++) {
+        const sx = x * k + dx, sy = y * k + dy;
+        if (sx < g.width && sy < g.height) { sum += g.lab[(sy * g.width + sx) * 3]; n++; }
+      }
+      lab[(y * width + x) * 3] = n ? sum / n : 0;
+    }
+    return { width, height, lab };
+  };
+  return [coarse(goal), coarse(before), coarse(after)];
+}
+
 /** A batch that made the canvas clearly less like the goal (thresholds above). */
 export function clearlyWorse(m: Measure): boolean {
   return (m.area.cells >= MIN_CELLS && m.area.change >= AREA_WORSE) || m.whole.change >= WHOLE_WORSE
@@ -189,11 +214,11 @@ export function exemption(tool: string, args: Args = {}, { departure = null }: {
 }
 
 /** sharpened: the goal reference became a sharpened copy of itself (goal-sharpen.ts); `from` is the picture it was. */
-export type Reference = { id: string; role?: string; purpose?: string; part_kind?: string; source?: string; width?: number; height?: number;
+export type Reference = { id: string; role?: string; purpose?: string; part_kind?: string; source?: string; roles?: readonly string[]; width?: number; height?: number;
   sharpened?: { from: { sha256: string; width: number; height: number } } };
 export type Transfer = { reference_hash?: string; recipe?: { reference_id?: string; source?: number[]; target?: number[] } };
 const ASPECT_TOLERANCE = 0.03;      // as reference-tool.mjs: a reference with the canvas's proportions is the picture
-const goalLike = (r: Reference) => (r.role ?? 'reference') === 'reference' && !r.part_kind && ['general', 'composition'].includes(r.purpose ?? 'general');
+const goalLike = (r: Reference) => isPictureReference(r);        // reference-policy.ts: the one goal test
 const rect = (v: unknown): v is Rect => Array.isArray(v) && v.length === 4 && v.every(Number.isFinite);
 
 /** Where the goal sits on the canvas: as the chat's whole-picture transfer of a goal reference mapped it, else a goal

@@ -477,6 +477,8 @@ export function paintingTools(runtime) {
     swatch: params => runtime.callNative('brush_swatch', params),
     picture: async path => (await imageContent(runtime.study.directory, path)).content,
     luna: async () => runtime.lunaMode?.() === 'off' ? null : runtime.luna(),
+    freeBrushwork: () => { const bands = runtime.study?.creative_direction ? runtime.moveBands?.() : null; return !!bands && ['reinterpret','reinvent'].includes(bands.brushwork); },
+    studyId: () => runtime.study?.id ?? null,
     save: (brush, swatch) => {
       const folder = libraryFolder(runtime);
       if (!folder) throw new Error('There is no data folder to keep the brush in.');

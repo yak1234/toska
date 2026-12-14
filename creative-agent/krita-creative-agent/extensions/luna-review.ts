@@ -30,6 +30,9 @@ export interface ReviewHost {
   record(verdict: Verdict): void;
   stop(message: string): void;         // end the move after this turn
   undos?: { count(move: number): number; add(move: number): void };   // the move's undo counter, shared with the goal-likeness check
+  // Under a creative direction (check-policy.ts, D8): whether a finding may undo the batch, and the advice for one that may not.
+  undoable?(finding: MoveFinding): boolean;
+  advice?(findings: MoveFinding[]): string;
   release?(toolCallId: string): void;   // a batch another check already undid: forget its pass baseline
 }
 /** Automatic undos per move: past this a finding is reported and the move stops, so Luna never undoes a move empty. */
@@ -128,6 +131,10 @@ export default function lunaReview(host: ReviewHost): (pi: ExtensionAPI) => void
       if (RECORD_ONLY.includes(toolName)) {                // a whole refine run is never undone for one finding
         host.record({ ...verdict, reason: `${toolName}: recorded, never undone` });
         return { content: [...event.content, line({ note: `Luna found ${what}; it is kept: a Refine to the goal run is never undone for one finding. Tell the artist.`, findings: verdict.findings })] };
+      }
+      if (host.undoable && !verdict.findings.some(f => host.undoable!(f))) {   // artistic findings the direction leaves free
+        host.record({ ...verdict, reason: `${toolName}: artistic findings kept as advice under the creative direction` });
+        return { content: [...event.content, line({ note: host.advice?.(verdict.findings) ?? `Luna found ${what}; it is kept as advice under the creative direction.`, findings: verdict.findings })] };
       }
       if (undos().count(move) >= UNDO_CAP) {
         host.record(verdict);

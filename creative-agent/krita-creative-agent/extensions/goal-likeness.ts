@@ -15,7 +15,7 @@
 // A shipped Pi extension registered inline (src/extensions.mjs). It knows the studio only through LikenessHost.
 import type { ExtensionAPI, ToolResultEvent, ToolResultEventResult } from '@earendil-works/pi-coding-agent';
 import type { BatchPass, Undone } from './luna-review.ts';
-import { measure, clearlyWorse, describeWorse, exemption, type AreaFull, type Grid, type Measure, type Exemption, type Rect } from '../src/goal-likeness.ts';
+import { measure, applyChannels, clearlyWorse, describeWorse, exemption, type Channels, type AreaFull, type Grid, type Measure, type Exemption, type Rect } from '../src/goal-likeness.ts';
 import { furtherFromGoal, describeFurther, type Comparison } from '../src/goal-comparison.ts';
 
 export type LikenessMode = 'off' | 'measure' | 'protect';
@@ -31,6 +31,7 @@ export type ComparisonInput = { before: string; after: string; passes: BatchPass
 export interface LikenessHost {
   active(): LikenessMode;               // read on every call: the artist may change the setting between moves
   why?(): string | null;                // why this move is measured only, when active() is 'measure'
+  channels?(): Channels;                // what the creative direction compares (reference-policy.ts); absent: everything
   undos?: UndoCounter;                  // shared with Luna review; a counter of this extension's own when absent
   move(): number | null;                // the Agent move in progress; null outside an Agent move
   painting(toolName: string): boolean;  // the paced painting tools
@@ -80,7 +81,7 @@ export default function goalLikeness(host: LikenessHost): (pi: ExtensionAPI) => 
         frame = await host.frame();
         if (!frame) return undefined;
         const [b, a] = await Promise.all([host.grid(passes[0].before_path, frame.target), host.grid(after, frame.target)]);
-        m = measure(frame.goal, b, a, frame.target);
+        m = measure(...applyChannels(host.channels?.(), frame.goal, b, a), frame.target);
       } catch (error) {                                   // a measurement must never fail a painting call
         host.record({ ...base, status: 'fallback', ms: Date.now() - started, reason: error instanceof Error ? error.message : String(error) });
         return undefined;
