@@ -30,6 +30,7 @@ from .flatten_craft import FlattenCraft
 from .native_craft import NativeCraft, compact_actions
 from .protection import ProtectionCraft, PANEL_ONLY as PROTECTION_PANEL_ONLY
 from .script_steps import one_step
+from . import bridge_move
 from .paint_only_here import AREAS as PAINT_ONLY
 from .feature_guard import EXPRESSION_LIMIT, FeatureCraft, PANEL_ONLY as FEATURE_PANEL_ONLY, agent_writing, reject_privileged
 from .material_stamp import MaterialCraft, RESOURCE_PREFIX as STAMP_RESOURCE_PREFIX
@@ -515,8 +516,16 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             # A sheet of strokes with a preset or a brush recipe, on the plugin's own hidden scratch document, written
             # to a file: no painting is read or changed (brush_craft.py). Not a pass or checkpoint.
             return self._brush_swatch(session, params)
+        if operation == 'begin_move':
+            # One agent move across the companion's next calls (bridge_move.py): a multi-pass paint is one undo step.
+            fields(params, ('name',), ('name',))
+            return self.creative_begin_move(text(params['name'], 'Move name', 100), self._creative_document(session['document_id']))
+        if operation == 'end_move':
+            fields(params, ())
+            return self.creative_end_move()
         if operation == 'end':
             fields(params, ())
+            bridge_move.close('the painting session ended')
             # Deferred actions are saved before the study is released.
             flushed = None
             if session.get('unsaved_operations') or session.get('save_job'):
@@ -548,6 +557,8 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             return {'error': 'Canvas dimensions changed. Review the plan before continuing.', 'error_code': 'canvas_changed'}
         if operation == 'checkpoint':
             fields(params, ())
+            if self._creative_save_held(doc):
+                return dict(self._creative_hold_save(doc, session, 0), status='ok')
             return dict(self._creative_checkpoint(doc, session, changed=None), status='ok')
         if operation == 'save_status':
             # Confirm a background checkpoint without waiting: saved is true once no agent action is unsaved.
@@ -822,11 +833,18 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         writing = contextlib.ExitStack()
         writing.enter_context(agent_writing(doc))
         self._feature_clipped, kept_names = [], []
-        self._feature_move_ours = False
+        self._feature_move_ours, self._feature_move_baseline = False, None
         if self._feature_ready(doc):
             fresh = not doc.agentMoveOpen()
             writing.enter_context(one_step(doc, params.get('name') or operation.replace('_', ' ')))
             self._feature_move_ours = fresh and doc.agentMoveOpen()      # a move this call began has a fresh record
+            if not fresh and hasattr(doc, 'agentMoveKeptOut') and bridge_move.joined(doc, document_id(doc)):
+                # The bridge's move (begin_move) spans several calls, so its record holds earlier calls' names too: what
+                # it holds now is theirs, and this call reports only what its writes add (feature_guard._feature_kept_out).
+                self._feature_move_baseline = list(doc.agentMoveKeptOut())
+        in_bridge_move = bridge_move.joined(doc, document_id(doc))
+        if in_bridge_move:
+            bridge_move.call_starts(doc)                  # notes a gap or an undo that split the move (Krita's 120 s)
         try:
             if operation == 'painting_toolbox':
                 result.update(self._creative_toolbox(doc, session, params))
@@ -961,7 +979,10 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
                     kept_names = self._feature_kept_out(doc)   # read before the move ends; a fork pass has its job's own names
             except RuntimeError:
                 pass                                       # the document was closed during the call
+            self._feature_move_baseline = None
             writing.close()
+            if in_bridge_move:
+                bridge_move.call_ended(doc)
             if smudge_restore:
                 # The artist's preset never keeps overlay mode: the preset the overlay was set on, by name (on the fork only
                 # now that the job has ended, since it reads the view's live preset while it paints).
@@ -1043,6 +1064,34 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         result['timings_ms'] = dict(timings, total=sum(v for k, v in timings.items() if '.' not in k))
         return result
 
+    def creative_begin_move(self, name, doc):
+        """Open one agent move that the companion's next writing calls join, until creative_end_move (bridge_move.py).
+        Refused after Stop, as a painting action is; a no-op answering agent_move false on stock Krita."""
+        if stop_requested.is_set():
+            return {'status': 'stopped', 'error': 'Stopped by the artist before the move began; nothing was painted.',
+                    'error_code': 'stopped_by_artist'}
+        return bridge_move.begin(doc, document_id(doc) if doc is not None else None, name)
+
+    def creative_end_move(self):
+        """Close the bridge's agent move: idempotent, safe after an error or Stop, and only the move begin_move opened.
+        Then the checkpoint the move held back (a save inside it would have split it), best-effort: never an error."""
+        session = getattr(self, '_creative_session', None)
+        try:
+            doc = self._creative_document(session['document_id']) if session else None
+        except ValueError:
+            doc = None                                     # the painting was closed
+        result = bridge_move.end(doc)
+        if session and session.get('save_after_move') and doc is not None:
+            active = self.get_active_document()
+            if active is not None and document_id(active) == session['document_id']:
+                try:
+                    saved = self._creative_checkpoint(active, session, changed=None)
+                    result.update({key: saved[key] for key in ('checkpoint', 'save_job', 'checkpoint_deferred', 'save_number') if key in saved})
+                except Exception as error:
+                    session['save_after_move'] = True      # the next action saves
+                    result['checkpoint_error'] = str(error)
+        return result
+
     def _creative_begin(self, request):
         stop_requested.clear()           # a new session starts unstopped
         fields(request['params'], ('mode', 'name', 'width', 'height', 'background', 'output_dir', 'editable_layers', 'painting_path', 'source_document_id', 'expected_revision'),
@@ -1052,6 +1101,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             raise ValueError('Invalid session identifier')
         if getattr(self, '_creative_session', None):
             raise ValueError('Another creative session is active. End it before starting another.')
+        bridge_move.close('a new painting session began')     # a move a lost companion left open
         p = request['params']
         name = text(p['name'], 'Study name')
         if p['mode'] not in ('new', 'copy', 'resume', 'current'):
@@ -1148,6 +1198,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         helper and the painting already its own file, the save starts in the background and its result claims nothing
         saved (`save_job` running); wait=True, or without the helper, saves synchronously (15-20 s on a large painting)."""
         self._creative_validate_save_target(doc, session)
+        session.pop('save_after_move', None)               # this is the save a closed bridge move was waiting for
         confirmed = self._creative_settle_save(session, wait=True)
         extra = 1 if changed is True else 0                # the caller's action, not yet in unsaved_operations
         if changed is None:
@@ -1249,9 +1300,11 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         # is the timed save: its end is reported here when seen.
         confirmed = self._creative_settle_save(session)
         report = {('save_job' if confirmed['state'] == 'done' else 'previous_save'): confirmed} if confirmed else {}
+        if self._creative_save_held(doc):
+            return dict(self._creative_hold_save(doc, session, 1), **report)
         unsaved = session.get('unsaved_operations', 0) + 1
         due = (not session.get('saved_once') and not session.get('save_job')) or \
-            (not session.get('save_job') and time.monotonic() - session.get('last_saved_at', 0) >= CHECKPOINT_SECONDS)
+            (not session.get('save_job') and (session.get('save_after_move') or time.monotonic() - session.get('last_saved_at', 0) >= CHECKPOINT_SECONDS))
         if due:
             result = self._creative_checkpoint(doc, session)
             if confirmed:
@@ -1263,6 +1316,24 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         if pending:
             report.setdefault('save_job', {'job': pending['job'], 'state': 'running'})
         return dict(self._creative_observe(doc, session), **report, checkpoint_deferred=True, unsaved_operations=unsaved)
+
+    @staticmethod
+    def _creative_save_held(doc):
+        """True while the bridge's agent move (begin_move) is open on the document: a save now would close it by itself
+        (Krita lands an open move when the document is saved) and split the multi-pass paint into two undo steps."""
+        return bridge_move.joined(doc, document_id(doc))
+
+    def _creative_hold_save(self, doc, session, extra):
+        """The checkpoint while the bridge's move is open: nothing is saved, the action counts as unsaved, and the save
+        runs when the move closes (creative_end_move) or at the next action after it."""
+        unsaved = session.get('unsaved_operations', 0) + extra
+        session['unsaved_operations'] = unsaved
+        session['save_after_move'] = True
+        doc.waitForDone()
+        pending = session.get('save_job')
+        return dict(self._creative_observe(doc, session), checkpoint_deferred=True, unsaved_operations=unsaved,
+                    checkpoint_held='an agent move is open; the painting is saved when it closes',
+                    **({'save_job': {'job': pending['job'], 'state': 'running'}} if pending else {}))
 
     @staticmethod
     def _creative_saved_message(result, what):
@@ -2129,7 +2200,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         except Exception as error:
             result = {'status': 'partial', 'error': str(error), 'error_code': 'partial_change'}
         try:
-            checkpoint = self._creative_checkpoint(doc, session)
+            checkpoint = self._creative_hold_save(doc, session, 1) if self._creative_save_held(doc) else self._creative_checkpoint(doc, session)
             result.update({key: value for key, value in checkpoint.items() if key != 'status'})
             if checkpoint.get('image_path'):
                 for entry in affected:
@@ -2317,7 +2388,9 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         loop, so the pass waits here, running events, until the undo has landed (the undo index fell, or a step can be
         redone that could not be before), and only then raises: the painting is observed, saved and recorded after the
         undo, never before it. With no strokes painted the undo took the step below the job (the pass layer's creation,
-        or the artist's own action), which the message says. Always raised: the pass is not recorded as painted."""
+        or the artist's own action), which the message says. Always raised: the pass is not recorded as painted. A bridge
+        move (begin_move) is released: the bridge closes it once this command is over."""
+        bridge_move.release('Krita ended a pass (%s)' % (reason or 'the artist pressed Undo'))
         if reason == 'document_closed':
             raise RuntimeError('The document was closed during the pass; its strokes are gone. Inspect the painting.')
         landed = not history

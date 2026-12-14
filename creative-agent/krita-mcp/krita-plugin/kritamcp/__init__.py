@@ -37,6 +37,7 @@ from .script_steps import one_step
 from .creative_validation import command_error
 from .stamp_names import list_presets
 from .command_queue import CommandQueue, command_executing
+from . import bridge_move
 from .bridge_config import bridge_port, output_dir
 
 BRIDGE_VERSION = "2.3.0"
@@ -250,6 +251,9 @@ class KritaMCPExtension(CreativeTools, PrecisionTools, Extension):
         # a timer tick inside it must not start another command in the middle of that one.
         if getattr(self, '_executing', False):
             return
+        # Between commands: close the bridge's agent move (creative begin_move) once Stop, a lost companion or Krita
+        # ending a pass released it, or no command came for bridge_move.IDLE_SECONDS.
+        bridge_move.tick()
         for _ in range(16):
             item = command_queue.pop()
             if item is None:
@@ -264,6 +268,7 @@ class KritaMCPExtension(CreativeTools, PrecisionTools, Extension):
                 canvas_settle.reply_due(None)
                 self._executing = False
                 command_executing.clear()
+                bridge_move.touch()
             command_queue.set_result(command_id, result)
 
     def execute_command(self, command):

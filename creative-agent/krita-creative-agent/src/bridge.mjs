@@ -68,5 +68,31 @@ export class PaintingBridge {
     }
     return result;
   }
+  /** Open one agent move that the next painting calls of this session join (kritamcp/bridge_move.py), so a multi-pass
+   * paint is one undo step the artist keeps or undoes. Always pair it with endMove in a finally. On stock Krita the
+   * answer is ok with agent_move false (each call stays its own step); after Stop it throws stopped_by_artist.
+   * Krita lands an open move by itself after 120 s without work in it (or when the history moves), and the rest becomes
+   * a second step "(cont.)": send the passes back to back, never more than 120 s apart. endMove reports such a split
+   * as `split`. The plugin holds checkpoint saves while the move is open and saves when it closes.
+   * A lost reply may hide a move Krita opened: endMove is sent at once (best-effort) before the error is rethrown.
+   * @param {string} name @param {string} sessionId */
+  async beginMove(name, sessionId) {
+    try { return await this.call('begin_move', {name}, sessionId); }
+    catch (cause) {
+      const error = /** @type {Error & {code?: string}} */ (cause);
+      if (['unavailable','capture_failed','timeout'].includes(String(error?.code))) await this.endMove(sessionId);
+      throw error;
+    }
+  }
+  /** Close the move beginMove opened. Idempotent, and never throws (it runs in a finally after an error or Stop): a
+   * failure is answered as {status:'error', error, code}; the plugin closes a move left open itself, between commands.
+   * @param {string} sessionId */
+  async endMove(sessionId) {
+    try { return await this.call('end_move', {}, sessionId); }
+    catch (cause) {
+      const error = /** @type {Error & {code?: string}} */ (cause);
+      return {status:'error', error:String(error?.message || error), code:error?.code};
+    }
+  }
   async close() {}
 }

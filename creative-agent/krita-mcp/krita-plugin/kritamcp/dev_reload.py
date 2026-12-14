@@ -15,8 +15,9 @@ import re
 import sys
 
 PACKAGE = __name__.rsplit('.', 1)[0]
-# The bridge, the panel and process-wide state (crash hooks, the managed Node, the command queue, document identities).
-NOT_RELOADED = ('__init__', 'creative_docker', 'command_queue', 'creative_document_identity', 'crash_diagnostics', 'node_runtime')
+# The bridge, the panel and process-wide state (crash hooks, the managed Node, the command queue, document identities, the
+# bridge's open agent move).
+NOT_RELOADED = ('__init__', 'creative_docker', 'command_queue', 'creative_document_identity', 'crash_diagnostics', 'node_runtime', 'bridge_move')
 IMPORT = re.compile(r'^\s*from \.(\w*) import ([\w, ()]+)', re.M)
 
 

@@ -141,12 +141,18 @@ class FeatureCraft:
         A move the call began is fresh (it starts again with each move), so its record is this call's. A move someone else
         holds open has a cumulative record: there only the last write's record is read (every write replaces it, even with
         nothing), so the caller must not read it for a call that wrote nothing. `recorded` are names the call already
-        has, such as a stroke job's own keptOut()."""
+        has, such as a stroke job's own keptOut(). Inside the bridge's move (begin_move, `_feature_move_baseline`), whose
+        record spans several calls, what the record gained since the call began, with the last write's names."""
         if not self._feature_ready(doc):
             return merge_names(*recorded)
         try:
+            baseline = self.__dict__.get('_feature_move_baseline')
             if self.__dict__.get('_feature_move_ours'):
                 names = doc.agentMoveKeptOut() if hasattr(doc, 'agentMoveKeptOut') else []
+            elif baseline is not None:
+                # Inside the bridge's move: the names its record gained during this call, and the last write's (a name an
+                # earlier call was kept out of too). Only an earlier write of this call kept out of such a name goes unsaid.
+                names = merge_names([n for n in doc.agentMoveKeptOut() if n not in baseline], doc.lastKeptOut() if hasattr(doc, 'lastKeptOut') else [])
             else:
                 names = doc.lastKeptOut() if hasattr(doc, 'lastKeptOut') else []
         except RuntimeError:

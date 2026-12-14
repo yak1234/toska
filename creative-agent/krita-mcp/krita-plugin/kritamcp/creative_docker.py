@@ -22,6 +22,7 @@ from . import node_runtime
 from . import bundled_release
 from .bridge_config import bridge_port
 from .command_queue import stop_requested, command_executing
+from . import bridge_move
 try:
     from .command_queue import artist_editing
 except ImportError:                                       # command_queue is not hot-reloaded: an older copy has no flag
@@ -2261,6 +2262,7 @@ class CreativeAgentDocker(DockWidget):
         # Krita stops starting painting actions at once, and a stroke pass ends after its current
         # stroke, without waiting for the companion: its next action often started before it heard.
         stop_requested.set()
+        bridge_move.release('stopped by the artist')      # a multi-pass move closes too, between commands
         self.send({'type': 'stop'})
 
     def choose_starter(self, mode, prompt):
@@ -3491,6 +3493,7 @@ class CreativeAgentDocker(DockWidget):
         if not self.process_ui_alive():
             return
         self.busy = False; self.study_active = False; stop_requested.clear()
+        bridge_move.release('the companion ended')        # it cannot send its end_move now
         self.close_effect_build_cards()
         self.start_button.setEnabled(True)
         self.start_button.setText('Reconnect assistant')
