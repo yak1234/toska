@@ -79,3 +79,10 @@ version to the next, is not started.
       quit, two notarized builds and a test feed.
 - [ ] 6.2 A tampered update is refused.
 - [ ] 6.3 First public release that contains the updater; README and release notes tell 0.1.0 users to download once.
+
+## 7. Reduce repeated builds
+
+- [x] 7.1 Classify complete push diffs including deletions and renames, default to full CI and test mixed paths.
+- [x] 7.2 Keep the two agent suites, batch companion-only Dev packaging and lint the workflows.
+- [ ] 7.3 Observe a lightweight main push followed by a successful full scheduled build and Dev deployment.
+- [x] 7.4 Isolate public branch replay refs so a draft cannot advance the stable release pointer.

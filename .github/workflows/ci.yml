@@ -8,7 +8,8 @@ on:
 
 concurrency:
   group: toska-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A small follow-up must not cancel a native build on main.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -18,6 +19,22 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - id: scope
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 -B -m unittest discover -s agent -p 'test_ci_scope.py'
+          python3 agent/ci_scope.py "$BEFORE" >> "$GITHUB_OUTPUT"
+
   agent-suites:
     name: Agent suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -69,6 +86,8 @@ jobs:
           uv run -q --with pyqt6 python -B agent/qa/panel.py "$RUNNER_TEMP"
 
   small-models:
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
     name: SAM and Real-ESRGAN (macOS)
     runs-on: macos-15
     timeout-minutes: 25
@@ -93,8 +112,8 @@ jobs:
 
   dev:
     name: Build and test Toska Dev (Apple Silicon)
-    if: github.repository == 'yak1234/toska' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [agent-suites, small-models]
+    if: needs.scope.outputs.full == 'true' && github.repository == 'yak1234/toska' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [scope, agent-suites, small-models]
     runs-on: macos-15
     timeout-minutes: 350
     steps:

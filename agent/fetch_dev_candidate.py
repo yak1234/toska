@@ -16,6 +16,10 @@ from check_dev_release import inspect_app, require, verify_source
 REPO = 'yak1234/toska'
 
 
+class DeferredBuild(ValueError):
+    '''A successful fast run intentionally omitted the Dev package.'''
+
+
 def output(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
@@ -50,7 +54,13 @@ def latest() -> tuple[str, str]:
     verify_source(head, sha)
     require(not output('git', 'status', '--porcelain', '--untracked-files=no'), 'Tracked changes in checkout')
     runs = api('actions/workflows/ci.yml/runs?branch=main&head_sha=' + sha)['workflow_runs']
-    return sha, select_run(runs, sha)
+    run = select_run(runs, sha)
+    jobs = api('actions/runs/' + run + '/jobs?per_page=100')['jobs']
+    packages = [j['conclusion'] for j in jobs if j['name'] == 'Build and test Toska Dev (Apple Silicon)']
+    if packages == ['skipped']:
+        raise DeferredBuild('Waiting for the next batched Dev build')
+    require(packages == ['success'], 'Missing or unsuccessful native Dev job')
+    return sha, run
 
 
 def stage(base=None) -> Path:

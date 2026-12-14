@@ -77,3 +77,12 @@ Two things are missing: one command that makes a release, and a way for an insta
 2. Install A, publish B's feed at a test address, and update A to B through the real window.
 3. Confirm: both signatures checked, the new version runs, settings and the agent's chats are intact, and an update with
    a wrong signature is refused.
+
+## Batch companion builds
+
+Agent tests stay on every push to main and pull request. Only a known companion-only
+push can defer the hosted Apple Silicon package and model smoke jobs. Native, packaging,
+workflow, dependency and unknown changes keep full validation. A manual CI dispatch
+always requests all checks. At 05:17 UTC daily the batch workflow requests full CI
+for a still-current successful fast push. Skipped jobs supply no Dev artifact and
+cannot authorize promotion. The batch workflow never signs or publishes a release.

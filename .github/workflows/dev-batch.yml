@@ -1,0 +1,27 @@
+name: Batch companion changes into Dev
+on:
+  schedule:
+    - cron: '17 5 * * *'
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    if: github.repository == 'yak1234/toska'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request full main validation only after a successful lightweight push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          run=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&head_sha=$sha&per_page=1" \
+            --jq '.workflow_runs[0] | select(.event=="push" and .conclusion=="success") | .id')
+          [[ -n "$run" ]] || exit 0
+          skipped=$(gh api "repos/$GH_REPO/actions/runs/$run/jobs" \
+            --jq '[.jobs[] | select(.name=="Build and test Toska Dev (Apple Silicon)" and .conclusion=="skipped")] | length')
+          [[ "$skipped" == 1 ]] || exit 0
+          [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" == "$sha" ]] || exit 0
+          gh workflow run ci.yml --ref main
