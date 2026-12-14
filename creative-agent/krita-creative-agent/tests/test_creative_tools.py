@@ -201,6 +201,21 @@ class CheckpointTests(Setup, unittest.TestCase):
             native.module.time.monotonic = monotonic
         self.assertEqual((len(self.saves), after.get('checkpoint_deferred')), (1, None), 'saved because the move held it back')
 
+    def test_end_move_keeps_the_save_pending_while_another_move_is_open(self):
+        self.begin()
+        run(self.h, 'fill_region', dict(FILL, name='Coarse', selection='Sky'), 'coarse')
+        self.assertTrue(self.h._creative_session['save_after_move'])
+        bridge_move.forget()                                 # the bridge no longer owns the move; another one is open
+        self.assertTrue(self.doc.agentMoveOpen())
+        ended = self.end()
+        self.assertFalse(ended['closed'])
+        self.assertEqual((self.saves, self.doc.splits), ([], 0), 'no save inside a move that is not the bridge\'s')
+        self.assertNotIn('checkpoint', ended)
+        self.assertTrue(self.h._creative_session['save_after_move'], 'still pending')
+        self.doc.endAgentMove()
+        self.assertEqual(self.end()['closed'], False)
+        self.assertEqual(len(self.saves), 1, 'saved once no move is open')
+
     def test_a_stopped_move_saves_at_the_next_action(self):
         self.begin()
         run(self.h, 'fill_region', dict(FILL, name='Coarse', selection='Sky'), 'coarse')

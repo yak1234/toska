@@ -550,12 +550,13 @@ export class StudioRuntime extends PaintingRuntime {
   /** The painter's paint_with_asset and repaint_from_asset (Entry A): the viewer opens and the turn ends; Autopilot paints
    * the edit unattended. An edit started in a folder element step's move keeps that step for its own move. */
   async startAssetEdit(request, signal) {
-    if (this.mode === 'autopilot') return this.assetEdits.autoRun(request, signal);
     const move = this.mode === 'agent' ? this.currentMove : null;
     // The artist's own pinned area is used unseen only when they said so; otherwise the viewer proposes it (an area pinned
     // for another part never makes a picture of the wrong place). An area found for this step (auto) is the step's own.
+    // Autopilot drops it too, before its unattended run: nobody sees a proposal there, so a pinned area would paint every step.
     const pinned = this.goal?.paint_only_here && !this.goal.paint_only_here.auto;
     if (request.existingSelection && pinned && !saysSelection(`${request.instruction} ${move?.request ?? ''}`)) request = {...request, existingSelection:null};
+    if (this.mode === 'autopilot') return this.assetEdits.autoRun(request, signal);
     const step = move && Number.isInteger(move.step) ? {step:move.step, step_key:move.step_key ?? null, plan_revision:move.plan_revision, ...(move.element ? {element:move.element} : {})} : null;
     const state = await this.assetEdits.start(request, {chips:this.assetChips(request.assetIds), step}, signal);
     if (move) move.asset_edit_waiting = {id:state.id, part:request.part, stage:state.stage};
@@ -567,7 +568,7 @@ export class StudioRuntime extends PaintingRuntime {
   async assetEditCommand(command) {
     if (!this.study || !this.goal) throw new Error('Start a conversation first.');
     if (command.type === 'repaint_from_element') return this.repaintFromElement(command);
-    if (['asset_edit_generate', 'asset_edit_paint', 'enable_ai_images'].includes(command.type) && (command.type !== 'enable_ai_images' || command.id)) {
+    if (['asset_edit_generate', 'asset_edit_paint', 'enable_ai_images'].includes(command.type) && (command.type !== 'enable_ai_images' || (command.id && this.assetEdits.open(command.id)))) {
       await this.assetEditWork(signal => this.assetEdits.command(command, signal));
       return;
     }
@@ -2317,8 +2318,13 @@ export class StudioRuntime extends PaintingRuntime {
       pixels: path => path === placed?.path ? this.findGoalPixels(placed) : viewPixels(this, path, [Number(this.findView?.image_width), Number(this.findView?.image_height)]),
       goal: async () => (placed = await this.placedGoal()),
       box: this.boxFinder(),
-      chooseMask: this.maskChooser(),
+      chooseMask: this.lunaUsable() ? this.maskChooser() : null,   // no judge, no undecided (uncached) finds that repeat the vision call
     }, {...request, like});
+  }
+  /** Whether the decision model can answer now (synchronous: the cached key state, or a client set deliberately). */
+  lunaUsable() {
+    if (this.lunaClient && !this.lunaClientKey) return !!this.lunaClient.connected;
+    return this.decisionsConnected === true && this.lunaClient?.connected !== false;
   }
   /** Find it's judge between the shapes model's candidate masks (choose-mask.ts): the decision model, shown each outline.
    * Null (no opinion, the best-scored candidate stands) when it is not connected or fails; throws only for an abort of `signal`. */
@@ -2500,7 +2506,7 @@ export class StudioRuntime extends PaintingRuntime {
       },
       goal: null,
       box: this.boxFinder(),                                               // the part's box in its own study, as on the painting
-      chooseMask: this.maskChooser(),
+      chooseMask: this.lunaUsable() ? this.maskChooser() : null,   // no judge, no undecided (uncached) finds that repeat the vision call
     }, {part});
     this.diagnostics?.record({type:'repaint_part_found', part, asset:reference.id, located:found.located ?? null, outline:found.outline ?? null, share:found.share, score:found.score, ms:found.ms, cached:found.cached});
     if (found.share >= ASSET_WHOLE) return null;

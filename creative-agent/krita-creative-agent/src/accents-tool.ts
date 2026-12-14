@@ -208,7 +208,8 @@ export async function runAccents(runtime: AccentsRuntime, dependencies: AccentsD
   // In an area, from the placed goal: the full-size comparison (goal 7). Its placement is the goal's on the canvas.
   const scopedArea = args.area === undefined ? !!runtime.paintOnlyArea?.() : args.area !== 'whole';
   const given = !!source && !!target, path = (reference as { path?: unknown }).path;
-  const placed = dependencies.findArea && ((scopedArea && !source && !target) || given) ? await dependencies.goal?.(canvas) ?? null : null;
+  // The host's local pass (skipConfirm, with its own source and target) runs inside an open Krita move: it reads no goal there.
+  const placed = dependencies.findArea && ((scopedArea && !source && !target) || given) && !(options.skipConfirm && given) ? await dependencies.goal?.(canvas) ?? null : null;
   // Local target: another picture than the goal, given where its crop sits, compared at full size from its own file.
   const local = given && dependencies.findArea && typeof path === 'string' && placed?.reference.id !== args.reference_id
     ? { reference: { ...reference, path }, source: source!, target: target! } : null;

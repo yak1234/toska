@@ -181,6 +181,7 @@ export function studioAssetEditHost(deps: StudioAssetEditDeps, context: Context)
       return found;
     },
     proposedBox: () => {
+      if (context.auto) return null;                       // unattended: nobody sees the proposal, so the pinned area is never used
       const pinned = pinnedBox(deps);
       if (pinned) context.source = 'selection';
       return pinned;
@@ -339,6 +340,7 @@ export function studioAssetEdits(deps: StudioAssetEditDeps) {
   async function autoRun(req: LocalAssetEditRequest, signal?: AbortSignal): Promise<AssetEditOutcome> {
     const request: LocalAssetEditRequest = { ...req, assetIds: checkAssets(req.assetIds) };
     const ctx = context(req.entry, request, { auto: true }), host = studioAssetEditHost(deps, ctx);
+    if (deps.allowance() <= 0) return { id: randomUUID().slice(0, 12), stage: 'failed', request, message: 'AI images are off for this chat: enable them, then run the step again.' };
     let state = await startLocalAssetEdit(host, request, signal);
     if (state.stage === 'region') {
       if (!state.roughBox) return { id: state.id, stage: 'failed', request, message: `${request.part || 'The part'} was not found on the canvas, so nothing was painted: Autopilot does not guess a box.` };
@@ -466,7 +468,7 @@ export function paintWithAssetTools(host: PaintWithAssetHost): ToolDefinition<an
       const outcome = await host.start({ part, instruction: args.instruction.trim(), assetIds: ids, entry: 'chat' }, signal);
       const details = { asset_edit: { id: outcome.id, stage: outcome.stage, part, assets: ids } };
       if (outcome.stage === 'painted') return reply(`Painted ${part || 'the edit'} from ${labels} inside its area (coarse dabs, Finish and Accents${outcome.result.sharpened ? ', from a sharpened picture' : ''}). Call finish_move.`, details);
-      host.yieldTurn();
+      if (mode !== 'autopilot') host.yieldTurn();           // Autopilot has no viewer to wait for: a failure is told and the run goes on
       if (outcome.stage === 'failed') return reply(`Nothing was painted: ${outcome.message} Tell the artist plainly and stop.`, details);
       if (outcome.stage === 'allowance') return reply(`Nothing was painted yet: this edit asks the image model for a local picture, and AI images are off for this chat. The artist was shown Enable AI images for this chat. ${STOP}`, details);
       if (outcome.stage === 'region') return reply(`The region viewer is open for ${part || 'the edit'}${outcome.roughBox ? ', with a proposed box' : ': no box was found, so the artist drags one'}. The artist confirms the area, then sees the preview. ${STOP}`, details);

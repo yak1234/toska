@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { toolCallsFromEntries, type Call } from './tool-choice.ts';
 import { copyProjectFolder, copyReferences } from './test-fixtures.ts';
-import { panelCommand, type AreaCommand, type FoundEvent, type Question, type ReferenceCard, type SharpenCard } from './test-commands.ts';
+import { panelCommand, type AreaCommand, type AssetEditCard, type FoundEvent, type Question, type ReferenceCard, type SharpenCard } from './test-commands.ts';
 import { checkTestEnv, companionEnv } from './test-env.ts';
 import type { StepView } from './plan-steps.ts';
 
@@ -39,6 +39,8 @@ export type TestState = { folder: string; chat_id: string | null; ready: boolean
   plan_steps: StepView[]; now: NowCard | null; closeup_question: Question | null; paint_only_here: AreaView | null; found_areas: FoundEvent[];
   /** The part a find_it sent is looking for until its found_area arrives (the companion is not busy meanwhile). */
   finding: string | null; sharpen: SharpenCard | null; canvas_reference: ReferenceCard | null; effect_build: ReferenceCard | null;
+  /** The unified asset edit the panel shows: the Enable card, the region viewer or the preview; and the folder's picture ids. */
+  asset_edit: AssetEditCard | null; folder_references: Record<string, string>;
   painting_target: { document_id?: string | null; filename?: string | null } | null };
 const CAPTIONS: Record<string, string> = { painting: 'Now painting', finishing: 'Finishing', finished: 'Finished · keep it?', open: 'Up next' };
 const FOUND_KEPT = 10;
@@ -76,7 +78,7 @@ export class TestCompanion {
     this.closeRetryMs = closeRetryMs;
     this.status = { folder, chat_id: null, ready: false, busy: false, activity: null, moves: [], question: null, canvas: null, copy: null, errors: [], exited: false,
       shape_timings: [], shapes_model_needed: null, mode: null, project_folder: null, references: [], plan: null, plan_steps: [], now: null,
-      closeup_question: null, paint_only_here: null, found_areas: [], finding: null, sharpen: null, canvas_reference: null, effect_build: null, painting_target: null };
+      closeup_question: null, paint_only_here: null, found_areas: [], finding: null, sharpen: null, canvas_reference: null, effect_build: null, asset_edit: null, folder_references: {}, painting_target: null };
   }
 
   /** Start a test chat in Agent mode. With `painting` (relative to the project root) a copy is opened in Krita;
@@ -264,7 +266,8 @@ export class TestCompanion {
     const planned = panelCommand(type, params, { testFolder: this.folder, mode: s.mode, planSteps: s.plan_steps, question: s.question,
       closeupQuestion: s.closeup_question, foundAreas: s.found_areas, folderElements: (s.project_folder?.elements ?? []).map(e => e.name),
       folderImages: [...(s.project_folder?.goal ? [s.project_folder.goal] : []), ...(s.project_folder?.elements ?? []).map(e => e.name)], sharpen: s.sharpen,
-      canvasReference: s.canvas_reference, effectBuild: s.effect_build });
+      canvasReference: s.canvas_reference, effectBuild: s.effect_build, assetEdit: s.asset_edit, moveNumbers: s.moves.map(m => m.number),
+      referenceIds: Object.values(s.folder_references) });
     const result: Record<string, unknown> = { status: 'ok', type };
     if (planned.area) result.krita = await this.applyArea(planned.area);
     if (planned.command) {
@@ -339,6 +342,17 @@ export class TestCompanion {
       if (event.type === 'canvas_reference')
         s.canvas_reference = { id: String(event.id), options: (event.options ?? []).map(String), actions: (event.actions ?? []).map(String),
           text: String(event.message ?? ''), ...(event.image_path ? { image_path: String(event.image_path) } : {}) };
+      if (event.type === 'folder' && event.references && typeof event.references === 'object') s.folder_references = { ...event.references };
+      if (event.type === 'asset_edit_allowance') s.asset_edit = { id: String(event.id), stage: 'allowance', part: event.part ?? null, message: String(event.message ?? '') };
+      if (event.type === 'asset_edit_region' || event.type === 'asset_edit_preview') {
+        const preview = event.type === 'asset_edit_preview';
+        s.asset_edit = { id: String(event.id), stage: preview ? 'preview' : 'region', part: event.part ?? null, box: event.box ?? null,
+          assets: (event.assets ?? []).map((a: { id: string; name: string }) => ({ id: String(a.id), name: String(a.name) })), selectedAssetIds: (event.selectedAssetIds ?? []).map(String),
+          ...(preview ? { before_path: event.before_path, after_path: event.after_path, mask_path: event.mask_path, mask_mode: event.mask_mode } : {}),
+          ...(event.message ? { message: String(event.message) } : {}), ...(event.error ? { error: String(event.error) } : {}) };
+      }
+      if (event.type === 'asset_edit_failed' && s.asset_edit?.id === String(event.id)) s.asset_edit = { ...s.asset_edit, error: String(event.message ?? '') };
+      if (event.type === 'asset_edit_closed' && s.asset_edit?.id === String(event.id)) s.asset_edit = null;
       if (event.type === 'effect_build')
         s.effect_build = { id: String(event.id), options: (event.options ?? []).map(String), actions: (event.actions ?? []).map(String),
           text: String(event.message ?? ''), ...(event.image_path ? { image_path: String(event.image_path) } : {}) };

@@ -335,3 +335,17 @@ test('a host call may skip the artist’s question (skipConfirm), still at most 
   assert.equal(s.asked.length, 1);
   assert.equal(s.passes().length, MOST, 'nothing more adjusted');
 });
+
+test('the host’s local accents (skipConfirm, own source and target) read no goal inside the open move', async t => {
+  const s = await localEdit(t, [light(1500, 1500, 0.9)]);
+  const { runAccents } = await import('../src/accents-tool.ts');
+  const dependencies = {
+    goal: async () => { throw new Error('job read failed'); },
+    findArea: request => s.runtime.callNative('area_accents', request),
+    findAccents: () => { throw new Error('not the reduced comparison'); },
+    adjust: async (id, params) => ({ content: [], details: await s.runtime.callNative('accents', params, id) }),
+  };
+  const result = await runAccents(s.runtime, dependencies, 'h1', { ...localArgs, kinds: ['lights'], count: 5 }, { skipConfirm: true });
+  assert.equal(result.details.accents.painted, 1);
+  await assert.rejects(runAccents(s.runtime, dependencies, 'h2', { ...localArgs, kinds: ['lights'] }, {}), /job read failed/);
+});

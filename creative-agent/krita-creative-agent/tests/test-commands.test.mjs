@@ -10,7 +10,7 @@ const view = (more = {}) => ({ testFolder: folder, mode: 'agent', planSteps: [{ 
 const found = { request_id: 'f1', part: 'the sky', mask_path: folder + '/data/chat/.shapes/found-0123456789abcdef01234567.png', bounds: [0, 0, 10, 5], canvas: [10, 10] };
 
 test('only the allowlisted panel commands, with known parameters', () => {
-  assert.deepEqual([...TEST_COMMANDS].sort(), ['answer', 'canvas_reference_answer', 'closeup_answer', 'effect_build_answer', 'find_it', 'folder_guess', 'folder_study', 'paint_only_here', 'plan_step', 'set_limits', 'set_mode', 'sharpen_answer', 'start_plan', 'stop']);
+  assert.deepEqual([...TEST_COMMANDS].sort(), ['answer', 'asset_edit_answer', 'canvas_reference_answer', 'closeup_answer', 'effect_build_answer', 'find_it', 'folder_guess', 'folder_study', 'move_answer', 'paint_only_here', 'plan_step', 'repaint_from_element', 'set_limits', 'set_mode', 'sharpen_answer', 'start_plan', 'stop']);
   for (const type of ['shutdown', 'end', 'open_folder', 'configure_provider', 'delete_chat', 'import_archive', 'shapes_model', 'prompt', '', 7])
     assert.throws(() => panelCommand(type, {}, view()), /not a test command|Allowed/, String(type));
   assert.throws(() => panelCommand('stop', { now: true }, view()), /unknown parameter now/);
@@ -95,4 +95,29 @@ test('canvas_reference_answer presses the canvas reference card buttons the card
   assert.deepEqual(panelCommand('canvas_reference_answer', { action: 'use' }, view({ canvasReference: card })).command, { type: 'canvas_reference', id: 'ref-1', action: 'use' });
   assert.throws(() => panelCommand('canvas_reference_answer', { action: 'use' }, view({ canvasReference: { ...card, actions: ['retry', 'discard'] } })), /action is retry or discard/);
   assert.throws(() => panelCommand('canvas_reference_answer', { action: 'use', id: 'x' }, view({ canvasReference: card })), /unknown/i);
+});
+
+test('asset_edit_answer presses the buttons the asset edit shows; repaint_from_element and move_answer only for what the chat has', () => {
+  assert.throws(() => panelCommand('asset_edit_answer', { action: 'paint' }, view()), /no asset edit/);
+  const allowance = view({ assetEdit: { id: 'e1', stage: 'allowance' } });
+  assert.deepEqual(panelCommand('asset_edit_answer', { action: 'enable' }, allowance).command, { type: 'enable_ai_images', id: 'e1' });
+  assert.deepEqual(panelCommand('asset_edit_answer', { action: 'not_now' }, allowance).command, { type: 'asset_edit_discard', id: 'e1' });
+  assert.throws(() => panelCommand('asset_edit_answer', { action: 'paint' }, allowance), /enable or not_now/);
+  const region = view({ assetEdit: { id: 'e1', stage: 'region', assets: [{ id: 'ref-car', name: 'car' }] } });
+  assert.deepEqual(panelCommand('asset_edit_answer', { action: 'generate', box: [1, 2, 30, 40], asset_ids: ['ref-car'] }, region).command,
+    { type: 'asset_edit_generate', id: 'e1', box: [1, 2, 30, 40], asset_ids: ['ref-car'] });
+  assert.throws(() => panelCommand('asset_edit_answer', { action: 'generate', asset_ids: ['ref-other'] }, region), /asset_ids/);
+  assert.throws(() => panelCommand('asset_edit_answer', { action: 'generate', box: [1, 2] }, region), /box/);
+  assert.throws(() => panelCommand('asset_edit_answer', { action: 'paint' }, region), /generate or discard/);
+  const preview = view({ assetEdit: { id: 'e1', stage: 'preview' } });
+  assert.deepEqual(panelCommand('asset_edit_answer', { action: 'paint' }, preview).command, { type: 'asset_edit_paint', id: 'e1' });
+  assert.deepEqual(panelCommand('asset_edit_answer', { action: 'mask', mask_mode: 'whole_box' }, preview).command, { type: 'asset_edit_mask', id: 'e1', mode: 'whole_box' });
+  assert.throws(() => panelCommand('asset_edit_answer', { action: 'mask' }, preview), /mask_mode/);
+  assert.deepEqual(panelCommand('repaint_from_element', { reference_id: 'ref-12', part: 'the convertible' }, view({ referenceIds: ['ref-12'] })).command,
+    { type: 'repaint_from_element', reference_id: 'ref-12', part: 'the convertible' });
+  assert.throws(() => panelCommand('repaint_from_element', { reference_id: 'ref-x', part: 'a car' }, view({ referenceIds: ['ref-12'] })), /reference_id/);
+  assert.deepEqual(panelCommand('move_answer', { action: 'keep' }, view({ moveNumbers: [1, 2] })).command, { type: 'move', action: 'keep', move: 2 });
+  assert.deepEqual(panelCommand('move_answer', { action: 'undo', move: 1 }, view({ moveNumbers: [1, 2] })).command, { type: 'move', action: 'undo', move: 1 });
+  assert.throws(() => panelCommand('move_answer', { action: 'keep' }, view()), /move is one of/);
+  assert.throws(() => panelCommand('move_answer', { action: 'merge' }, view({ moveNumbers: [1] })), /keep or undo/);
 });

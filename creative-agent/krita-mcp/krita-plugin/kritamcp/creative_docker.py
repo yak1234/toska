@@ -30,7 +30,7 @@ except ImportError:                                       # command_queue is not
 from .protection import ProtectionCraft
 from .feature_guard import FeatureCraft
 from .paint_only_panel import PaintOnlyBar
-from .canvas_reference_viewer import PictureButton, ReferenceViewer
+from .canvas_reference_viewer import AssetEditViewer, PictureButton, ReferenceViewer, box_overlay_pixmap, mask_overlay_pixmap
 from .folder_study_panel import FolderStudyCard
 from .reference_parts import part_image, crop_image, opaque_bounds
 from .qt_compat import Qt, QProcess, QProcessEnvironment, QUrl, QTimer, pyqtSignal, QEvent, QSize, QRectF, scoped, QCoreApplication, QStandardPaths
@@ -1548,7 +1548,7 @@ class CreativeAgentDocker(DockWidget):
         self.sharpen_bar = QProgressBar(); self.sharpen_bar.setRange(0, 1000); self.sharpen_bar.setTextVisible(False); self.sharpen_bar.setFixedHeight(6)
         self.sharpen_bar.setAccessibleName('Sharpening progress'); sharpen_layout.addWidget(self.sharpen_bar)
         self.sharpen_row.hide(); self.plan_steps.now_layout.addWidget(self.sharpen_row)
-        self.sharpen_controls = []; self.canvas_reference_controls = []; self.effect_build_controls = []; self.effect_build_cards = []; self.reference_cards = {}
+        self.sharpen_controls = []; self.canvas_reference_controls = []; self.effect_build_controls = []; self.effect_build_cards = []; self.reference_cards = {}; self.asset_edit_viewer = None; self.asset_edit_cards = {}
         top_area = QVBoxLayout(); top_area.setContentsMargins(0, 0, 0, 0); top_area.setSpacing(6); layout.addLayout(top_area)
         self.tabs = QTabWidget(); self.tabs.setObjectName('panelTabs'); self.tabs.setDocumentMode(True); self.tabs.setUsesScrollButtons(True)   # at the largest text the bar scrolls: a name is never cut
         self.tabs.tabBar().setDrawBase(False); self.tabs.tabBar().setExpanding(False)
@@ -3034,6 +3034,89 @@ class CreativeAgentDocker(DockWidget):
         self.reference_viewer = ReferenceViewer(event, answered)
         self.reference_viewer.show(); self.reference_viewer.raise_(); self.reference_viewer.activateWindow()
 
+    # ----- editing with pictures (unified-asset-painting; asset-edit viewer in canvas_reference_viewer.py) ------------------
+    def show_asset_edit_allowance(self, event):
+        """The one-click card: this chat may make AI images. Enable sends enable_ai_images with the edit's id; Not now closes the card."""
+        edit_id = event.get('id'); options = list(event.get('options') or [])
+        enable = options[0] if options else 'Enable AI images for this chat'; later = options[1] if len(options) > 1 else 'Not now'
+        def answer(value):
+            if value == 'enable': self.send({'type': 'enable_ai_images', 'id': edit_id})
+            else:
+                self.status.setText('AI images stay off for this chat.')
+                if edit_id: self.send({'type': 'asset_edit_discard', 'id': edit_id})
+        buttons = self.choice_card(event.get('title') or enable, event.get('message') or '', [(enable, 'enable'), (later, 'later')], answer)
+        self.asset_edit_cards[edit_id] = buttons
+
+    def close_asset_edit(self):
+        viewer = getattr(self, 'asset_edit_viewer', None)
+        self.asset_edit_viewer = None
+        if viewer is not None and not sip.isdeleted(viewer): viewer.close_for_companion()
+
+    def held_asset_edit(self, event):
+        """The open viewer when the event is for its edit; else None (an event for an edit the panel no longer holds is ignored)."""
+        viewer = getattr(self, 'asset_edit_viewer', None)
+        if viewer is None or sip.isdeleted(viewer) or viewer.finished or viewer.edit_id != event.get('id'): return None
+        return viewer
+
+    def open_asset_edit_region(self, event):
+        """Stage 1: the canvas picture dimmed outside the proposed box, with the pictures as chips."""
+        edit_id = event.get('id')
+        for button in self.asset_edit_cards.pop(edit_id, []):
+            if not sip.isdeleted(button): button.setEnabled(False)
+        canvas = event.get('canvas') or {}
+        size = (int(canvas['width']), int(canvas['height'])) if canvas.get('width') and canvas.get('height') else None
+        picture = QPixmap(event.get('canvas_path') or '')
+        if picture.isNull():                                  # no picture of the canvas: a plain sheet in its proportions, still draggable
+            picture = QPixmap(*( (1200, round(1200 * size[1] / size[0])) if size else (1200, 900) )); picture.fill(QColor(48, 48, 52))
+        viewer = self.held_asset_edit(event)
+        if viewer is None:
+            self.close_asset_edit()
+            viewer = self.asset_edit_viewer = AssetEditViewer(edit_id, self.send)
+        viewer.set_region_stage(picture, event.get('box'), event.get('assets') or [], event.get('selectedAssetIds') or [], event.get('instruction') or '',
+                                canvas_size=size or (picture.width(), picture.height()), max_assets=event.get('max_assets') or 4,
+                                message=event.get('message') or '', error=event.get('error') or '')
+        viewer.show(); viewer.raise_(); viewer.activateWindow()
+        note = event.get('error') or event.get('message')
+        if note: self.status.setText(note)
+
+    def show_asset_edit_preview(self, event):
+        """Stage 3 (or the same stage again, after a mask change): the edit against the canvas, the red area, the answers."""
+        viewer = self.held_asset_edit(event)
+        if viewer is None: return
+        before, after = QPixmap(event.get('before_path') or ''), QPixmap(event.get('after_path') or '')
+        if before.isNull(): before = after
+        if before.isNull():
+            viewer.show_error('The preview picture is missing.'); self.status.setText('The preview picture is missing.'); return
+        crop = event.get('crop')
+        mode = event.get('mask_mode') or 'auto_diff'
+        diff = mask_overlay_pixmap(event.get('mask_path'), event.get('mask_bounds'), crop, before.size()) if mode == 'auto_diff' else QPixmap()
+        whole = box_overlay_pixmap(event.get('box'), crop, before.size())
+        viewer.set_preview_stage(before, after, diff, whole, bool(event.get('has_goal')), event.get('drift_warning') or '', crop=crop, mask_mode=mode,
+                                 box=event.get('box'), assets=event.get('assets'), selected_asset_ids=event.get('selectedAssetIds'), max_assets=event.get('max_assets'),
+                                 message=event.get('message') or '')
+        viewer.show(); viewer.raise_()
+        note = event.get('drift_warning') or event.get('message')
+        if note: self.status.setText(note)
+
+    def asset_edit_failed(self, event):
+        message = event.get('message') or 'The edit failed.'
+        viewer = self.held_asset_edit(event)
+        if viewer is not None: viewer.show_error(message)
+        elif event.get('id') not in self.asset_edit_cards: return
+        self.status.setText(message)
+
+    def asset_edit_closed(self, event):
+        """The companion ended the edit (painted or discarded): the window closes, the reason goes to the status line."""
+        edit_id = event.get('id'); held = self.held_asset_edit(event) is not None
+        cards = self.asset_edit_cards.pop(edit_id, None)
+        if not held and cards is None: return
+        for button in cards or []:
+            if not sip.isdeleted(button): button.setEnabled(False)
+        if held: self.close_asset_edit()
+        message = event.get('message') or ('Painted.' if event.get('reason') == 'painted' else 'Edit discarded.')
+        self.status.setText(message)
+        if event.get('message'): self.transcript.add_message('Edit with pictures', message, True)
+
     def show_sharpen_progress(self, event):
         """The Now card's sharpening row: shown while it runs, hidden when it ends."""
         running = not event.get('finished')
@@ -3059,7 +3142,20 @@ class CreativeAgentDocker(DockWidget):
 
     def folder_element_menu(self, item):
         """A row's study menu (folder_study_panel.py): Study, Exclude or Include."""
-        return self.folder_study.menu_for(item, self)
+        menu = self.folder_study.menu_for(item, self)
+        name = item.data(Qt.ItemDataRole.UserRole)
+        reference_id = self.folder_reference_id(name)
+        if reference_id and [a.text() for a in menu.actions()] != ['Include']:
+            part = ' '.join(item.text().split()) or name
+            action = menu.addAction('Repaint from this', lambda: self.send({'type': 'repaint_from_element', 'reference_id': reference_id, 'part': part}))
+            action.setToolTip('Open this element picture over the canvas, choose the area, preview the edit, then paint it.')
+        return menu
+
+    def folder_reference_id(self, name):
+        """The id of a folder image's attached reference (the companion's folder event, or the chat's references), or None."""
+        known = (getattr(self, 'folder_reference_ids', None) or {}).get(name)
+        if known: return known
+        return next((r.get('id') for r in self.attached_references if r.get('source') == 'folder' and r.get('folder_name') == name and r.get('id')), None)
 
     def folder_element_context_menu(self, position):
         item = self.folder_elements.itemAt(position)
@@ -3283,12 +3379,12 @@ class CreativeAgentDocker(DockWidget):
         self.flush_stream()
         self.transcript.clear()
         self.current_reply = None; self.reply_open = False
-        self.folder_card.hide(); self.folder_guesses = {}; self.folder_elements.clear(); self.clear_folder_masses(); self.folder_study.clear(); self.folder_shown = None
+        self.folder_card.hide(); self.folder_guesses = {}; self.folder_reference_ids = {}; self.folder_elements.clear(); self.clear_folder_masses(); self.folder_study.clear(); self.folder_shown = None
         self.plan_steps.show_steps([]); self.show_tab(self.plan_tab, False); self.show_tab(self.folder_tab, False)
         self.tabs.setCurrentIndex(self.chat_tab)
         self.auto_approve.forget()
         self.goal = None; self.plan_bar.hide(); self.move_bar.hide(); self.current_move = None; self.question_id = None; self.question_controls = []; self.closeup_question_id = None; self.closeup_controls = []
-        self.sharpen_controls = []; self.canvas_reference_controls = []; self.effect_build_controls = []; self.effect_build_cards = []; self.reference_cards = {}
+        self.sharpen_controls = []; self.canvas_reference_controls = []; self.effect_build_controls = []; self.effect_build_cards = []; self.reference_cards = {}; self.close_asset_edit(); self.asset_edit_cards = {}
         self.sharpen_row.hide(); self.plan_steps.set_side_task(False)
         self.pending_references = []; self.attached_references = []; self.show_references()
         self.paint_only.chat_ended()
@@ -3764,6 +3860,7 @@ class CreativeAgentDocker(DockWidget):
                 for button in self.question_controls: button.setEnabled(False)
             self.update_controls(); self.arm_auto_approve()
         elif kind == 'folder':
+            self.folder_reference_ids = dict(event.get('references') or {})
             self.show_folder(event)
         elif kind == 'mode':
             self.mode_selector.blockSignals(True); self.mode_selector.setCurrentIndex(self.mode_selector.findData(event['mode'])); self.mode_selector.blockSignals(False)
@@ -3848,6 +3945,16 @@ class CreativeAgentDocker(DockWidget):
             self.reference_cards[reference_id] = {'buttons': buttons, 'layout': self.last_card_layout, 'state': None}
         elif kind == 'canvas_reference_closed':
             self.close_reference_card(event)
+        elif kind == 'asset_edit_allowance':
+            self.show_asset_edit_allowance(event)
+        elif kind == 'asset_edit_region':
+            self.open_asset_edit_region(event)
+        elif kind == 'asset_edit_preview':
+            self.show_asset_edit_preview(event)
+        elif kind == 'asset_edit_failed':
+            self.asset_edit_failed(event)
+        elif kind == 'asset_edit_closed':
+            self.asset_edit_closed(event)
         elif kind == 'effect_build':
             self.show_effect_build(event)
         elif kind == 'shapes_model_ready':

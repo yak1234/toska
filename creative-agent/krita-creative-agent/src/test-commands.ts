@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
 import { PLAN_STEP_ACTIONS, type StepView } from './plan-steps.ts';
 
-export const TEST_COMMANDS = ['start_plan', 'plan_step', 'find_it', 'paint_only_here', 'answer', 'closeup_answer', 'folder_guess', 'folder_study', 'sharpen_answer', 'canvas_reference_answer', 'effect_build_answer', 'set_mode', 'set_limits', 'stop'] as const;
+export const TEST_COMMANDS = ['start_plan', 'plan_step', 'find_it', 'paint_only_here', 'answer', 'closeup_answer', 'folder_guess', 'folder_study', 'sharpen_answer', 'canvas_reference_answer', 'effect_build_answer', 'asset_edit_answer', 'repaint_from_element', 'move_answer', 'set_mode', 'set_limits', 'stop'] as const;
 export type TestCommand = typeof TEST_COMMANDS[number];
 const MODES = ['ask', 'plan', 'agent', 'autopilot'];
 
@@ -22,9 +22,14 @@ export type Question = { id: string; question?: string; options?: string[]; reco
 export type SharpenCard = { kind: 'offer' | 'review'; id: string; options: string[]; text: string; image_path?: string; progress?: string };
 /** The canvas reference card (canvas-reference.ts): the canvas and the reference side by side, its buttons as actions. */
 export type ReferenceCard = { id: string; options: string[]; actions: string[]; text: string; image_path?: string };
+/** The unified asset edit the panel shows (studio-asset-edit.ts events): the allowance card, the region viewer or the preview. */
+export type AssetEditCard = { id: string; stage: 'allowance' | 'region' | 'preview'; part?: string | null; box?: number[] | null;
+  assets?: { id: string; name: string }[]; selectedAssetIds?: string[]; before_path?: string; after_path?: string; mask_path?: string;
+  mask_mode?: string; message?: string; error?: string };
 export type CommandView = { testFolder: string; mode?: string | null; planSteps: StepView[]; question: Question | null;
   closeupQuestion: Question | null; foundAreas: FoundEvent[]; folderElements: string[]; folderImages?: string[]; sharpen?: SharpenCard | null;
-  canvasReference?: ReferenceCard | null; effectBuild?: ReferenceCard | null };
+  canvasReference?: ReferenceCard | null; effectBuild?: ReferenceCard | null;
+  assetEdit?: AssetEditCard | null; moveNumbers?: number[]; referenceIds?: string[] };
 /** The panel's buttons on the Sharpen goal card: Sharpen / Use as is on the offer, Use sharpened / Keep original after. */
 const SHARPEN_ACTIONS = { offer: ['sharpen', 'original'], review: ['use', 'keep'] } as const;
 export type AreaCommand = { action: 'clear' } | { action: 'set'; mask_path: string; bounds: Rect; canvas: [number, number]; name: string | null };
@@ -162,6 +167,41 @@ export function panelCommand(type: unknown, params: unknown, view: CommandView):
       if (!card) return refuse('The test chat shows no custom effect card now.');
       if (typeof action !== 'string' || !card.actions.includes(action)) refuse(`action is ${card.actions.join(' or ')}.`);
       return { command: { type: 'effect_build', id: card.id, action } };
+    }
+    case 'asset_edit_answer': {                     // the asset edit's buttons: Enable / Not now, Generate, Paint it, Discard, the mask toggle
+      const input = fields(params, ['action', 'box', 'asset_ids', 'instruction', 'mask_mode', 'retry']);
+      const card = view.assetEdit;
+      if (!card) return refuse('The test chat shows no asset edit now.');
+      const allowed: Record<AssetEditCard['stage'], string[]> = { allowance: ['enable', 'not_now'], region: ['generate', 'discard'], preview: ['generate', 'paint', 'mask', 'adjust_region', 'discard'] };
+      const action = String(input.action ?? '');
+      if (!allowed[card.stage].includes(action)) refuse(`action is ${allowed[card.stage].join(' or ')} on the ${card.stage} card.`);
+      const box = input.box === undefined ? undefined : integers(input.box, 4, 'box');
+      const assetIds = input.asset_ids === undefined ? undefined : Array.isArray(input.asset_ids) && input.asset_ids.length <= 4
+        && input.asset_ids.every(a => (card.assets ?? []).some(c => c.id === a)) ? input.asset_ids as string[]
+        : refuse(`asset_ids are up to four of the card's pictures: ${(card.assets ?? []).map(a => a.id).join(', ') || 'none'}.`);
+      const mode = input.mask_mode === undefined ? undefined : ['auto_diff', 'whole_box'].includes(String(input.mask_mode)) ? String(input.mask_mode) : refuse('mask_mode is auto_diff or whole_box.');
+      switch (action) {
+        case 'enable': return { command: { type: 'enable_ai_images', id: card.id } };
+        case 'not_now': case 'discard': return { command: { type: 'asset_edit_discard', id: card.id } };
+        case 'generate': return { command: { type: 'asset_edit_generate', id: card.id, ...(box ? { box } : {}), ...(assetIds ? { asset_ids: assetIds } : {}),
+          ...(input.instruction !== undefined ? { instruction: text(input.instruction, 'instruction', 1000) } : {}), ...(input.retry === true ? { retry: true } : {}) } };
+        case 'mask': return { command: { type: 'asset_edit_mask', id: card.id, mode: mode ?? refuse('mask needs mask_mode.') } };
+        case 'adjust_region': return { command: { type: 'asset_edit_adjust_region', id: card.id } };
+        default: return { command: { type: 'asset_edit_paint', id: card.id, ...(mode ? { mask_mode: mode } : {}) } };
+      }
+    }
+    case 'repaint_from_element': {                  // a folder element row's Repaint from this
+      const { reference_id, part } = fields(params, ['reference_id', 'part']);
+      if (typeof reference_id !== 'string' || !(view.referenceIds ?? []).includes(reference_id)) refuse(`reference_id is one of the chat's pictures: ${(view.referenceIds ?? []).join(', ') || 'none'}.`);
+      return { command: { type: 'repaint_from_element', reference_id, part: text(part, 'part', 60) } };
+    }
+    case 'move_answer': {                           // the painted move's Keep or Undo (Agent mode)
+      const { action, move } = fields(params, ['action', 'move']);
+      if (action !== 'keep' && action !== 'undo') refuse('action is keep or undo.');
+      const numbers = view.moveNumbers ?? [];
+      const number = move === undefined ? numbers.at(-1) : move;
+      if (!Number.isInteger(number) || !numbers.includes(number as number)) refuse(`move is one of ${numbers.join(', ') || 'none'}.`);
+      return { command: { type: 'move', action, move: number } };
     }
     case 'folder_guess': {                           // the folder card: the artist names an element
       const input = fields(params, ['name', 'guess']);

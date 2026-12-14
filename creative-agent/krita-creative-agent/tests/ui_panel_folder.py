@@ -318,6 +318,25 @@ class PanelFolder(unittest.TestCase):
         self.panel.tabs.setCurrentIndex(self.panel.folder_tab); app.processEvents()
         return self.panel.folder_study
 
+    def test_repaint_from_this_is_on_an_element_row_and_sends_the_reference_and_the_part(self):
+        # unified-asset-painting task 9: the row's menu also opens the asset edit viewer for that element's picture.
+        names = [e['name'] for e in INDEX['elements']]
+        references = {n: 'reference-%d' % (i + 2) for i, n in enumerate(names)}
+        study = {'enabled': True, 'state': 'done', 'total': 4, 'done': 4, 'failed': 0, 'count': 4, 'needs_choice': False, 'choice': None, 'picked': [],
+                 'excluded': [names[2]], 'images': dict({'final_goal.png': 'studied'}, **{n: 'studied' for n in names[:2]}, **{names[2]: 'excluded'}),
+                 'estimate': {'plan': {'images': 1, 'cost': 0.0006, 'seconds': 9}, 'all': {'images': 4, 'cost': 0.0024, 'seconds': 9}}}
+        self.panel.handle_event({'type': 'folder', 'index': INDEX, 'references': references, 'study': study})
+        self.panel.tabs.setCurrentIndex(self.panel.folder_tab); app.processEvents(); self.commands.clear()
+        items = [self.panel.folder_elements.item(i) for i in range(self.panel.folder_elements.count())]
+        menu = self.panel.folder_element_menu(items[1])
+        self.assertEqual([a.text() for a in menu.actions()], ['Exclude', 'Repaint from this'])
+        next(a for a in menu.actions() if a.text() == 'Repaint from this').trigger()
+        self.assertEqual(self.commands, [{'type': 'repaint_from_element', 'reference_id': 'reference-3', 'part': 'Historic buildings'}])
+        self.assertEqual([a.text() for a in self.panel.folder_element_menu(items[2]).actions()], ['Include'], 'an excluded image is not repainted from')
+        self.panel.handle_event({'type': 'folder', 'index': INDEX, 'references': {}, 'study': study}); app.processEvents()
+        items = [self.panel.folder_elements.item(i) for i in range(self.panel.folder_elements.count())]
+        self.assertNotIn('Repaint from this', [a.text() for a in self.panel.folder_element_menu(items[1]).actions()], 'its picture is not attached to the chat')
+
     def test_the_study_line_shows_progress_and_stop_sends_folder_study_stop(self):
         card = self.study(state='running', done=1)
         self.assertTrue(card.line.isVisible()); self.assertEqual(card.line.text(), 'Studying 4 images… 1/4')

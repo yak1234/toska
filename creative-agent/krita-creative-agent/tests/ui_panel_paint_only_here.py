@@ -375,6 +375,24 @@ class PaintOnlyHere(unittest.TestCase):
         prompt = self.sent('prompt')[-1]
         self.assertEqual((prompt['text'], prompt['paint_only_here']['bounds'], prompt['paint_only_here']['name']), ('Use my selection', [0, 0, W, 10], 'the sky'))
 
+    def test_the_card_shows_the_proposals_preview_picture_dimmed_outside_and_falls_back_to_text(self):
+        # unified-asset-painting task 9: select_card shows proposal.preview_path as a thumbnail (the companion may not send one yet).
+        from panel_paint_only_test.qt_compat import QImage, QLabel
+        picture = os.path.join(self.folder, 'preview.png'); image = QImage(80, 60, QImage.Format.Format_RGB32); image.fill(QColor(200, 200, 200)); image.save(picture)
+        base = {'mask_path': self.found_file([0, 0, W, 10]), 'bounds': [10, 5, 20, 10], 'canvas': [W, H], 'share': 0.1}
+        def thumbnails(): return [l for l in self.panel.findChildren(QLabel) if l.objectName() == 'questionImage' and l.isVisible()]
+        before = len(thumbnails())
+        self.question(dict(base, preview_path=picture)); app.processEvents()
+        shown = thumbnails(); self.assertEqual(len(shown), before + 1); self.assertFalse(shown[-1].pixmap().isNull())
+        thumb = shown[-1].pixmap().toImage()
+        self.assertLess(thumb.pixelColor(1, 1).red(), 150, 'dimmed outside the proposed area')
+        self.assertGreater(thumb.pixelColor(thumb.width() * 25 // 40, thumb.height() * 10 // 30).red(), 150, 'clear inside it')
+        before = len(thumbnails())
+        self.question(dict(base, preview_path=os.path.join(self.folder, 'missing.png'))); app.processEvents()
+        self.assertEqual(len(thumbnails()), before, 'a missing file leaves the text-only card')
+        self.question(base); app.processEvents()
+        self.assertEqual(len(thumbnails()), before, 'no preview_path: text only, as before')
+
     def test_a_proposed_outline_is_selected_with_the_card_and_use_this_answers_with_it(self):
         proposal = {'mask_path': self.found_file([0, 0, W, 10]), 'bounds': [0, 0, W, 10], 'canvas': [W, H], 'share': 0.33}
         buttons = self.question(proposal)

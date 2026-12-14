@@ -1081,7 +1081,9 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         except ValueError:
             doc = None                                     # the painting was closed
         result = bridge_move.end(doc)
-        if session and session.get('save_after_move') and doc is not None:
+        # Only with no agent move open: end_move answers closed:false while another move (not the bridge's) is open, and a
+        # save now would land it. The save stays pending: it runs after that move closes, or at the next due checkpoint.
+        if session and session.get('save_after_move') and doc is not None and not self._creative_move_open(doc):
             active = self.get_active_document()
             if active is not None and document_id(active) == session['document_id']:
                 try:
@@ -1316,6 +1318,14 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         if pending:
             report.setdefault('save_job', {'job': pending['job'], 'state': 'running'})
         return dict(self._creative_observe(doc, session), **report, checkpoint_deferred=True, unsaved_operations=unsaved)
+
+    @staticmethod
+    def _creative_move_open(doc):
+        """True while any agent move is open on the document (the bridge's or another's)."""
+        try:
+            return bool(doc.agentMoveOpen())
+        except Exception:
+            return False
 
     @staticmethod
     def _creative_save_held(doc):

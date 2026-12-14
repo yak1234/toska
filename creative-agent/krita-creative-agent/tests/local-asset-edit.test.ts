@@ -33,7 +33,7 @@ const paint = (image: Rgba, [x, y, w, h]: Rect, thick = 0): Rgba => {
 
 type Log = { calls: string[]; args: Record<string, unknown[]>; emitted: Record<string, unknown>[] };
 type FakeOptions = {
-  allowance?: number; selection?: Rect | null; element?: Partial<ElementRecord> | null; box?: Rect | null | 'throw';
+  allowance?: number; selection?: Rect | null; element?: Partial<ElementRecord> | null; box?: Rect | null | 'throw'; proposed?: Rect | null;
   edit?: (crop: Rect, canvasCrop: Rgba) => Rgba; editSize?: (crop: Rect) => [number, number]; drift?: string | null | 'throw';
   sharpen?: 'ok' | 'throw' | 'null'; finishThrows?: boolean; endMoveThrows?: boolean; split?: boolean; onCoarse?: () => void; onAccents?: () => void; lookupThrows?: boolean;
 };
@@ -49,6 +49,7 @@ function fakeHost(options: FakeOptions = {}): LocalAssetEditHost & Log {
     canvasSize: () => CANVAS,
     activeSelection: async () => { note('activeSelection'); return options.selection ?? null; },
     lookupElement: part => { note('lookupElement', part); if (options.lookupThrows) throw new Error('registry unreadable'); return element; },
+    proposedBox: () => { note('proposedBox'); return options.proposed ?? null; },
     locateBox: async part => { note('locateBox', part); if (options.box === 'throw') throw new Error('no finder'); return options.box ?? null; },
     cropCanvas: async crop => { note('cropCanvas', crop); return flat(crop[2], crop[3]); },
     editCropWithAi: async request => {
@@ -365,4 +366,19 @@ test('Stop during the accents registers nothing; the move still ends and the mas
   const h = fakeHost({ onAccents: () => controller.abort() });
   await assert.rejects(executeHybridCrispPaint(h, await preview(h), { maskMode: 'auto_diff' }, controller.signal), { name: 'AbortError' });
   assert.deepEqual(after(h, 'setPaintOnlyMask'), ['setPaintOnlyMask', 'beginMove', 'runCoarseBase', 'runLocalFinish', 'runLocalAccents', 'endMove', 'clearPaintOnlyMask']);
+});
+
+// Final review: Stage 1 order is selection, registry, Finder, and only then the pinned area (a suggestion for when nothing found the part).
+test('Stage 1: the Finder\'s box beats a pinned area; the pinned area is proposed only when the Finder found nothing; the registry beats both', async () => {
+  const PINNED: Rect = [10, 10, 100, 300];
+  const found = fakeHost({ proposed: PINNED, box: BOX });
+  assert.deepEqual((await startLocalAssetEdit(found, REQUEST)).roughBox, BOX);
+  assert.ok(!found.calls.includes('proposedBox'), 'not even asked');
+  for (const box of [null, 'throw'] as const) {
+    const none = fakeHost({ proposed: PINNED, box });
+    assert.deepEqual((await startLocalAssetEdit(none, REQUEST)).roughBox, PINNED);
+    assert.deepEqual(none.calls.filter(c => c === 'locateBox' || c === 'proposedBox'), ['locateBox', 'proposedBox']);
+  }
+  const registered = fakeHost({ proposed: PINNED, box: BOX, element: {} });
+  assert.deepEqual((await startLocalAssetEdit(registered, REQUEST)).roughBox, [100, 500, 300, 200]);
 });

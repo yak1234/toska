@@ -226,3 +226,15 @@ test('the host finishes a local edit inside its own mask: sent as inside_shape w
   assert.deepEqual(s.finishes()[1].params.box, [1875, 1125, 2250, 2250]);
   assert.equal(s.finishes().length, 2);
 });
+
+// Final review: inside the local edit's open Krita move the host reads no chat goal (a failed job read would kill the move).
+test('the host’s local finish inside a mask paints although the goal read would throw; the painter’s path still reads it', async t => {
+  const { runFinish } = await import('../src/finish-tool.ts');
+  const s = await withLocal(t, { underpainted: false, placed: 'none' });
+  const dependencies = { goal: async () => { throw new Error('job read failed'); }, finish: async (id, params) => ({ content: [], details: await s.runtime.callNative('finish', params, id) }) };
+  const mask = { mask_path: join(s.runtime.study.directory, '.shapes', 'local-edit-2.png'), bounds: [1500, 1125, 3000, 2250] };
+  const args = { reference_id: 'local-edit-2', source: [0, 0, 800, 800], target: [1875, 1125, 2250, 2250] };
+  await runFinish(s.runtime, dependencies, 'h1', args, { insideShape: mask });
+  assert.equal(s.finishes().length, 1);
+  await assert.rejects(runFinish(s.runtime, dependencies, 'h2', args, {}), /job read failed/);
+});

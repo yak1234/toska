@@ -164,9 +164,10 @@ async function region(host: LocalAssetEditHost, state: LocalAssetEditState, sign
     try { element = host.lookupElement(part); } catch { element = null; }          // an unreadable registry: the Finder looks
     if (element) roughBox = [...element.bounds] as Rect;
   }
-  // The registry wins; then a box the host proposes (the artist's pinned area: shown, never used unseen); then the Finder.
-  if (!roughBox) { try { roughBox = host.proposedBox?.() ?? null; } catch { roughBox = null; } }
+  // The registry wins; then the Finder; then, only when both found nothing, a box the host proposes (the artist's pinned
+  // area: shown in the viewer, never used unseen, and never for a part it was not pinned for when something else found it).
   if (!roughBox && part.trim()) roughBox = await host.locateBox(part, signal).catch(() => { signal?.throwIfAborted(); return null; });
+  if (!roughBox) { try { roughBox = host.proposedBox?.() ?? null; } catch { roughBox = null; } }
   const next: LocalAssetEditState = { ...state, stage: 'region', roughBox };
   await host.openViewerStage1(next);
   return next;

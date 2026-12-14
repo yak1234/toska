@@ -450,3 +450,82 @@ test('aspectSize keeps the picture within a canvas pixel of the crop\'s proporti
   assert.ok(saysSelection('more snow inside my selection')); assert.ok(saysSelection('repaint the selected area'));
   assert.ok(!saysSelection('Repaint the tower from 02-historic-buildings.png.'));
 });
+
+// Final review: Autopilot never uses the pinned area (nobody sees the proposal), and never stops at the allowance card.
+test('Autopilot with a pinned area and no Finder box fails cleanly: no box from the pinned area, no image spent', { timeout: 60000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    await attach(h, 'ref-car', 'car.png');
+    h.runtime.goal.paint_only_here = { name: 'the tower', bounds: [10, 10, 100, 300], mask_path: '/nowhere.png' };
+    h.runtime.locateOnCanvas = async () => null;
+    h.runtime.mode = 'autopilot';
+    const outcome = await h.runtime.startAssetEdit({ part: 'the boat', instruction: 'add a boat', assetIds: ['ref-car'], entry: 'chat' });
+    assert.equal(outcome.stage, 'failed'); assert.match(outcome.message, /does not guess a box/);
+    assert.equal(h.images.length, 0);
+  } finally { await h.close(); }
+});
+
+test('Autopilot drops a pinned area handed over as the existing selection (repaint_from_asset) unless the words say selection', { timeout: 60000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    await attach(h, 'ref-car', 'car.png');
+    h.runtime.goal.paint_only_here = { name: 'the tower', bounds: [10, 10, 100, 300], mask_path: '/nowhere.png' };
+    h.runtime.locateOnCanvas = async () => null;
+    h.runtime.mode = 'autopilot';
+    const outcome = await h.runtime.startAssetEdit({ part: 'the boat', instruction: 'Repaint the boat from boat.png.', assetIds: ['ref-car'], entry: 'folder', existingSelection: [10, 10, 100, 300] });
+    assert.equal(outcome.stage, 'failed'); assert.match(outcome.message, /does not guess a box/);
+    assert.equal(h.images.length, 0, 'no image spent on the pinned area');
+  } finally { await h.close(); }
+});
+
+test('an unregistered part with a pinned area: the Finder\'s box wins in Agent, and the pinned area is proposed when the Finder finds nothing', { timeout: 60000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    await attach(h, 'ref-car', 'car.png');
+    h.runtime.goal.paint_only_here = { name: 'the tower', bounds: [10, 10, 100, 300], mask_path: '/nowhere.png' };
+    const ask = () => h.runtime.startAssetEdit({ part: 'the boat', instruction: 'add a boat', assetIds: ['ref-car'], entry: 'chat' });
+    h.runtime.locateOnCanvas = async () => [300, 200, 200, 150];
+    assert.deepEqual((await ask()).roughBox, [300, 200, 200, 150]);
+    h.runtime.locateOnCanvas = async () => null;
+    assert.deepEqual((await ask()).roughBox, [10, 10, 100, 300]);
+  } finally { await h.close(); }
+});
+
+test('Autopilot with AI images off: a plain failure to enable them (no card, no yielded turn), and Enable without an open edit works while busy', { timeout: 60000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }), { aiImages: 0 });
+  try {
+    await attach(h, 'ref-car', 'car.png');
+    h.runtime.locateOnCanvas = async () => [300, 200, 200, 150];
+    h.runtime.mode = 'autopilot';
+    const outcome = await h.runtime.startAssetEdit({ part: 'the car', instruction: 'put this here', assetIds: ['ref-car'], entry: 'chat' });
+    assert.equal(outcome.stage, 'failed'); assert.match(outcome.message, /AI images are off for this chat: enable them, then run the step again/);
+    assert.ok(!h.events.some(e => e.type === 'asset_edit_allowance'), 'no card nobody can answer');
+    assert.equal(h.images.length, 0);
+    // The Enable click while the run is busy: an id with no open edit just enables.
+    h.runtime.busy = true;
+    try { await h.runtime.assetEditCommand({ type: 'enable_ai_images', id: 'gone-1' }); } finally { h.runtime.busy = false; }
+    assert.equal(h.runtime.goal.limits.ai_images, 5);
+  } finally { await h.close(); }
+});
+
+test('paint_with_asset in Autopilot does not yield the turn when the edit failed; in Agent it does', async () => {
+  let yielded = 0;
+  const host = mode => ({ mode: () => mode, reference: id => ({ id, path: '/x.png', width: 4, height: 4, name: 'car' }), yieldTurn: () => { yielded++; },
+    start: async () => ({ id: 'e1', stage: 'failed', message: 'AI images are off for this chat: enable them, then run the step again.', request: {} }) });
+  const args = { reference_ids: ['ref-car'], part: 'the car', instruction: 'put this convertible here' };
+  await paintWithAssetTools(host('autopilot'))[0].execute('1', args);
+  assert.equal(yielded, 0);
+  await paintWithAssetTools(host('agent'))[0].execute('1', args);
+  assert.equal(yielded, 1);
+});
+
+test('Find it asks the mask judge only when the decision model is connected (an undecided find is not cached)', { timeout: 60000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    h.runtime.lunaClient = undefined; h.runtime.lunaClientKey = undefined; h.runtime.decisionsConnected = false;
+    assert.equal(h.runtime.lunaUsable(), false);
+    h.runtime.decisionsConnected = true; assert.equal(h.runtime.lunaUsable(), true);
+    h.runtime.lunaClient = { connected: true }; assert.equal(h.runtime.lunaUsable(), true);
+    h.runtime.lunaClient = { connected: false }; assert.equal(h.runtime.lunaUsable(), false);
+  } finally { h.runtime.lunaClient = undefined; await h.close(); }
+});

@@ -229,5 +229,142 @@ class PanelCanvasReference(unittest.TestCase):
         self.assertEqual(self.commands[-1], {'type': 'canvas_reference', 'id': 'r1', 'action': 'retry'})
 
 
+class PanelAssetEdit(unittest.TestCase):
+    """The asset edit's panel side (unified-asset-painting task 9): the Enable AI images card, the region viewer (Stage 1), the
+    preview (Stage 3) and the commands each sends. The companion's events are those of studio-asset-edit.ts."""
+    setUp = PanelCanvasReference.setUp
+    tearDown = PanelCanvasReference.tearDown
+
+    def pictures(self):
+        for name, size, color in (('canvas', (600, 450), QColor(60, 90, 200)), ('before', (400, 200), QColor(60, 90, 200)),
+                                  ('after', (400, 200), QColor(200, 120, 60)), ('mask', (400, 200), QColor(255, 255, 255)), ('asset', (40, 40), QColor(10, 200, 10))):
+            picture = QImage(*size, QImage.Format.Format_RGB32); picture.fill(color); path = os.path.join(self.folder, 'edit-' + name + '.png'); picture.save(path)
+            setattr(self, name + '_path', path)
+
+    def region_event(self, **extra):
+        self.pictures()
+        assets = [{'id': 'asset-%d' % i, 'name': 'Gate %d' % i, 'path': self.asset_path, 'attached': i == 0} for i in range(5)]
+        return dict({'type': 'asset_edit_region', 'id': 'e1', 'entry': 'chat', 'part': 'the gate', 'instruction': 'a rusty gate', 'box': None, 'box_source': None,
+                     'canvas': {'width': 6000, 'height': 4500}, 'canvas_path': self.canvas_path, 'assets': assets, 'selectedAssetIds': ['asset-0'],
+                     'max_assets': 4, 'message': 'Drag a box around where the gate goes, then Generate preview.'}, **extra)
+
+    def preview_event(self, **extra):
+        return dict({'type': 'asset_edit_preview', 'id': 'e1', 'entry': 'chat', 'part': 'the gate', 'instruction': 'a rusty gate', 'box': [1100, 550, 400, 200],
+                     'crop': [1000, 500, 800, 400], 'before_path': self.before_path, 'after_path': self.after_path, 'mask_path': self.mask_path,
+                     'mask_bounds': [1000, 500, 800, 400], 'mask_mode': 'auto_diff', 'mask_share': 0.4, 'drift_warning': None, 'has_goal': True,
+                     'assets': self.region_event()['assets'], 'selectedAssetIds': ['asset-0'], 'max_assets': 4}, **extra)
+
+    def sent(self, kind):
+        return [c for c in self.commands if c['type'] == kind]
+
+    def test_the_allowance_card_enables_with_one_click_and_not_now_only_closes(self):
+        options = ['Enable AI images for this chat', 'Not now']
+        event = {'type': 'asset_edit_allowance', 'id': 'e1', 'part': 'the gate', 'message': 'AI images are off for this chat.', 'entry': 'chat',
+                 'title': options[0], 'action': 'enable_ai_images', 'options': options, 'auto': False}
+        self.panel.handle_event(event); app.processEvents()
+        buttons = self.panel.asset_edit_cards['e1']
+        self.assertEqual([b.text() for b in buttons], options)
+        buttons[0].click(); app.processEvents()
+        self.assertEqual(self.sent('enable_ai_images'), [{'type': 'enable_ai_images', 'id': 'e1'}]); self.assertTrue(all(not b.isEnabled() for b in buttons))
+        self.commands.clear(); self.panel.handle_event(dict(event, id='e2')); later = self.panel.asset_edit_cards['e2']
+        later[1].click(); app.processEvents()
+        self.assertEqual(self.commands, [{'type': 'asset_edit_discard', 'id': 'e2'}], 'Not now releases the edit'); self.assertTrue(all(not b.isEnabled() for b in later))
+
+    def test_the_region_stage_opens_ready_to_drag_and_generate_sends_the_box_and_the_pictures(self):
+        self.panel.handle_event(self.region_event()); app.processEvents()
+        viewer = self.panel.asset_edit_viewer
+        self.assertTrue(viewer.isVisible() and viewer.isWindow(), 'its own window')
+        self.assertEqual(viewer.stage, 'region'); self.assertFalse(viewer.generate.isEnabled(), 'no box yet')
+        self.assertIn('Drag a box', self.panel.status.text())
+        self.assertEqual(sorted(viewer.chips), ['asset-%d' % i for i in range(5)]); self.assertTrue(viewer.chips['asset-0'].isChecked())
+        viewer.view.set_zoom(1.0); viewer.view.centerOn(300, 225); app.processEvents()
+        start, end = viewer.view.mapFromScene(100, 75), viewer.view.mapFromScene(300, 225)      # a drag with the real mouse
+        QTest.mousePress(viewer.view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+        QTest.mouseMove(viewer.view.viewport(), end)
+        QTest.mouseRelease(viewer.view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+        self.assertTrue(viewer.generate.isEnabled())
+        for got, want in zip(viewer.box, [1000, 750, 2000, 1500]): self.assertAlmostEqual(got, want, delta=40)
+        self.assertEqual(viewer.view.dim.brush().color().alpha(), 145)
+        viewer.chips['asset-1'].click(); viewer.chips['asset-2'].click(); viewer.chips['asset-3'].click(); viewer.chips['asset-4'].click()
+        self.assertEqual(len(viewer.selected), 4, 'at most four')
+        viewer.generate.click(); app.processEvents()
+        sent = self.sent('asset_edit_generate')
+        self.assertEqual(len(sent), 1); self.assertEqual(sent[0]['id'], 'e1'); self.assertEqual(sent[0]['asset_ids'], ['asset-0', 'asset-1', 'asset-2', 'asset-3'])
+        self.assertEqual(sent[0]['box'], list(viewer.box)); self.assertNotIn('instruction', sent[0], 'the instruction is unchanged')
+        viewer.close_for_companion()
+
+    def test_a_box_from_the_companion_is_shown_and_cancel_discards(self):
+        self.panel.handle_event(self.region_event(box=[600, 450, 1200, 900], box_source='selection', error='The preview failed: the model refused.')); app.processEvents()
+        viewer = self.panel.asset_edit_viewer
+        self.assertEqual(viewer.box, [600, 450, 1200, 900]); self.assertTrue(viewer.generate.isEnabled())
+        self.assertIn('model refused', viewer.status.text()); self.assertIn('model refused', self.panel.status.text(), 'in the status, not a popup')
+        viewer.cancel.click(); app.processEvents()
+        self.assertEqual(self.sent('asset_edit_discard'), [{'type': 'asset_edit_discard', 'id': 'e1'}]); self.assertFalse(viewer.isVisible())
+
+    def test_the_preview_flips_the_window_to_stage_3_and_the_mask_toggle_and_paint_send_their_commands(self):
+        self.panel.handle_event(self.region_event(box=[1100, 550, 400, 200])); app.processEvents()
+        viewer = self.panel.asset_edit_viewer
+        self.panel.handle_event(self.preview_event(drift_warning='The edge may have drifted.')); app.processEvents()
+        self.assertIs(self.panel.asset_edit_viewer, viewer, 'the same window'); self.assertEqual(viewer.stage, 'preview')
+        self.assertTrue(viewer.paint.isVisible() and viewer.goal_button.isVisible() and viewer.adjust.isVisible() and viewer.discard.isVisible())
+        self.assertFalse(viewer.view.area.pixmap().isNull(), 'the red area from the mask file')
+        self.assertIn('may have drifted', viewer.status.text()); self.assertIn('may have drifted', self.panel.status.text())
+        self.commands.clear()
+        viewer.mask_buttons['whole_box'].click(); app.processEvents()
+        self.assertEqual(self.commands, [{'type': 'asset_edit_mask', 'id': 'e1', 'mode': 'whole_box'}])
+        self.panel.handle_event(self.preview_event(mask_mode='whole_box')); app.processEvents()      # the companion's answer
+        self.assertTrue(viewer.mask_buttons['whole_box'].isChecked()); self.assertFalse(viewer.mask_buttons['auto_diff'].isChecked())
+        viewer.paint.click(); app.processEvents()
+        self.assertEqual(self.sent('asset_edit_paint'), [{'type': 'asset_edit_paint', 'id': 'e1', 'mask_mode': 'whole_box', 'as_new_goal': False}])
+        self.panel.handle_event({'type': 'asset_edit_closed', 'id': 'e1', 'reason': 'painted', 'message': 'Painted the gate.'}); app.processEvents()
+        self.assertFalse(viewer.isVisible()); self.assertIsNone(self.panel.asset_edit_viewer); self.assertEqual(self.panel.status.text(), 'Painted the gate.')
+        self.assertEqual(self.sent('asset_edit_discard'), [], 'a close from the companion is no discard')
+
+    def test_use_as_the_new_goal_only_with_a_goal_and_adjust_and_discard_and_try_again(self):
+        self.panel.handle_event(self.region_event(box=[1100, 550, 400, 200])); self.panel.handle_event(self.preview_event(has_goal=False)); app.processEvents()
+        viewer = self.panel.asset_edit_viewer
+        self.assertFalse(viewer.goal_button.isVisible())
+        self.panel.handle_event(self.preview_event()); app.processEvents(); self.commands.clear()
+        viewer.goal_button.click(); self.assertEqual(self.commands[-1], {'type': 'asset_edit_paint', 'id': 'e1', 'mask_mode': 'auto_diff', 'as_new_goal': True})
+        self.panel.handle_event({'type': 'asset_edit_failed', 'id': 'e1', 'message': 'Painting stopped.'}); app.processEvents()
+        self.assertIn('Painting stopped.', viewer.status.text()); self.assertTrue(viewer.paint.isEnabled(), 'live again after a failure')
+        viewer.describe.setText('add moss'); QTest.keyClick(viewer.describe, Qt.Key.Key_Return); app.processEvents()
+        self.assertEqual(self.commands[-1], {'type': 'asset_edit_generate', 'id': 'e1', 'instruction': 'add moss', 'retry': True, 'asset_ids': ['asset-0']})
+        self.panel.handle_event(self.preview_event()); app.processEvents()
+        viewer.adjust.click(); self.assertEqual(self.commands[-1], {'type': 'asset_edit_adjust_region', 'id': 'e1'})
+        self.panel.handle_event(self.region_event(box=[1100, 550, 400, 200])); app.processEvents()
+        self.assertIs(self.panel.asset_edit_viewer, viewer); self.assertEqual(viewer.stage, 'region', 'back to Stage 1 in the same window')
+        viewer.close(); app.processEvents()
+        self.assertEqual(self.commands[-1], {'type': 'asset_edit_discard', 'id': 'e1'}, 'closing the window discards the edit')
+
+    def test_mark_goes_in_0_1_canvas_coordinates_with_the_command(self):
+        self.panel.handle_event(self.region_event(box=[1100, 550, 400, 200])); self.panel.handle_event(self.preview_event()); app.processEvents()
+        viewer = self.panel.asset_edit_viewer; viewer.view.set_zoom(1.0); viewer.view.centerOn(200, 100); app.processEvents(); self.commands.clear()
+        viewer.tool_buttons['box'].click()
+        start, end = viewer.view.mapFromScene(100, 50), viewer.view.mapFromScene(300, 150)
+        QTest.mousePress(viewer.view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+        QTest.mouseMove(viewer.view.viewport(), end)
+        QTest.mouseRelease(viewer.view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+        sent = self.sent('asset_edit_mask'); self.assertEqual(len(sent), 1)
+        for (x, y), (ex, ey) in zip(sent[0]['mark'], [(0.2, 0.1333), (0.2667, 0.1333), (0.2667, 0.1778), (0.2, 0.1778)]):
+            self.assertAlmostEqual(x, ex, delta=0.01); self.assertAlmostEqual(y, ey, delta=0.01)
+        viewer.close_for_companion()
+
+    def test_events_for_an_edit_the_panel_does_not_hold_are_ignored(self):
+        self.pictures(); self.panel.handle_event(self.preview_event()); self.panel.handle_event({'type': 'asset_edit_failed', 'id': 'zzz', 'message': 'x'})
+        self.panel.handle_event({'type': 'asset_edit_closed', 'id': 'zzz', 'reason': 'discarded'}); app.processEvents()
+        self.assertIsNone(self.panel.asset_edit_viewer); self.assertNotEqual(self.panel.status.text(), 'x')
+        self.panel.handle_event(self.region_event(id='e9')); viewer = self.panel.asset_edit_viewer
+        self.panel.handle_event(self.preview_event()); self.panel.handle_event({'type': 'asset_edit_closed', 'id': 'e1', 'reason': 'discarded'}); app.processEvents()
+        self.assertIs(self.panel.asset_edit_viewer, viewer); self.assertEqual(viewer.stage, 'region', 'another edit\'s events change nothing')
+        viewer.close_for_companion()
+
+    def test_a_missing_canvas_picture_still_opens_a_draggable_sheet(self):
+        self.panel.handle_event(self.region_event(canvas_path=None)); app.processEvents()
+        viewer = self.panel.asset_edit_viewer
+        self.assertEqual(viewer.stage, 'region'); self.assertFalse(viewer.view.reference.pixmap().isNull())
+        viewer.close_for_companion()
+
+
 if __name__ == '__main__':
     unittest.main()

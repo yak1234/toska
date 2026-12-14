@@ -32,7 +32,8 @@ from krita import Krita
 from .creative_document_identity import document_id
 from .panel_icons import themed
 from .paint_only_here import AREAS, selection_bounds, wants_area, write_mask
-from .qt_compat import QEvent, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, Qt, QTimer, QVBoxLayout, QWidget
+from .qt_compat import (QColor, QEvent, QHBoxLayout, QLabel, QLineEdit, QPainter, QPainterPath, QPen, QPixmap, QPushButton, QRectF, QSizePolicy, Qt,
+                        QTimer, QVBoxLayout, QWidget)
 
 FREEHAND, MAGNETIC = 'KisToolSelectOutline', 'KisToolSelectMagnetic'
 CHIP = 'Painting only inside: %s'
@@ -42,6 +43,23 @@ ADJUST = 'The outline is selected: adjust it with Freehand (Shift adds, Alt subt
 KEPT = ('Your own selection is kept. Use this replaces it with the found outline (or Adjust with Freehand to adjust the '
         'outline first); Krita\'s Undo brings your selection back.')
 REPLACED = ' Krita\'s Undo brings your earlier selection back.'
+
+
+def outlined_preview(path, bounds, canvas):
+    """The card's preview picture (`proposal.preview_path`) with everything outside the proposed area dimmed and the area's
+    outline dashed in vivid yellow, so a card never shows only invisible marching ants. The picture as it is when the area
+    is not known, and a null pixmap when the file is missing (the card is then text only, as before)."""
+    picture = QPixmap(path or '')
+    if picture.isNull() or not bounds or len(bounds) != 4 or not canvas or len(canvas) != 2 or canvas[0] <= 0 or canvas[1] <= 0:
+        return picture
+    sx, sy = picture.width() / canvas[0], picture.height() / canvas[1]
+    area = QRectF(bounds[0] * sx, bounds[1] * sy, bounds[2] * sx, bounds[3] * sy)
+    dim = QPainterPath(); dim.addRect(QRectF(picture.rect())); inside = QPainterPath(); inside.addRect(area)
+    painter = QPainter(picture)
+    painter.fillPath(dim.subtracted(inside), QColor(0, 0, 0, 145))
+    pen = QPen(QColor('#FFD60A')); pen.setWidth(2); pen.setCosmetic(True); pen.setStyle(Qt.PenStyle.DashLine)
+    painter.setPen(pen); painter.drawRect(area); painter.end()
+    return picture
 
 
 class FindField(QLineEdit):
@@ -316,6 +334,11 @@ class PaintOnlyBar(QWidget):
         part, proposal = info.get('part') or 'the area', info.get('proposal')
         item = self.panel.transcript.add_message('A quick question', event['question'])
         item['card'].setObjectName('questionMessage')
+        # The proposal's own picture (preview_path), dimmed outside the area; without one (or its file) the card is text only.
+        preview = outlined_preview((proposal or {}).get('preview_path'), (proposal or {}).get('bounds'), (proposal or {}).get('canvas')) if proposal else QPixmap()
+        if not preview.isNull():
+            picture = QLabel(); picture.setObjectName('questionImage'); picture.setToolTip('The area Toska proposes: everything outside it is dimmed.')
+            item['layout'].addWidget(picture); self.panel.transcript.add_picture(picture, preview)
         controls = []
         for text in event.get('options') or ():
             button = QPushButton(text); button.setObjectName('questionChoice')

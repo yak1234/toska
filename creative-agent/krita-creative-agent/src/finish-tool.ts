@@ -146,7 +146,8 @@ export async function runFinish(runtime: FinishRuntime, dependencies: FinishDepe
   if (!(canvas.width > 0 && canvas.height > 0)) throw new Error('Open the painting first: there is no canvas to finish.');
   const named = [args.reference_id, args.source, args.target].filter(v => v !== undefined).length;
   if (named && named < 3) throw new Error(LOCAL_ARGS);
-  const chat = await dependencies.goal(canvas);
+  // The host's local edit (insideShape) is inside an open Krita move: it never reads the chat's goal (a failed job read would kill the move).
+  const chat: Awaited<ReturnType<FinishDependencies['goal']>> = options.insideShape ? { goal: null, underpainted: false } : await dependencies.goal(canvas);
   // Local target mode: an attached picture other than the chat's goal, where its crop sits.
   const local = named && args.reference_id !== chat.goal?.reference.id ? localFinishGoal(runtime.study.references ?? [], args, canvas) : null;
   if (options.insideShape && !local) throw new Error('A local edit\u2019s mask goes with a local reference only (reference_id, source and target of a picture other than the goal).');

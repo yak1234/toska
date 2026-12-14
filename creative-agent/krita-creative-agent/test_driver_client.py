@@ -147,7 +147,11 @@ def register_test_tools(mcp):
         | found} (a question card: 'Use this' with area proposal, 'Paint everywhere', or typed); closeup_answer
         {answer}; folder_guess {name, guess}; folder_study {action: choose (choice: plan|all|pick|none, picked?)|study|exclude|include (name)|stop}; sharpen_answer {action: sharpen|original on the offer, use|keep on the
         side by side, cancel while it sharpens}; effect_build_answer {action: keep|retry|discard, remove after keep} (the
-        custom effect card); set_mode {mode}; stop {}. An area is protected in Krita only on the test
+        custom effect card); asset_edit_answer {action: enable|not_now on the AI images card, generate (box?, asset_ids?,
+        instruction?, retry?)|discard on the region viewer, generate|paint (mask_mode?)|mask (mask_mode)|adjust_region|discard
+        on the preview} (the unified asset edit; state shows it as asset_edit); repaint_from_element {reference_id, part} (a
+        folder row's Repaint from this; ids in folder_references); move_answer {action: keep|undo, move?} (a painted move's
+        Keep or Undo); set_limits {ai_images: 0-20 or null}; set_mode {mode}; stop {}. An area is protected in Krita only on the test
         chat's own document (the result says so)."""
         return _call('POST', '/command', {'type': type, 'params': params or {}})
 
