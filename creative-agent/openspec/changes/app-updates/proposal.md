@@ -77,3 +77,22 @@ Two things are missing: one command that makes a release, and a way for an insta
 2. Install A, publish B's feed at a test address, and update A to B through the real window.
 3. Confirm: both signatures checked, the new version runs, settings and the agent's chats are intact, and an update with
    a wrong signature is refused.
+
+## Batch companion builds
+
+Agent tests stay on every push to main and pull request. Only a known companion-only
+push can defer the hosted Apple Silicon package and model smoke jobs. Native, packaging,
+workflow, dependency and unknown changes keep full validation. A manual CI dispatch
+always requests all checks. At 05:17 UTC daily the batch workflow requests full CI
+for a still-current successful fast push. Skipped jobs supply no Dev artifact and
+cannot authorize promotion. The batch workflow never signs or publishes a release.
+
+For a lightweight diff the plugin and companion suites run as two required Linux jobs.
+This route never produces an application or a release. Full validation still uses
+macOS for the application, UI and model checks. On the trusted main build, finish
+the native build and save the compiler cache before testing or packaging. Compare
+the compiler by content across runner images. Only compiler output is cached.
+Keep the package step in the same job and check the checkout, completion marker
+and actual compiled revision. Execute the complete native manifest in two
+offscreen groups with separate home directories. Keep the ordinary sequential
+test path available for diagnosis.

@@ -178,7 +178,10 @@ export class LangfuseTracing {
   // A single non-Pi model call (Luna decisions), as its own trace in the study session.
   // `finish(result)` returns the observation update (output, usage, level).
   async observeGeneration(name, { model, input, sessionId, tags, metadata }, call, finish) {
-    const generation = this.start(null, name, { model, input, metadata }, { asType: 'generation' }, { traceName: name, sessionId, tags, version: this.release });
+    const direction = metadata?.creative_direction;
+    const generation = this.start(null, name, { model, input, metadata }, { asType: 'generation' }, { traceName: name, sessionId, tags, version: this.release,
+      ...(direction ? { metadata: { direction_preset: String(direction.preset ?? 'legacy').slice(0,200),
+        likeness_policy: direction.likeness_policy, likeness_channels: direction.likeness_channels } } : {}) });
     try {
       const result = await call();
       try { generation.update(finish(result)); } catch { /* Tracing never interrupts painting. */ }

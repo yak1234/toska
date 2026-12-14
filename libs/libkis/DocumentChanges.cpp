@@ -352,3 +352,26 @@ QString Document::changeSource() const
     DocumentChanges *changes = changesOf(document());
     return changes ? changes->currentSource() : DocumentChanges::ArtistSource;
 }
+
+int Document::changedProjectionPixels(const QImage &before, const QImage &after) const
+{
+    if (before.isNull() || before.size() != after.size()
+        || qint64(before.width()) * before.height() > 4 * 1024 * 1024) {
+        return -1;
+    }
+    // Ignore hidden RGB under transparent pixels and compare different scanline strides safely.
+    const QImage a = before.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const QImage b = after.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    if (a.isNull() || b.isNull()) {
+        return -1;
+    }
+    int changed = 0;
+    for (int y = 0; y < a.height(); ++y) {
+        const auto *left = reinterpret_cast<const QRgb *>(a.constScanLine(y));
+        const auto *right = reinterpret_cast<const QRgb *>(b.constScanLine(y));
+        for (int x = 0; x < a.width(); ++x) {
+            changed += left[x] != right[x];
+        }
+    }
+    return changed;
+}

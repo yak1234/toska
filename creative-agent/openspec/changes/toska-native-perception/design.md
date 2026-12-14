@@ -23,3 +23,29 @@ Use native change notifications to invalidate cached observations and inform the
 ## Risks and rollout
 
 Native queries run on the document thread. Limit calls to a single requested point or named feature. Measure latency on large masks before release. A missing binding should leave the preview usable. Removing the optional query restores the previous path without migrating study data.
+
+## Bounded comparisons
+
+The painter can explicitly track one rectangle up to 1024 square per session.
+The next comparison consumes that baseline. The host retains a native crop and
+margin up to 2048 square in memory. The plugin reads the projection already
+used for the observation. It checks live document identity, dimensions and
+native revision around capture. The normal whole view accompanies aligned
+context and actual-pixel detail pairs. Only the current comparison retains
+those extra images in the painter history. The margin count excludes target
+pixels. No claims are made about pixels outside the captured area or who
+painted them. Redraw bounds can include the entire document after history
+expires. This observation never initiates undo or changes review policy.
+
+## On-demand cache invalidation and detached previews
+
+The canvas Finder uses the full observation revision and document identity before
+each cache lookup. This catches a changed pixel that disappears in the downsized
+preview. The native changedRect log already coalesces redraws. No extra listener
+is installed by this patch. Live registry notifications remain a separate task.
+
+An explicit preview can use a native magnetic outline or a pair of foreground
+and background hints for lazy brush segmentation. Both return detached masks
+with a 1200 ms worker budget. Only the requested region is shown, at most 1024
+square. A preview cannot install a selection. Adoption and default review
+changes remain gated on live measurements.

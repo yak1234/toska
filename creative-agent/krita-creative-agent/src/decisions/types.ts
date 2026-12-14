@@ -57,4 +57,4 @@ export interface DecisionTracing {
     call: () => Promise<T>, finish: (result: T) => GenerationUpdate): Promise<T>;
 }
 /** Trace context for a decision: the chat's Langfuse session and extra tags. */
-export type TraceInfo = { sessionId?: string; tags?: string[] };
+export type TraceInfo = { sessionId?: string; tags?: string[]; metadata?: { creative_direction?: object } };

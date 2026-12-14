@@ -156,6 +156,13 @@ test('a named part: one box prompt on one study, the outline kept to the box, re
     assert.equal(again.cached, true); assert.equal(h.calls.shape.length, 1, 'no model on the same view');
     assert.equal(again.mask_path, found.mask_path); assert.deepEqual(again.bounds, found.bounds);
     assert.match(timingLine(again), /again at once/);
+    const identicalPreview = await h.host.view();
+    for (const [documentId,revision] of [['a','rev-1'],['a','rev-2'],['b','rev-2']]) {
+      h.host.view = async () => ({...identicalPreview,documentId,revision});
+      const refreshed = await findArea(h.host,{part:'The sky'});
+      assert.equal(refreshed.cached,false);
+      assert.equal(refreshed.revision,revision);
+    }
   } finally { await h.close(); }
 });
 

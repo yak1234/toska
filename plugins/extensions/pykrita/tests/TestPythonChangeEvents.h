@@ -15,6 +15,7 @@ class TestPythonChangeEvents : public QObject
 private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
+    void testProjectionComparison();
     void testKeptNodeReferencesAreSafe();
     void testNodesCompareAcrossEvents();
     void testKeptDocumentReferenceAfterClose();

@@ -18,6 +18,7 @@
 #include <QScopedPointer>
 
 #include <Notifier.h>
+#include <Document.h>
 
 #include <KisDocument.h>
 #include <KisPart.h>
@@ -103,6 +104,26 @@ void TestPythonChangeEvents::initTestCase()
 void TestPythonChangeEvents::cleanupTestCase()
 {
     // The interpreter stays: finalizing it with PyQt's wrappers of live Qt objects is not worth the risk in a test.
+}
+
+void TestPythonChangeEvents::testProjectionComparison()
+{
+    PlainDocument d;
+    Document doc(d.kisdoc.data(), false);
+    const auto revision = doc.revision();
+    const QString out = runPython(QString(R"PY(
+from PyQt6.QtGui import QColor
+def compare_projection(doc):
+    before = doc.projection(3, 4, 17, 11)
+    after = before.copy()
+    after.setPixelColor(16, 10, QColor(70, 80, 90))
+    return (doc.changedProjectionPixels(before, after),
+            doc.changedProjectionPixels(before, doc.projection(3, 4, 17, 11)),
+            doc.changedProjectionPixels(before, after.copy(1, 0, 16, 11)))
+result = compare_projection(sip.wrapinstance(%1, krita.Document))
+)PY").arg(quintptr(&doc)));
+    QCOMPARE(out, QString("(1, 0, -1)"));
+    QCOMPARE(doc.revision(), revision);
 }
 
 void TestPythonChangeEvents::testKeptNodeReferencesAreSafe()

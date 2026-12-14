@@ -37,6 +37,13 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+# An integration branch must never replace the ref release.sh uses to sign main.
+publish_ref=refs/publish/main
+if [ "$branch" != main ]; then
+    [ "$first" = 0 ] || { echo "--first is only for the original main publication" >&2; exit 2; }
+    git check-ref-format "refs/heads/$branch" || exit 2
+    publish_ref="refs/publish/branches/$branch"
+fi
 artist_name="Yakub Rabiutheen"; artist_email="yakub.rabiutheen@gmail.com"
 # Public commits carry the GitHub account's no-reply address (2026-11-16): GitHub names a commit's author by its address, and
 # the artist's own address belongs there to an old account, so commits pushed by yak1234 showed under another name. Commits
@@ -76,14 +83,14 @@ for c in $(git rev-list --first-parent --reverse "$base..$rev"); do
     grep -q "^$c " "$map" && { tip="$(grep "^$c " "$map" | cut -d' ' -f2)"; continue; }
     tip="$(public_commit "$c" "$tip")"; echo "$c $tip" >> "$map"; added=$((added + 1))
 done
-git update-ref refs/publish/main "$tip"
-total=$(git rev-list --count refs/publish/main)
+git update-ref "$publish_ref" "$tip"
+total=$(git rev-list --count "$publish_ref")
 echo "public history: $total commits ($added new), tip $(git rev-parse --short "$tip") for $(git rev-parse --short "$rev")"
-if [ "$(git rev-parse "$rev^{tree}")" != "$(git rev-parse refs/publish/main^{tree})" ]; then
+if [ "$(git rev-parse "$rev^{tree}")" != "$(git rev-parse "$publish_ref^{tree}")" ]; then
     echo "the public tip's tree differs from $rev: not publishing" >&2; exit 1
 fi
 echo "tree check: the public tip has exactly the files of $rev"
-echo "size to send: $(git rev-list --objects --missing=allow-any --disk-usage refs/publish/main 2> /dev/null | awk '{ printf "%.0f MB", $1 / 1048576 }')"
+echo "size to send: $(git rev-list --objects --missing=allow-any --disk-usage "$publish_ref" 2> /dev/null | awk '{ printf "%.0f MB", $1 / 1048576 }')"
 
 if [ "$push" = 0 ]; then
     echo "dry run: nothing pushed. To publish: agent/publish.sh --push$([ "$first" = 1 ] && echo ' --first')"
@@ -102,14 +109,14 @@ if [ "$first" = 1 ]; then
         git fetch -q "$remote" "refs/heads/$branch:refs/publish/old-$branch"
         git push "$remote" "refs/publish/old-$branch:refs/heads/plugin-only"
         echo "== replacing $branch (guarded by the old tip)"
-        git push --force-with-lease="refs/heads/$branch:$old" "$remote" "refs/publish/main:refs/heads/$branch"
+        git push --force-with-lease="refs/heads/$branch:$old" "$remote" "$publish_ref:refs/heads/$branch"
     else
-        git push "$remote" "refs/publish/main:refs/heads/$branch"
+        git push "$remote" "$publish_ref:refs/heads/$branch"
     fi
 else
-    git push "$remote" "refs/publish/main:refs/heads/$branch"
+    git push "$remote" "$publish_ref:refs/heads/$branch"
 fi
-echo "published $(git rev-parse --short refs/publish/main) to $remote/$branch"
+echo "published $(git rev-parse --short "$publish_ref") to $remote/$branch"
 # launchd cannot necessarily read a Git directory under Documents. Update
 # the opted-in independent clone only after a successful public main push.
 if [ "$remote" = public ] && [ "$branch" = main ] && [ -d "$HOME/.local/share/toska-dev/qa-source" ]; then

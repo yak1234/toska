@@ -55,7 +55,7 @@ const NAME_LIMIT = 60;
 export type Rect = [number, number, number, number];
 type Point = [number, number, number];
 /** The painting's current view: the file the plugin wrote (about 1024 px), and the canvas's own size. */
-export type View = { path: string; width: number; height: number; revision?: string | null };
+export type View = { documentId?: string | null; path: string; width: number; height: number; revision?: string | null };
 export type FindRequest = { part?: string | null; points?: number[][] | null;
   /** A picture of the part itself (a folder element's study), shown to the box locator beside the painting. */
   like?: { sha: string; pixels: Rgba } | null };
@@ -290,13 +290,15 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
   const viewMs = elapsed(started);
   const folder = join(host.directory, '.shapes');
   const key = createHash('sha256').update(JSON.stringify([FINDER_VERSION, SHAPES_MODEL.revision, sha, checked,
+    // Identical downsampled previews can hide a fine edit or come from different documents.
+    ...(goal ? [] : [view.documentId ?? null, view.revision ?? null, view.width, view.height]),
     ...(goal ? [goal.placement, [view.width, view.height]] : []), ...(boxing ? ['box', request.like?.sha ?? null, !!host.chooseMask] : [])])).digest('hex').slice(0, 24);
   const mask_path = join(folder, 'found-' + key + '.png'), record = join(folder, 'found-' + key + '.json');
   const part = 'part' in checked ? String(request.part).trim().slice(0, NAME_LIMIT) : null;
   try {                                                   // the same request on the same view: at once, no model
     const kept = JSON.parse(await readFile(record, 'utf8'));
     await stat(mask_path);
-    return { found_on: 'canvas', ...kept, part, mask_path, cached: true, ms: { view: viewMs, locate: 0, shapes: 0, total: elapsed(started) } };
+    return { found_on: 'canvas', ...kept, revision: view.revision ?? null, part, mask_path, cached: true, ms: { view: viewMs, locate: 0, shapes: 0, total: elapsed(started) } };
   } catch { /* not found before */ }
 
   const view_w = pixels.width, view_h = pixels.height, kx = view_w / view.width, ky = view_h / view.height;

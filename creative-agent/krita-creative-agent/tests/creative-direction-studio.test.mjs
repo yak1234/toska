@@ -61,6 +61,9 @@ test('a new chat starts with Faithful with a spin, and the panel sees the direct
     await h.start('ask');
     const d=h.runtime.study.creative_direction;
     assert.equal(d.preset,'faithful_spin'); assert.equal(d.revision,1);
+    const root=h.runtime.tracing.recorded.observations.find(o=>o.name==='answer-artist');
+    assert.deepEqual(root.attributes.metadata.creative_direction.values,d.values);
+    assert.equal(root.trace.metadata.direction_preset,d.preset);
     const view=lastGoalEvent(h.events).creative_direction;
     assert.equal(view.direction.preset,'faithful_spin'); assert.match(view.summary,/^Preserve the composition/);
     assert.equal(view.custom,false); assert.ok(view.presets.some(p=>p.id==='creative_studio'&&p.builtin));

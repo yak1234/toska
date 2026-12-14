@@ -7,12 +7,17 @@
 
 ## 2. Change evidence
 
-- [ ] 2.1 Capture a document-scoped native revision and baseline for the intended area. Test expired history and document switches.
-- [ ] 2.2 Measure actual differences within changed and intended areas. Return aligned whole, context and native detail views with scale and coverage.
+- [x] 2.1 Capture a document-scoped native revision and baseline for the intended area. Test expired history and document switches.
+- [x] 2.2 Measure actual differences in the tracked area and surrounding margin. Return aligned whole, context and native detail views with scale and coverage.
 - [ ] 2.3 Compare the views on labelled missed repairs and legitimate stylistic edits. Keep review policy separate.
+
+- [ ] 2.4 Assess changes beyond the captured context when a wider baseline exists.
 
 ## 3. Invalidation and mask previews
 
 - [ ] 3.1 Coalesce document notifications, invalidate stale spatial data and test close, undo, redo and manual edits with the existing registry.
 - [ ] 3.2 Benchmark outline snapping and segmentation on varied artwork. Preview uncertain edges without applying selections.
 - [ ] 3.3 Verify in Toska before enabling these follow-up capabilities.
+
+- [x] 3.4 Invalidate cached canvas matches on document or full observation changes.
+- [x] 3.5 Return optional bounded native mask previews and discard stale candidates.

@@ -118,3 +118,54 @@ test('startup refreshes every connected provider Pi knows from Pi\'s online cata
     assert.equal(calls.length,0,'PI_OFFLINE stays offline');
   }finally{if(offline===undefined)delete process.env.PI_OFFLINE;else process.env.PI_OFFLINE=offline;}
 });
+
+test('saved endpoints refresh from their server with Pi credentials, retain pinned routes and survive outages',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'toska-custom-refresh-')), pi=join(root,'pi'), output=join(root,'output');
+  const listing={data:[{id:'old'},{id:'keep',context_length:32000}]}, server=await modelServer(listing);
+  const events=[],provider='custom-synthetic',file=join(output,'model-connections.json');
+  const bridge={async connect(){},async call(){return {status:'ok',protocol_version:2};}};
+  const create=()=>new PaintingRuntime({root,config:{output,pi_agent_dir:pi},bridge,emit:e=>events.push(e)});
+  const offline=process.env.PI_OFFLINE;process.env.PI_OFFLINE='1';
+  let runtime;
+  try {
+    await mkdir(pi);await mkdir(output);
+    runtime=create();await runtime.initialize();
+    await runtime.configureProvider({provider,base_url:server.url,api_key:'test-only-token',model:'private-route'});
+    await runtime.releaseLock();
+    listing.data=[{id:'keep',input_modalities:['text'],context_length:524288,max_output_length:4096},{id:'new',input_modalities:['image','text']},{id:'new'},{id:'batch'}];
+    runtime=create();await runtime.initialize();
+    assert.ok(runtime.models.getModel(provider,'old'));
+    delete process.env.PI_OFFLINE;
+    await runtime.refreshConnectedCatalogs();
+    const ids=()=>runtime.listModels().filter(m=>m.provider===provider).map(m=>m.id).sort();
+    assert.deepEqual(ids(),['keep','new','private-route']);
+    assert.equal(server.authorization(),'Bearer test-only-token');
+    assert.equal(runtime.models.getModel(provider,'keep').contextWindow,524288);
+    assert.equal(runtime.models.getModel(provider,'keep').maxTokens,4096);
+    assert.deepEqual(runtime.models.getModel(provider,'keep').input,['text']);
+    listing.data=[{id:'next'}];
+    await runtime.refreshModels(provider);
+    assert.deepEqual(ids(),['next','private-route']);
+    const saved=await readFile(file,'utf8');
+    assert.doesNotMatch(saved,/test-only-token/);
+    assert.deepEqual(JSON.parse(saved)[provider].models.map(m=>m.id).sort(),ids());
+    for (const data of [[],[{id:'batch'}],[{id:'broken'},{}]]) {
+      listing.data=data;
+      await runtime.refreshModels(provider);
+      assert.equal(await readFile(file,'utf8'),saved);
+      assert.deepEqual(ids(),['next','private-route']);
+      assert.match(events.at(-1).message,/Cached models/);
+    }
+    await runtime.releaseLock();
+    listing.data=[{id:'after-restart'}];
+    runtime=create();await runtime.initialize();
+    assert.deepEqual(ids(),['after-restart','private-route']);
+    await server.close();
+    await runtime.refreshModels(provider);
+    assert.match(events.at(-1).message,/Cached models/);
+    assert.deepEqual(ids(),['after-restart','private-route']);
+  } finally {
+    if(offline===undefined)delete process.env.PI_OFFLINE;else process.env.PI_OFFLINE=offline;
+    await runtime?.releaseLock();await server.close();await rm(root,{recursive:true,force:true});
+  }
+});

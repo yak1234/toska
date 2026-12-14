@@ -62,6 +62,7 @@ const strokeCoordinate = Type.Number({ minimum: -10000 });
 const hex = Type.String({ pattern: '^#[0-9a-fA-F]{6}$' });
 const rect = Type.Array(Type.Integer({ minimum: 0, maximum: 100000 }), { minItems: 4, maxItems: 4 });
 const point = Type.Array(Type.Number({ minimum: -100000, maximum: 100000 }), { minItems: 2, maxItems: 2 });
+const maskPoint = Type.Array(Type.Integer({minimum:0}), {minItems:2,maxItems:2});
 const amount = Type.Optional(Type.Integer({ minimum: 1, maximum: 128 }));
 // A comic panel id from the observation's comic.panels: new layers go inside that panel, clipped to it.
 const panel = Type.Optional(Type.String({ pattern: '^P[0-9]{1,2}$', description: 'Comic panel (P1…): the new layer goes inside that panel and nothing shows outside it. Coordinates stay page pixels.' }));
@@ -109,7 +110,7 @@ const stroke = object({
 // panel gets it from `details`). One painting result used to carry ~59k characters.
 const LAYER_INDEX_LIMIT = 8000;
 const FEATURES_LIMIT = 3000;
-const HOST_ONLY = ['passes','image_path','path','checkpoint','painting_path','before_path','after_path','document_id',
+const HOST_ONLY = ['comparison_views','passes','image_path','path','checkpoint','painting_path','before_path','after_path','document_id',
   'captured_at','content_id','save_number','checkpoint_deferred','unsaved_operations','source_prior','source_after','prior','after','timings_ms','weight','seam_candidates','save_job','previous_save','background_refused','unguided_path','guides_hidden'];
 export function modelResultText(result, {compactLayers=false,focusLayerIds=[],limit=compactLayers?2000:6000}=/** @type {{compactLayers?: boolean, focusLayerIds?: any[], limit?: number}} */ ({})) {
   let model=Object.fromEntries(Object.entries(result ?? {}).filter(([key,value])=>!HOST_ONLY.includes(key) && value!==undefined));
@@ -204,7 +205,12 @@ export function nativeExecute(runtime, operation) {
         const response = await resultContent(runtime, result, {compactLayers:operation!=='observe',
           focusLayerIds:[params.layer_id,params.source_layer_id], limit:operation==='capabilities' ? (params.full ? 40000 : 6000) : undefined});
         // A whole-canvas look in an area the move works in also carries close-ups of it (closeup-crops.ts, studio.mjs).
-        if (operation === 'observe' && !params.region && result.image_path) await runtime.addCloseups?.(response.content, result);
+        if (operation === 'observe' && (params.inspect?.compare || params.inspect?.preview) && ['compared','preview'].includes(result.inspection?.status)) {
+          for (const view of (result.comparison_views ?? []).slice(0,4)) {
+            const image = await imageContent(runtime.study.directory, view.path);
+            response.content.push({type:'text', text:`CLOSE-UP ${view.label} (canvas region ${JSON.stringify(view.region)}, scale ${view.scale})`}, image.content);
+          }
+        } else if (operation === 'observe' && !params.region && result.image_path) await runtime.addCloseups?.(response.content, result);
         if (result.image_path) runtime.decisionObservation = result;
         // A change without an image (a layer setting) still moves the canvas revision: the next change expects the new one,
         // or the plugin refuses it as "the painting changed" (eyes-and-history 8). Only the painter's own changes: a
@@ -242,12 +248,18 @@ export function paintingTools(runtime) {
   /** @type {import('@earendil-works/pi-coding-agent').ToolDefinition<any, any>[]} */
   const tools = [
     tool('observe_canvas', 'Looking at the painting',
-      'See the current canvas image, document dimensions and layer IDs. Canvas coordinates use width/height, not the resized preview. Inspect before deciding on a change. Optional region [x,y,width,height] returns actual-resolution material detail up to the view size on its long side (1568 px unless the Canvas view size setting or the model\'s measured size sets another); a larger region comes back shrunk, and scale in the result says by how much (1 = actual pixels). In a bound painting session, inspect a document point for registered masks or a named feature for bounds, stored colour and adjacent or overlapping masks. Empty matches say nothing about unregistered subjects.',
+      'See the current canvas image, document dimensions and layer IDs. Canvas coordinates use width/height, not the resized preview. Inspect before deciding on a change. Optional region [x,y,width,height] returns actual-resolution material detail up to the view size on its long side (1568 px unless the Canvas view size setting or the model\'s measured size sets another); a larger region comes back shrunk, and scale in the result says by how much (1 = actual pixels). In a bound painting session, inspect a document point for registered masks or a named feature for bounds, stored colour and adjacent or overlapping masks. Empty matches say nothing about unregistered subjects. Before a small repair, inspect.track [x,y,w,h] up to 1024 per side, then inspect.compare true once after painting. Omit region for both. Compare visible changes in the target and margin alongside the whole canvas. Changes can include manual edits and are not quality scores. inspect.preview returns a candidate mask without applying it. Supply a region up to 1024 per side and either an ordered outline or two seeds (inside then outside) in document pixels.',
       object({
         region:Type.Optional(Type.Array(Type.Integer({minimum:0}),{minItems:4,maxItems:4})),
         inspect:Type.Optional(Type.Union([
           object({point:Type.Array(Type.Integer({minimum:0}),{minItems:2,maxItems:2,description:'[x,y] in document pixels, even for a crop.'})}),
           object({feature:Type.String({minLength:1,maxLength:256})}),
+          object({track:rect}),
+          object({compare:Type.Literal(true)}),
+          object({preview:Type.Union([
+            object({region:rect,outline:Type.Array(maskPoint,{minItems:3,maxItems:16})}),
+            object({region:rect,seeds:Type.Array(maskPoint,{minItems:2,maxItems:2})}),
+          ])}),
         ])),
       }), 'observe'),
     tool('sample_canvas_colors','Sampling canvas colors',
