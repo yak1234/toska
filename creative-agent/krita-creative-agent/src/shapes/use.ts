@@ -68,7 +68,10 @@ export function promptBox(prompt: ShapePrompt): Rect {
 }
 
 export type ShapeHost = { shapes?: ShapeService | null; shapeStudies?: Map<string, Promise<unknown>> };
-export type Found = { result: ShapeResult; bounds: Rect; data: Uint8Array };
+/** One candidate mask of a found shape, read back like the shape itself: bounds in the image, data cropped to them. */
+export type FoundCandidate = { score: number; bounds: Rect; data: Uint8Array };
+/** `candidates` holds every candidate the model gave (best first, the shape itself the first) when it gave more than one. */
+export type Found = { result: ShapeResult; bounds: Rect; data: Uint8Array; candidates?: FoundCandidate[] };
 
 const hashes = new WeakMap<object, string>();
 /** A key for an image: its kind (a reference id, or "canvas") and its decoded pixels' hash, remembered per pixels object. */
@@ -114,15 +117,30 @@ export async function findShape(host: ShapeHost, base: string, pixels: Rgba, pro
   }
   const [x, y, w, h] = result.bounds.map(Math.round) as Rect;
   if (!(w > 0 && h > 0)) throw new Error(EMPTY_SHAPE);
-  const plane = decodePlane(await readFile(result.mask_path), { width: pixels.width, height: pixels.height });
-  let data = plane.data;
-  if (plane.width !== w || plane.height !== h) {            // a mask at another size than its bounds: resampled to them
-    data = new Uint8Array(w * h);
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++)
-      data[j * w + i] = plane.data[Math.min(plane.height - 1, Math.floor((j + 0.5) * plane.height / h)) * plane.width
-        + Math.min(plane.width - 1, Math.floor((i + 0.5) * plane.width / w))] ?? 0;
+  const data = await readMask(result.mask_path, [x, y, w, h], pixels);
+  const found: Found = { result, bounds: [x, y, w, h], data };
+  if ((result.candidates?.length ?? 0) > 1) {
+    const candidates: FoundCandidate[] = [{ score: result.score, bounds: found.bounds, data }];
+    for (const extra of result.candidates!.slice(1)) {
+      const bounds = extra.bounds.map(Math.round) as Rect;
+      if (!(bounds[2] > 0 && bounds[3] > 0)) continue;
+      try { candidates.push({ score: extra.score, bounds, data: await readMask(extra.mask_path, bounds, pixels) }); }
+      catch { /* a candidate that cannot be read is no candidate: the shape itself stands */ }
+    }
+    if (candidates.length > 1) found.candidates = candidates;
   }
-  return { result, bounds: [x, y, w, h], data };
+  return found;
+}
+
+/** A mask file read at the size of its bounds: a mask at another size is resampled to them. */
+async function readMask(path: string, [, , w, h]: Rect, pixels: Rgba): Promise<Uint8Array> {
+  const plane = decodePlane(await readFile(path), { width: pixels.width, height: pixels.height });
+  if (plane.width === w && plane.height === h) return plane.data;
+  const data = new Uint8Array(w * h);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++)
+    data[j * w + i] = plane.data[Math.min(plane.height - 1, Math.floor((j + 0.5) * plane.height / h)) * plane.width
+      + Math.min(plane.width - 1, Math.floor((i + 0.5) * plane.width / w))] ?? 0;
+  return data;
 }
 
 /** What the painter reads about a shape: its score, and a note when it is uncertain. */

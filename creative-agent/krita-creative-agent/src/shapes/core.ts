@@ -24,7 +24,10 @@ export type ForgetRequest = { op: 'forget'; image_id: string };
 export type WorkerRequest = StudyRequest | ShapeRequest | ForgetRequest;
 export type Timing = { ms: number; peak_mb: number; provider: string };
 export type StudyReply = Timing & { load_ms: number; studied: boolean };
-export type ShapeReply = Timing & { score: number; bounds: Box | null; mask: Uint8Array };
+/** One of the decoder's candidate masks: its score, bounds in the image and mask cropped to them (255 inside). */
+export type CandidateMask = { score: number; bounds: Box | null; mask: Uint8Array };
+/** The best mask in score/bounds/mask (as before), and every non-empty candidate, best first, in `candidates`. */
+export type ShapeReply = Timing & { score: number; bounds: Box | null; mask: Uint8Array; candidates?: CandidateMask[] };
 
 /** Studies a worker keeps (~17 MB of embeddings each for base-plus): as many as the service keeps references and the
  * chat keeps studies (use.ts SHAPE_STUDIES), so the three never disagree about what is studied. */
@@ -81,12 +84,15 @@ export function workerCore(runtime: ShapeRuntime, { modelDir, platform = process
     const { model: m, provider } = await model();
     checkPrompt(prompt, studied.width, studied.height);
     const { iou, masks, maskSize } = await m.decode(decoderPrompt(prompt, studied.width, studied.height), studied.embeddings);
-    let best = 0;
-    for (let i = 1; i < iou.length; i++) if ((iou[i] ?? -Infinity) > (iou[best] ?? -Infinity)) best = i;
-    const plane = maskSize * maskSize;
-    const mask = maskFromLogits(masks.subarray(best * plane, (best + 1) * plane), maskSize, studied.width, studied.height);
-    const bounds = maskBounds(mask, studied.width, studied.height);
-    return { score: iou[best] ?? 0, bounds, mask: bounds ? cropMask(mask, studied.width, bounds) : new Uint8Array(0),
+    const plane = maskSize * maskSize, candidates: CandidateMask[] = [];
+    for (let i = 0; i < iou.length; i++) {
+      const full = maskFromLogits(masks.subarray(i * plane, (i + 1) * plane), maskSize, studied.width, studied.height);
+      const bounds = maskBounds(full, studied.width, studied.height);
+      if (bounds) candidates.push({ score: iou[i] ?? 0, bounds, mask: cropMask(full, studied.width, bounds) });
+    }
+    candidates.sort((a, b) => b.score - a.score);       // stable: equal scores keep the decoder's order
+    const top = candidates[0];
+    return { score: top?.score ?? Math.max(0, ...iou), bounds: top?.bounds ?? null, mask: top?.mask ?? new Uint8Array(0), candidates,
       ms: performance.now() - started, peak_mb: memory(), provider };
   }
 

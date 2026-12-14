@@ -71,13 +71,13 @@ import { applyPaintOnlyCommand, areaContext, adoptArea, askForArea, chipLine } f
 import { findArea, readFound, timingLine, FindError, FIND_PIXELS } from './find-it.ts';
 import { ASSET_WHOLE, REDRAW_SHARPEN_ABOVE, redrawPrompt } from './repaint-from-asset.ts';
 import { GOAL_PASSES, repaintKept } from './repaint-kept.ts';
-import { decisionLocator } from './find-it-locate.ts';
-import { boxLocator, typedLocator, firstLocator, finderTarget, BOX_TIMEOUT_MS } from './find-it-box.ts';
+import { boxLocator, typedLocator, firstLocator, hierarchicalBoxLocator, finderTarget, BOX_TIMEOUT_MS } from './find-it-box.ts';
 import { boundedImage, boundedPixels } from './bounded-image.ts';
 import { WORKING_PIXELS } from './reference-limits.ts';
 import { elementStepRefusal } from './element-step-rules.ts';
 import { viewPixels } from './shapes/use.ts';
 import { checkArea, checkedArea, LIKE_PIXELS } from './area-check.ts';
+import { chooseMask } from './choose-mask.ts';
 import { ChatFolderStudy } from './folder-study-chat.ts';
 import { piReader, studyModelRoute, STUDY_MODEL } from './folder-study.ts';
 import { withholdImages, sentImage } from './folder-study-chat.ts';
@@ -89,13 +89,9 @@ import { decodeRgba } from './png-rgba.ts';
 import { blendIntoGoal, adoptEditedGoal, originalGoal, goalView } from './goal-edit.ts';
 import { encodeRgba } from './shapes/png.ts';
 
-/** A Find it failure for the diagnostics: the message as the panel showed it, the FindError's code, and why the decision
- * model gave no answer (its fallback, HTTP status or error name, time and the picture it was sent) when that was it. */
+/** A Find it failure for the diagnostics: the message as the panel showed it, and the FindError's code. */
 function findFailure(type, part, error, redact) {
-  const reason = error?.reason;
-  return {type, part:typeof part === 'string' ? part.slice(0, 60) : null, code:error?.code ?? null, message:redact(String(error?.message ?? error)),
-    ...(reason ? {reason:{fallback:reason.fallback, ...(reason.status ? {status:reason.status} : {}), ...(reason.error ? {error:reason.error} : {}),
-      ms:reason.ms, ...(reason.picture ? {picture:reason.picture} : {})}} : {})};
+  return {type, part:typeof part === 'string' ? part.slice(0, 60) : null, code:error?.code ?? null, message:redact(String(error?.message ?? error))};
 }
 
 const object = fields => Type.Object(fields, { additionalProperties: false });
@@ -2060,13 +2056,26 @@ export class StudioRuntime extends PaintingRuntime {
       },
       pixels: path => path === placed?.path ? this.findGoalPixels(placed) : viewPixels(this, path, [Number(this.findView?.image_width), Number(this.findView?.image_height)]),
       goal: async () => (placed = await this.placedGoal()),
-      locate: decisionLocator(async () => { const client = await this.luna().catch(() => null); return client?.connected ? client : null; }),
       box: this.boxFinder(),
+      chooseMask: this.maskChooser(),
     }, {...request, like});
   }
+  /** Find it's judge between the shapes model's candidate masks (choose-mask.ts): the decision model, shown each outline.
+   * Null (no opinion, the best-scored candidate stands) when it is not connected or fails; throws only for an abort of `signal`. */
+  maskChooser() {
+    return async (part, view, candidates, signal) => {
+      try {
+        const client = await this.luna();
+        signal?.throwIfAborted();
+        if (!client?.connected) return null;
+        return await chooseMask(client, {part, view, candidates, signal:signal ?? this.lunaSignal()});
+      } catch (error) { if (signal?.aborted) throw error; return null; }
+    };
+  }
   /** Find it's box locators, in order: the typed one (the panel's helper, Pydantic AI: a validated box and points, the
-   * same each time), then the plain request through Pi (find-it-box.ts boxLocator) when the helper is not there. */
-  boxFinder() { return firstLocator(typedLocator((request, signal) => this.askTypedBox(request, signal)), boxLocator(async () => this.findReader())); }
+   * same each time), then the plain request through Pi (find-it-box.ts boxLocator) when the helper is not there. A small
+   * box on a large view is looked at again on a crop of the bounded view at its own resolution (hierarchicalBoxLocator). */
+  boxFinder() { return hierarchicalBoxLocator(firstLocator(typedLocator((request, signal) => this.askTypedBox(request, signal)), boxLocator(async () => this.findReader()))); }
   /** The Finder model (Settings): 'default' is the planner's when it reads images, else qwen3-vl when OpenRouter is
    * connected, else the painter's; or a connected provider/model the artist chose. Null when none reads images. */
   finderModel() {
@@ -2153,8 +2162,7 @@ export class StudioRuntime extends PaintingRuntime {
       const found = await this.findArea({part});
       const message = timingLine(found) + (found.note ? ' ' + found.note : '');
       this.diagnostics?.record({type:'find_it', part, ...(found.located ? {located:found.located, located_box:found.located_box, outline:found.outline ?? null} : {}), located_by:found.located_by ?? null, cached:found.cached, ms:found.ms, share:found.share, score:found.score, prompts:found.prompts, kept:found.kept, found_on:found.found_on,
-        ...(found.looked_at ? {looked_at:found.looked_at} : {}), ...(found.locate_picture ? {locate_picture:found.locate_picture} : {}),
-        ...(found.locate_looks ? {locate_looks:found.locate_looks} : {})});
+        ...(found.looked_at ? {looked_at:found.looked_at} : {})});
       this.emit({type:'found_area', request_id, part, mask_path:found.mask_path, bounds:found.bounds, canvas:found.canvas, share:found.share, found_on:found.found_on,
         score:found.score, cached:found.cached, ms:found.ms, message});
       return found;
@@ -2178,7 +2186,7 @@ export class StudioRuntime extends PaintingRuntime {
         found => found.found_on === 'goal' ? null : this.checkFoundArea(part, found, like).catch(() => null));
       for (const tried of checked.tried.filter(t => t.verdict))
         this.diagnostics?.record({type:'area_checked', part, name:tried.name, ok:tried.verdict.ok, is:tried.verdict.is, only:tried.verdict.only, all:tried.verdict.all,
-          ms:tried.verdict.ms, share:tried.found?.share ?? null, bounds:tried.found?.bounds ?? null, like:!!like, located:tried.found?.located ?? 'grid', outline:tried.found?.outline ?? null, located_by:tried.found?.located_by ?? null});
+          ms:tried.verdict.ms, share:tried.found?.share ?? null, bounds:tried.found?.bounds ?? null, like:!!like, located:tried.found?.located ?? null, outline:tried.found?.outline ?? null, located_by:tried.found?.located_by ?? null});
       if (!checked.found) {
         if (checked.why) this.emit({type:'action', seconds:0, message:`I looked for ${part} on the painting twice, and ${checked.why} each time, so I am not proposing an area for it. Select it yourself, or name it another way.`});
         return null;
@@ -2231,10 +2239,10 @@ export class StudioRuntime extends PaintingRuntime {
         return {sha:bounded.sha, pixels:bounded.pixels};
       },
       goal: null,
-      locate: decisionLocator(async () => { const client = await this.luna().catch(() => null); return client?.connected ? client : null; }),
       box: this.boxFinder(),                                               // the part's box in its own study, as on the painting
+      chooseMask: this.maskChooser(),
     }, {part});
-    this.diagnostics?.record({type:'repaint_part_found', part, asset:reference.id, located:found.located ?? 'grid', outline:found.outline ?? null, share:found.share, score:found.score, ms:found.ms, cached:found.cached});
+    this.diagnostics?.record({type:'repaint_part_found', part, asset:reference.id, located:found.located ?? null, outline:found.outline ?? null, share:found.share, score:found.score, ms:found.ms, cached:found.cached});
     if (found.share >= ASSET_WHOLE) return null;
     return {bounds:found.bounds, data:(await readFound(directory, found)).data, ...(found.outline === 'box' ? {box:true} : {}), ...(found.located === 'box' ? {boxed:true} : {})};
   }

@@ -4,61 +4,47 @@
 // ("the sky") or clicks a point on it, and the shapes model (SAM 2.1 base-plus, src/shapes) finds that object's outline on
 // the painting. A named part is found on the goal image when a whole-picture transfer placed it on the canvas, and the
 // mask mapped through that placement (rehearsal 2026-10-24: on a dabbed underpainting "the sky" found the moon, the towers
-// and a spire, 4%; on the sharp goal, the sky, 21%); without a goal, and for a click, on the canvas view. The panel loads it as a normal Krita selection (marching ants)
-// the artist can still change with Freehand (Shift adds, Alt subtracts) before pressing Paint only here or Use this.
+// and a spire, 4%; on the sharp goal, the sky, 21%); without a goal, and for a click, on the canvas view. The panel loads
+// it as a normal Krita selection (marching ants) the artist can still change with Freehand (Shift adds, Alt subtracts)
+// before pressing Paint only here or Use this.
 //
 //   const found = await findArea(host, { part: 'the sky' });         // or { points: [[x, y, 1]] } in canvas pixels
 //   // -> { mask_path (.shapes/found-<24 hex>.png, 255 inside, cropped to bounds), bounds, canvas, share, score, ms, cached }
 //
 // - A clicked point is one prompt: the object under it.
-// - A name goes through a locator (find-it-locate.ts: a decision model that reads images marks which grid cells are the
-//   part). Each confident cell is a positive point, with its two nearest confident neighbours and the nearest confident
-//   "not the part" cells as negative points (the buildings, for the sky); every cell's mask is decoded on the one study of
-//   the view, a mask that leaks into the "not" cells is dropped, and the rest are merged. A region split by other objects
-//   (the sky between towers) is covered piece by piece, which one prompt cannot do.
-// - The outline stays where the part was located (LIVE 2026-10-25, 6000 x 4500 canvases): it is cut to the located cells
-//   (mostly the part, or showing some of it) grown by a cell; one mostly elsewhere is dropped and its cells asked as a box.
-//   Where the located cells hold much more than the outline (a skyline, a row of towers, a bridge), each cluster of cells is
-//   asked as a box (a few cells) and then cell by cell. Measured on New Moscow's goal (real SAM 2.1 base-plus, the same Luna
-//   answers): Modern skyline 0.0066 -> 0.0475 of the picture, Arched bridge 0 -> 0.0147, Kremlin towers not found -> 0.0307.
+// - A name goes through a box locator (find-it-box.ts: a vision model's box for the part, refined on a crop when small, on
+//   the canvas view or on the placed goal alike). The shapes model is asked that one box, and then the points the vision
+//   model put on the part; an outline that does not span the box is dropped and the box itself is the area. The outline is
+//   kept inside the box grown a little (LIVE 2026-10-25, 6000 x 4500 canvases). There is no grid fallback: no box (no
+//   model, no answer, "not there") is a not_found.
 // - The study (the image encoder) runs once per view: findShape keys it by the view's content, so a later shape the
 //   painter asks for on the same view reuses it. The result is cached in the chat folder's .shapes by (finder version, model
 //   revision, view content, request): the same request on the same revision of the painting answers at once.
 // - Timings (view, locate, shapes, total) come back with the result for the status line and the diagnostics.
-// Mechanism only: the studio passes a host (the view, its pixels, the shapes service, the locator); no .mjs imports.
+// Mechanism only: the studio passes a host (the view, its pixels, the shapes service, the box locator); no .mjs imports.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { findShape, type Found, type ShapeHost } from './shapes/use.ts';
+import { findShape, type Found, type FoundCandidate, type ShapeHost } from './shapes/use.ts';
 import { decodePlane, encodePlane } from './shapes/png.ts';
 import { SHAPES_MODEL } from './shapes/model.ts';
-import { boxPixels, cellBox, NEGATIVE, POSITIVE, unanswered, type Cells, type PartLocator, type Rgba, type Unanswered } from './find-it-locate.ts';
+import { boxPixels, type Rgba } from './find-it-locate.ts';
 import { BOX_GROW, BOX_SPAN, BOX_THIN, BOX_PIECE, type BoxLocator } from './find-it-box.ts';
 
-export { NEGATIVE, POSITIVE };
-export const FINDER_VERSION = 5;                         // 2: a named part is found on the goal when it is placed (goal());
+export const FINDER_VERSION = 7;                         // 2: a named part is found on the goal when it is placed (goal());
                                                          // 3: a thin part is looked at again, enlarged (find-it-locate.ts);
                                                          // 4: a small part is one box around the few cells showing it;
-                                                         // 5: kept near its cells; clusters of cells asked as boxes
+                                                         // 5: kept near its cells; clusters of cells asked as boxes;
+                                                         // 6: the grid is retired: a part is found by its box, on the goal too;
+                                                         // 7: the shapes model's candidate masks compete (chooseMask) when a judge is there
 /** The goal is looked at as a copy of at most this many pixels (the studio's host.pixels, bounded-image.ts): the shapes
- * model works at 1024 a side and the locator's grid at LOCATE_PIXELS, so a goal sharpened 4x (25 million pixels) is
+ * model works at 1024 a side and the box locator at BOX_PIXELS, so a goal sharpened 4x (25 million pixels) is
  * never decoded whole for Find it (LIVE rehearsal 2, 2026-10-24: 4.7 s of trace_reference on Krita's GUI thread). */
 export const FIND_PIXELS = 2_000_000;
-/** A cell's mask is dropped when more than this share of it lies in "not" cells: it leaked into another object. */
-export const LEAK = 0.25;
 /** A small part's mask is kept when at least this share of it lies in its box (not something larger passing through). */
 export const IN_BOX = 0.5;
-/** An outline with more than this share outside the located cells (dilated by a cell) is something else and is dropped;
- * its cells are asked as a box instead (LIVE 2026-10-25: "the wooden post the bearded man stands by" came back 2884 px wide
- * with the main figure's head). What it keeps is cut to those cells. */
-export const OUTSIDE = 0.5;
-/** Located cells holding much more than the outline: a cluster of cells the outline covers less than this share of is asked
- * as a box, and then its cells it still covers less of one by one (LIVE 2026-10-25: "Modern skyline" was 0.0066 of New
- * Moscow, about 15% of it; points at the cells' centres found lit windows and the sky between towers). */
-export const COVER = 0.2;
-/** A cluster of at most this many cells is one box; a larger one is asked cell by cell (one box over a city block finds the
- * block, not its towers). */
-export const CLUSTER_CELLS = 8;
+/** Two candidate masks are one outline when their overlap over their union is at least this. */
+export const DISTINCT_IOU = 0.9;
 /** A clicked point's mask below this score is still loaded (the artist sees it and adjusts), with a note. */
 export const UNSURE = 0.6;
 /** Found areas kept in a chat's .shapes. */
@@ -67,6 +53,7 @@ const FOUND_FILE = /^found-[0-9a-f]{24}\.png$/;
 const NAME_LIMIT = 60;
 
 export type Rect = [number, number, number, number];
+type Point = [number, number, number];
 /** The painting's current view: the file the plugin wrote (about 1024 px), and the canvas's own size. */
 export type View = { path: string; width: number; height: number; revision?: string | null };
 export type FindRequest = { part?: string | null; points?: number[][] | null;
@@ -77,11 +64,10 @@ export type FoundArea = { part: string | null; mask_path: string; bounds: Rect; 
   prompts: number; kept: number; cached: boolean; ms: FindTiming; revision: string | null; note?: string; located_by?: string;
   /** Where the outline was found: the canvas view, or the goal image mapped onto the canvas through its placement. */
   found_on: 'canvas' | 'goal';
-  /** The picture the outline was found on (the view, or the goal's bounded copy), and the grid picture the locator sent. */
-  looked_at?: [number, number]; locate_picture?: { width: number; height: number; bytes: number };
-  /** The locator's requests when it took more than one (a thin part, looked at again enlarged). */
-  locate_looks?: number;
-  /** 'box': located by a vision model's box (find-it-box.ts), `located_box` [x, y, w, h] in canvas pixels; absent: by the grid. */
+  /** The picture the outline was found on (the view, or the goal's bounded copy). */
+  looked_at?: [number, number];
+  /** 'box' when the part was located by a vision model's box (find-it-box.ts), `located_box` [x, y, w, h] in canvas pixels;
+   * absent for a clicked point. */
   located?: 'box'; located_box?: Rect;
   /** 'box': the area is the located box itself (the shapes model's outline did not span it); 'points': the outline came
    * from the points the vision model put on the part, the box's own outline not spanning it. */
@@ -93,23 +79,28 @@ export type FindHost = ShapeHost & {
   directory: string;
   view(): Promise<View>;
   pixels(path: string): Promise<{ sha: string; pixels: Rgba }>;
-  /** Where a named part is (find-it-locate.ts); absent or null: only a clicked point can be found. */
-  locate?: PartLocator | null;
-  /** A vision model that answers with the part's box (find-it-box.ts), asked first for a part named on the canvas itself
-   * (not on a placed goal); absent, null or no box: the grid locator. */
+  /** A vision model that answers with the part's box (find-it-box.ts), asked for a part named on the canvas or on a placed
+   * goal. Absent, null or no box: the part is not found (there is no grid fallback); only a clicked point can be found. */
   box?: BoxLocator | null;
   /** The goal placed on the canvas by a whole-picture transfer, or null (rehearsal 2026-10-24: on a dabbed underpainting
    * "the sky" found the moon and the towers; on the sharp goal, the sky). A named part is found on it when there is one. */
   goal?: (() => Promise<PlacedGoal | null>) | null;
+  /** Picks which of the shapes model's candidate masks is the named part when at least two differ (IoU under
+   * DISTINCT_IOU); absent, null or no pick: the best-scored candidate, as before. */
+  chooseMask?: MaskChooser | null;
   signal?: AbortSignal;
 };
-export type FindErrorCode = 'invalid' | 'no_locator' | 'not_found';
+/** The decision between the shapes model's candidate masks for a named part (choose-mask.ts): `view` is the picture the
+ * masks were found on, each candidate's `bounds` and `mask` (cropped to them, 255 inside) are in its pixels, `index` is
+ * its place among the model's candidates (best score first). Gives the index of the one that is the part, or null for
+ * no opinion. */
+export type MaskChooser = (part: string, view: Rgba, candidates: { index: number; score: number; bounds: Rect; mask: Uint8Array }[],
+  signal?: AbortSignal) => Promise<number | null>;
+export type FindErrorCode = 'invalid' | 'not_found';
 export class FindError extends Error {
   readonly code: FindErrorCode;
-  /** Why the decision model gave no answer, for the diagnostics (never shown as it is). */
-  readonly reason?: Unanswered;
-  constructor(code: FindErrorCode, message: string, reason?: Unanswered) {
-    super(message); this.name = 'FindError'; this.code = code; if (reason) this.reason = reason;
+  constructor(code: FindErrorCode, message: string) {
+    super(message); this.name = 'FindError'; this.code = code;
   }
 }
 /** What the panel says when a part could not be found by name: Find it takes names only, and the artist can always draw
@@ -136,87 +127,6 @@ export function checkRequest(request: FindRequest, canvas: { width: number; heig
   return { part: part.toLowerCase() };
 }
 
-type Point = [number, number, number];
-/** The prompts for a named part from its cells, in view pixels: one point at the centre of each confident cell (strongest
- * first), and where the part is not, [x0, y0, x1, y1) in view pixels, for the leak check: the locator's guard when it gave
- * one (a thin part: the cells showing none of it), else the "not" cells. Empty when no cell is confident.
- * Why one point a prompt: on New Moscow's sky (real SAM 2.1 base-plus, 2026-10-24) single points scored 0.96-0.99 and
- * merged into a clean sky; adding the two nearest "not" cells as negative points dropped scores to 0.28-0.94 and left
- * holes, four of them to 0.31-0.86, and all the cells in one prompt missed the moon. "Not" cells guard instead: a mask
- * that leaks into them is dropped.
- * A small part (cells.small: a few cells show it on an enlarged look, none is mostly it) is one box instead, [x, y, w, h]:
- * around those cells and half a cell wider on each side. On New Moscow's goal (real SAM 2.1 base-plus, 2026-10-24) the
- * domed church showed in two cells of 68 x 60 view pixels; a point at either centre found the tall building behind it or
- * one dome, the box of the two cells the domes only, and the widened box the church. */
-export function promptsFromCells(cells: Cells, width: number, height: number): { prompts: Point[][]; negatives: Rect[]; box?: Rect } {
-  const cell = (i: number) => boxPixels(cellBox(i, cells.cols, cells.rows, cells.area), width, height);
-  const centre = (i: number): [number, number] => { const [x0, y0, x1, y1] = cell(i); return [(x0 + x1) / 2, (y0 + y1) / 2]; };
-  const on = locatedCells(cells);
-  const yes = cells.p.map((p, i) => [p, i] as const).filter(([p, i]) => p >= POSITIVE && on[i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(([, i]) => i);
-  const no = cells.guard ? cells.guard.map(box => boxPixels(box, width, height))
-    : cells.p.map((p, i) => [p, i] as const).filter(([p, i]) => p <= NEGATIVE && !on[i]).map(([, i]) => cell(i));
-  if (cells.small && yes.length) {
-    const rects = yes.map(cell), [cx0, cy0, cx1, cy1] = rects[0]!, mx = (cx1 - cx0) / 2, my = (cy1 - cy0) / 2;
-    const x0 = Math.max(0, Math.round(Math.min(...rects.map(r => r[0])) - mx)), y0 = Math.max(0, Math.round(Math.min(...rects.map(r => r[1])) - my));
-    const x1 = Math.min(width, Math.round(Math.max(...rects.map(r => r[2])) + mx)), y1 = Math.min(height, Math.round(Math.max(...rects.map(r => r[3])) + my));
-    return { prompts: [], negatives: no, box: [x0, y0, x1 - x0, y1 - y0] };
-  }
-  return { prompts: yes.map(i => [[...centre(i), 1] as Point]), negatives: no };
-}
-
-/** Which cells are where the part was located: mostly the part (unless the same cell shows none of it while other cells
- * are located without that contradiction: New Moscow's skyline, 0.68 against 0.04 in the sky above it), or showing some of
- * it. A small part's cells are those showing it. */
-export function locatedCells(cells: Cells): boolean[] {
-  if (cells.small) return cells.p.map(p => p >= POSITIVE);
-  const contradicted = (i: number) => cells.any?.[i] !== undefined && cells.any[i]! <= NEGATIVE;
-  const showing = cells.p.map((_, i) => (cells.any?.[i] ?? 0) >= POSITIVE), mostly = cells.p.map(p => p >= POSITIVE);
-  const trusted = cells.p.some((_, i) => showing[i] || (mostly[i] && !contradicted(i)));
-  return cells.p.map((_, i) => showing[i]! || (mostly[i]! && (!trusted || !contradicted(i))));
-}
-export type Located = {
-  /** The located cells as [x0, y0, x1, y1) in view pixels, by cell index. */
-  rects: Map<number, Rect>;
-  /** The located cells joined where they touch (8-connected), each with its box [x0, y0, x1, y1). */
-  clusters: { cells: number[]; box: Rect }[];
-  /** 1 where an outline is kept: the located cells, each grown by its own size on every side. */
-  region: Uint8Array;
-};
-/** Where the part was located, in view pixels: its cells, their clusters, and the region outlines are kept in. */
-export function locatedRegion(cells: Cells, width: number, height: number): Located {
-  const rects = new Map<number, Rect>(), on = locatedCells(cells);
-  cells.p.forEach((_, i) => { if (on[i]) rects.set(i, boxPixels(cellBox(i, cells.cols, cells.rows, cells.area), width, height)); });
-  const region = new Uint8Array(width * height);
-  for (const [x0, y0, x1, y1] of rects.values()) {
-    const w = x1 - x0, h = y1 - y0;
-    for (let y = Math.max(0, y0 - h); y < Math.min(height, y1 + h); y++) region.fill(1, y * width + Math.max(0, x0 - w), y * width + Math.min(width, x1 + w));
-  }
-  const clusters: Located['clusters'] = [], seen = new Set<number>();
-  for (const start of rects.keys()) {
-    if (seen.has(start)) continue;
-    const members = [start]; seen.add(start);
-    for (let k = 0; k < members.length; k++) {
-      const c = members[k]! % cells.cols, r = Math.floor(members[k]! / cells.cols);
-      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
-        const n = (r + dr) * cells.cols + c + dc;
-        if (c + dc < 0 || c + dc >= cells.cols || r + dr < 0 || r + dr >= cells.rows || seen.has(n) || !rects.has(n)) continue;
-        seen.add(n); members.push(n);
-      }
-    }
-    members.sort((a, b) => a - b);
-    const boxes = members.map(i => rects.get(i)!);
-    clusters.push({ cells: members, box: [Math.min(...boxes.map(b => b[0])), Math.min(...boxes.map(b => b[1])), Math.max(...boxes.map(b => b[2])), Math.max(...boxes.map(b => b[3]))] });
-  }
-  return { rects, clusters, region };
-}
-
-/** The share of `rects` ([x0, y0, x1, y1) in view pixels) the merged mask covers. */
-export function coverShare(union: Uint8Array, rects: Rect[], width: number): number {
-  let total = 0, covered = 0;
-  for (const [x0, y0, x1, y1] of rects) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { total++; if (union[y * width + x]) covered++; }
-  return total ? covered / total : 1;
-}
-
 /** The share of a found mask (view pixels) lying in the given rectangles, [x0, y0, x1, y1) in view pixels. */
 export function leakShare(found: { bounds: Rect; data: Uint8Array }, rects: Rect[], width: number, height: number): number {
   const [bx, by, bw, bh] = found.bounds;
@@ -231,15 +141,23 @@ export function leakShare(found: { bounds: Rect; data: Uint8Array }, rects: Rect
   return inside ? leaked / inside : 0;
 }
 
-/** The share of a found mask (view pixels) outside `region` (1 inside). */
-export function outsideShare(found: { bounds: Rect; data: Uint8Array }, region: Uint8Array, width: number): number {
-  const [bx, by, bw, bh] = found.bounds;
-  let inside = 0, outside = 0;
-  for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
-    if ((found.data[j * bw + i] ?? 0) < 128) continue;
-    inside++; if (!region[(by + j) * width + bx + i]) outside++;
-  }
-  return inside ? outside / inside : 0;
+/** Overlap over union of two masks given as cropped planes (255 inside, at least 128 counts) at their bounds. */
+export function maskIou(a: { bounds: Rect; data: Uint8Array }, b: { bounds: Rect; data: Uint8Array }): number {
+  const count = (m: { data: Uint8Array }) => { let n = 0; for (const v of m.data) if (v >= 128) n++; return n; };
+  const [ax, ay, aw, ah] = a.bounds, [bx, by, bw, bh] = b.bounds;
+  const x0 = Math.max(ax, bx), y0 = Math.max(ay, by), x1 = Math.min(ax + aw, bx + bw), y1 = Math.min(ay + ah, by + bh);
+  let inter = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++)
+    if ((a.data[(y - ay) * aw + x - ax] ?? 0) >= 128 && (b.data[(y - by) * bw + x - bx] ?? 0) >= 128) inter++;
+  const union = count(a) + count(b) - inter;
+  return union > 0 ? inter / union : 1;
+}
+/** The candidates (best first) that differ: each is kept only when under DISTINCT_IOU against every one kept before it.
+ * `index` is the candidate's place in the given list. */
+export function distinctCandidates(candidates: FoundCandidate[]): (FoundCandidate & { index: number })[] {
+  const kept: (FoundCandidate & { index: number })[] = [];
+  candidates.forEach((candidate, index) => { if (kept.every(k => maskIou(k, candidate) < DISTINCT_IOU)) kept.push({ ...candidate, index }); });
+  return kept;
 }
 
 /** Holes smaller than this share of the view are filled (a star, a window lit inside the sky). */
@@ -310,23 +228,6 @@ function sizeablePieces(mask: Uint8Array, width: number, height: number): { coun
   return { count, box: [x0, y0, x1, y1], seeds };
 }
 
-/** The mask's pixel nearest (x, y), as a seed for cleaning; null when the mask is empty. */
-function nearestInside(found: { bounds: Rect; data: Uint8Array }, x: number, y: number, region?: Uint8Array | null, width = 0): number[] | null {
-  const [bx, by, bw, bh] = found.bounds;
-  let best: number[] | null = null, distance = Infinity;
-  for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
-    if ((found.data[j * bw + i] ?? 0) < 128 || (region && !region[(by + j) * width + bx + i])) continue;
-    const d = (bx + i - x) ** 2 + (by + j - y) ** 2;
-    if (d < distance) { distance = d; best = [bx + i + 0.5, by + j + 0.5, 1]; }
-  }
-  return best;
-}
-
-const covers = (found: { bounds: Rect; data: Uint8Array }, x: number, y: number) => {
-  const [bx, by, bw, bh] = found.bounds, i = Math.floor(x) - bx, j = Math.floor(y) - by;
-  return i >= 0 && j >= 0 && i < bw && j < bh && (found.data[j * bw + i] ?? 0) >= 128;
-};
-
 /** The merged mask (view pixels) resampled to the canvas (bilinear, so the edge stays soft) and cut to its bounds. */
 export function toCanvas(union: Uint8Array, view: { width: number; height: number }, canvas: { width: number; height: number }): { bounds: Rect; data: Uint8Array; inside: number } | null {
   return mapToCanvas(union, view, canvas, { ax: view.width / canvas.width, bx: 0, ay: view.height / canvas.height, by: 0 }, [0, 0, canvas.width, canvas.height]);
@@ -385,11 +286,11 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
   // A named part on the goal when a whole-picture transfer placed it (a click is on the canvas itself).
   const goal = 'part' in checked ? await host.goal?.().catch(() => null) ?? null : null;
   const { sha, pixels } = await host.pixels(goal ? goal.path : view.path);
-  const boxing = 'part' in checked && !goal && !!host.box;
+  const boxing = 'part' in checked && !!host.box;
   const viewMs = elapsed(started);
   const folder = join(host.directory, '.shapes');
   const key = createHash('sha256').update(JSON.stringify([FINDER_VERSION, SHAPES_MODEL.revision, sha, checked,
-    ...(goal ? [goal.placement, [view.width, view.height]] : []), ...(boxing ? ['box', request.like?.sha ?? null] : [])])).digest('hex').slice(0, 24);
+    ...(goal ? [goal.placement, [view.width, view.height]] : []), ...(boxing ? ['box', request.like?.sha ?? null, !!host.chooseMask] : [])])).digest('hex').slice(0, 24);
   const mask_path = join(folder, 'found-' + key + '.png'), record = join(folder, 'found-' + key + '.json');
   const part = 'part' in checked ? String(request.part).trim().slice(0, NAME_LIMIT) : null;
   try {                                                   // the same request on the same view: at once, no model
@@ -400,9 +301,9 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
 
   const view_w = pixels.width, view_h = pixels.height, kx = view_w / view.width, ky = view_h / view.height;
   const data = pixels.data instanceof Uint8Array ? pixels.data : new Uint8Array(pixels.data);
-  let prompts: Point[][], negatives: Rect[] = [], box: Rect | undefined, cells: Cells | null = null, locateMs = 0;
-  // A named part on the canvas itself: a vision model's box first, the shapes model asked that one box (a thin or partly
-  // hidden part has no cell to point at). Its outline is kept inside the box grown a little.
+  let prompts: Point[][], locateMs = 0, undecided = false;
+  // A named part (on the canvas or the placed goal): a vision model's box, the shapes model asked that one box (a thin or
+  // partly hidden part has no cell to point at). Its outline is kept inside the box grown a little. No box: not found.
   let boxed: { union: Uint8Array; score: number; model?: string; box: Rect; seeds: number[][]; plain: boolean; by: 'box' | 'points'; asked: number } | null = null;
   if (boxing) {
     const locating = performance.now();
@@ -420,8 +321,27 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
           host.signal?.throwIfAborted();
           const found = await findShape(host, `canvas:${sha.slice(0, 24)}`, { width: view_w, height: view_h, data }, prompt).catch(error => {
             if ((error as { code?: unknown }).code === 'empty' || /No shape was found/.test((error as Error).message)) return null; throw error; });
+          if (!found) return null;
+          // The model's candidates compete: the judge's pick is tried first, then the best-scored one.
+          let order: FoundCandidate[] = [{ score: found.result.score, bounds: found.bounds, data: found.data }];
+          const distinct = found.candidates ? distinctCandidates(found.candidates) : [];
+          if (host.chooseMask && distinct.length >= 2) {
+            let pick: number | null = null;
+            try { pick = await host.chooseMask(part ?? checked.part, { width: view_w, height: view_h, data }, distinct.map(c => ({ index: c.index, score: c.score, bounds: c.bounds, mask: c.data })), host.signal); }
+            catch (error) { if (host.signal?.aborted) throw error; }
+            const chosen = pick === null ? undefined : distinct.find(c => c.index === pick);
+            if (!chosen) undecided = true;       // no opinion: this result is not kept for a later find, when the judge may answer
+            if (chosen && chosen.index !== 0) order = [chosen, ...order];
+          }
+          for (const candidate of order) {
+            const kept = keepInBox(candidate);
+            if (kept) return kept;
+          }
+          return null;
+        };
+        const keepInBox = (found: FoundCandidate) => {
           const union = new Uint8Array(view_w * view_h);
-          if (!found || leakShare(found, [[x0, y0, x1, y1]], view_w, view_h) < IN_BOX) return null;
+          if (leakShare(found, [[x0, y0, x1, y1]], view_w, view_h) < IN_BOX) return null;
           const [bx, by, bw, bh] = found.bounds;
           for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
             const x = bx + i, y = by + j;
@@ -429,7 +349,7 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
           }
           const kept = sizeablePieces(union, view_w, view_h);
           const span = kept.count ? Math.max(0, Math.min(kept.box[2], x1) - Math.max(kept.box[0], x0)) * Math.max(0, Math.min(kept.box[3], y1) - Math.max(kept.box[1], y0)) / (box[2] * box[3]) : 0;
-          return span < BOX_SPAN || kept.count < BOX_THIN * box[2] * box[3] ? null : { union, seeds: kept.seeds, score: found.result.score };
+          return span < BOX_SPAN || kept.count < BOX_THIN * box[2] * box[3] ? null : { union, seeds: kept.seeds, score: found.score };
         };
         // The box first; then the points the model put on the part itself, all in one prompt; then the box itself is the
         // area, and says so (outline: 'box').
@@ -446,65 +366,26 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
   }
   if (boxed) prompts = [];
   else if ('points' in checked) prompts = [checked.points.map(([x = 0, y = 0, label = 1]) => [Math.min(view_w, x * kx), Math.min(view_h, y * ky), label] as Point)];
-  else {
-    if (!host.locate) throw new FindError('no_locator', `Finding ${part} by name needs a decision model that reads images (Settings › Decisions). Select it with the Freehand tool instead.`);
-    const locating = performance.now();
-    const located = await host.locate(checked.part, { width: view_w, height: view_h, data }, host.signal);
-    locateMs += elapsed(locating);
-    if (unanswered(located)) throw new FindError('no_locator', `The decision model did not answer where ${part} is. ${FREEHAND}`,
-      located ?? { fallback: 'no_answer', ms: locateMs });
-    cells = located;
-    ({ prompts, negatives, box } = promptsFromCells(cells, view_w, view_h));
-    if (!prompts.length && !box && !locatedRegion(cells, view_w, view_h).clusters.length) throw new FindError('not_found', `I could not see ${part} on the painting. Try another name for it, or select it with the Freehand tool.`);
-  }
+  else throw new FindError('not_found', `I could not see ${part} on the painting. Try another name for it, or select it with the Freehand tool.`);
   const shaping = performance.now(), union = boxed?.union ?? new Uint8Array(view_w * view_h), scores: number[] = boxed ? [boxed.score] : [];
   const studyKey = `${goal ? 'goal' : 'canvas'}:${sha.slice(0, 24)}`;   // canvasShape's key for the view: one study per picture
-  const where = cells ? locatedRegion(cells, view_w, view_h) : null, region = where?.region ?? null;
   const seeds = boxed ? boxed.seeds : prompts.flatMap(prompt => prompt.filter(point => point[2] === 1)) as number[][];
-  const asked: ({ points: Point[] } | { box: Rect })[] = boxed ? Array.from({ length: boxed.asked }, () => ({ box: boxed!.box })) : [], boxes = new Set<string>();
-  /** One prompt: its outline checked (on the part; not leaking into where it is not; not mostly outside its cells), cut to
-   * the located region and merged. 'outside' when it was mostly elsewhere. */
-  const ask = async (prompt: { points: Point[] } | { box: Rect }): Promise<boolean | 'outside'> => {
+  const asked: ({ points: Point[] } | { box: Rect })[] = boxed ? Array.from({ length: boxed.asked }, () => ({ box: boxed!.box })) : [];
+  /** One clicked point's outline, merged. */
+  const ask = async (prompt: { points: Point[] }): Promise<void> => {
     host.signal?.throwIfAborted();
     asked.push(prompt);
     let found: Found;
     try { found = await findShape(host, studyKey, { width: view_w, height: view_h, data }, prompt); }
-    catch (error) { if ((error as { code?: unknown }).code === 'empty' || /No shape was found/.test((error as Error).message)) return false; throw error; }
-    if (cells) {
-      if ('points' in prompt) { const [px = 0, py = 0] = prompt.points[0]!; if (!covers(found, px, py)) return false; }   // it found something else
-      else { const [x, y, w, h] = prompt.box; if (leakShare(found, [[x, y, x + w, y + h]], view_w, view_h) < IN_BOX) return false; }
-      if (negatives.length && leakShare(found, negatives, view_w, view_h) > LEAK) return false;
-      if (region && outsideShare(found, region, view_w) > OUTSIDE) return 'outside';
-    }
-    if ('box' in prompt) { const [x, y, w, h] = prompt.box, seed = nearestInside(found, x + w / 2, y + h / 2, region, view_w); if (seed) seeds.push(seed); }
+    catch (error) { if ((error as { code?: unknown }).code === 'empty' || /No shape was found/.test((error as Error).message)) return; throw error; }
     const [bx, by, bw, bh] = found.bounds;
     for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
       const k = (by + j) * view_w + bx + i;
-      if ((found.data[j * bw + i] ?? 0) >= 128 && (!region || region[k])) union[k] = 255;
+      if ((found.data[j * bw + i] ?? 0) >= 128) union[k] = 255;
     }
     scores.push(found.result.score);
-    return true;
   };
-  const askBox = async ([x0, y0, x1, y1]: Rect) => {
-    const key = [x0, y0, x1, y1].join();
-    if (boxes.has(key)) return;
-    boxes.add(key); await ask({ box: [x0, y0, x1 - x0, y1 - y0] });
-  };
-  const clusterAt = (x: number, y: number) => where ? where.clusters.findIndex(c => c.cells.some(i => {
-    const [x0, y0, x1, y1] = where.rects.get(i)!; return x >= x0 && x < x1 && y >= y0 && y < y1; })) : -1;
-  const elsewhere = new Set<number>();
-  if (box) await ask({ box });
-  for (const points of prompts) if (await ask({ points }) === 'outside') elsewhere.add(clusterAt(points[0]![0], points[0]![1]));
-  // Located cells holding much more than the outline (a skyline, a row of towers, a bridge along its cells), or a point that
-  // found something mostly elsewhere: the cluster as one box when it is a few cells, then each of its cells the outline
-  // still covers little of as a box (on New Moscow the skyline's box found its lower blocks, the cells its towers). A small
-  // part is its box alone.
-  if (where && !cells?.small) for (const [index, cluster] of where.clusters.entries()) {
-    const rects = cluster.cells.map(i => where.rects.get(i)!);
-    if (!elsewhere.has(index) && coverShare(union, rects, view_w) >= COVER) continue;
-    if (cluster.cells.length <= CLUSTER_CELLS) await askBox(cluster.box);
-    for (const rect of rects) if (coverShare(union, [rect], view_w) < COVER) await askBox(rect);
-  }
+  for (const points of prompts) await ask({ points });
   cleanMask(union, view_w, view_h, seeds);
   const shapesMs = elapsed(shaping);
   const merged = goal ? mapToCanvas(union, { width: view_w, height: view_h }, view, goalMapping(goal, { width: view_w, height: view_h }), goal.placement.target)
@@ -515,12 +396,14 @@ export async function findArea(host: FindHost, request: FindRequest): Promise<Fo
   const score = Math.round(scores.reduce((a, b) => a + b, 0) / scores.length * 100) / 100;
   const result: Omit<FoundArea, 'part' | 'mask_path' | 'cached' | 'ms'> = { bounds: merged.bounds, canvas: [view.width, view.height],
     share: Math.round(merged.inside / (view.width * view.height) * 10000) / 10000, score, prompts: asked.length, kept: scores.length,
-    revision: view.revision ?? null, found_on: goal ? 'goal' : 'canvas', ...(cells?.model ? { located_by: cells.model } : {}),
+    revision: view.revision ?? null, found_on: goal ? 'goal' : 'canvas',
     ...(boxed ? { located: 'box' as const, ...(boxed.plain ? { outline: 'box' as const } : boxed.by === 'points' ? { outline: 'points' as const } : {}), located_box: [Math.round(boxed.box[0] / kx), Math.round(boxed.box[1] / ky), Math.round(boxed.box[2] / kx), Math.round(boxed.box[3] / ky)] as Rect, ...(boxed.model ? { located_by: boxed.model } : {}) } : {}),
-    looked_at: [view_w, view_h], ...(cells?.picture ? { locate_picture: cells.picture } : {}), ...((cells?.looks ?? 1) > 1 ? { locate_looks: cells!.looks! } : {}),
-    ...(!cells && score < UNSURE ? { note: `The outline is uncertain (score ${score}): adjust it with Freehand (Shift adds, Alt subtracts), or click again.` } : {}) };
-  const temporary = record + '.' + process.pid;
-  await writeFile(temporary, JSON.stringify(result)); await rename(temporary, record);
+    looked_at: [view_w, view_h],
+    ...(!boxed && score < UNSURE ? { note: `The outline is uncertain (score ${score}): adjust it with Freehand (Shift adds, Alt subtracts), or click again.` } : {}) };
+  if (!undecided) {                                      // a find whose judge had no opinion is not remembered
+    const temporary = record + '.' + process.pid;
+    await writeFile(temporary, JSON.stringify(result)); await rename(temporary, record);
+  }
   await pruneFound(folder);
   return { ...result, part, mask_path, cached: false, ms: { view: viewMs, locate: locateMs, shapes: shapesMs, total: elapsed(started) } };
 }

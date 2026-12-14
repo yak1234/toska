@@ -6,10 +6,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { boxLocator, readBox, BOX_GROW } from '../src/find-it-box.ts';
-import { findArea, readFound, type FindHost } from '../src/find-it.ts';
+import { boxLocator, readBox, hierarchicalBoxLocator, BOX_GROW, type BoxLocator, type BoxFound } from '../src/find-it-box.ts';
+import { findArea, readFound, FindError, type FindHost } from '../src/find-it.ts';
 import { encodePlane } from '../src/shapes/png.ts';
-import type { Cells } from '../src/find-it-locate.ts';
 
 const SW = 640, SH = 480;
 const view = () => ({ width: SW, height: SH, data: new Uint8Array(SW * SH * 4).fill(90) });
@@ -52,9 +51,9 @@ test('no reader, no box in the reply or a failing reader: null, never a throw', 
 });
 
 type Prompt = { points?: number[][]; box?: number[] };
-async function harness(box: number[] | null, answer: (prompt: Prompt) => (x: number, y: number) => boolean, cells: Cells | null = null) {
+async function harness(box: number[] | null, answer: (prompt: Prompt) => (x: number, y: number) => boolean) {
   const directory = await mkdtemp(join(tmpdir(), 'find-it-box-'));
-  const asked: Prompt[] = [], located: string[] = [], boxed: { part: string; like: boolean }[] = [];
+  const asked: Prompt[] = [], boxed: { part: string; like: boolean }[] = [];
   const shapes = {
     async study() { return { ms: 1, load_ms: 0, peak_mb: 1, provider: 'cpu', studied: true, attempt: 1 }; },
     async shape(_id: string, prompt: Prompt) {
@@ -75,10 +74,9 @@ async function harness(box: number[] | null, answer: (prompt: Prompt) => (x: num
   const host = { directory, shapes, shapeStudies: new Map(),
     view: async () => ({ path: file, width: SW * 2, height: SH * 2, revision: 'rev-1' }),
     pixels: async () => ({ sha: 'e'.repeat(64), pixels: view() }),
-    locate: async (part: string) => { located.push(part); return cells; },
     box: async (part: string, _view: unknown, like: unknown) => { boxed.push({ part, like: !!like }); return box ? { box: box as [number, number, number, number], ms: 5, model: 'fake/vl' } : null; },
   } as unknown as FindHost;
-  return { host, asked, located, boxed, directory, close: () => rm(directory, { recursive: true, force: true }) };
+  return { host, asked, boxed, directory, close: () => rm(directory, { recursive: true, force: true }) };
 }
 // The bridge: a long low band, x 240-560, y 230-262 of the 640 x 480 view; the box the model gives is a little larger.
 const bridge = inRect([240, 230, 560, 262]), BRIDGE_BOX = [0.36, 0.46, 0.89, 0.56];
@@ -89,7 +87,6 @@ test('a part with a box: the shapes model is asked that one box, the grid is not
     const like = { sha: 'a'.repeat(64), pixels: { width: 4, height: 4, data: new Uint8Array(64) } };
     const found = await findArea(h.host, { part: 'the arched bridge', like });
     assert.deepEqual(h.boxed, [{ part: 'the arched bridge', like: true }]);
-    assert.equal(h.located.length, 0, 'no grid of cells');
     assert.equal(h.asked.length, 1);
     assert.deepEqual(h.asked[0]!.box, [230, 221, 340, 48], 'the box in view pixels');
     assert.equal(found.located, 'box');
@@ -111,19 +108,18 @@ test('an outline spilling far past the box is cut to the box and a margin around
   } finally { await h.close(); }
 });
 
-const cellsAt = (col: number, row: number): Cells => {
-  const p = Array.from({ length: 48 }, (_, i) => (i % 8 === col && Math.floor(i / 8) === row ? 0.9 : 0.02));
-  return { cols: 8, rows: 6, p, any: p, ms: 1, model: 'fake-luna' };
-};
-
-test('no box: the part is located by the grid as before', async () => {
-  const none = await harness(null, () => inRect([80, 80, 160, 160]), cellsAt(1, 1));
+test('no box (none given, or none found): not_found, and the grid is never asked', async () => {
+  const none = await harness(null, () => inRect([80, 80, 160, 160]));
   try {
-    const found = await findArea(none.host, { part: 'the kiosk' });
-    assert.equal(none.located.length, 1);
-    assert.equal(found.located, undefined);
-    assert.equal(found.located_by, 'fake-luna');
+    await assert.rejects(findArea(none.host, { part: 'the kiosk' }), (e: unknown) => e instanceof FindError && e.code === 'not_found');
+    assert.equal(none.boxed.length, 1);
+    assert.equal(none.asked.length, 0, 'the shapes model was not asked');
   } finally { await none.close(); }
+  const absent = await harness(BRIDGE_BOX, () => bridge);
+  try {
+    delete (absent.host as { box?: unknown }).box;
+    await assert.rejects(findArea(absent.host, { part: 'the kiosk' }), (e: unknown) => e instanceof FindError && e.code === 'not_found');
+  } finally { await absent.close(); }
 });
 
 test('an outline that does not span the box (a speck, a piece, something else, nothing): the box itself is the area', async () => {
@@ -131,10 +127,9 @@ test('an outline that does not span the box (a speck, a piece, something else, n
     ['a speck', () => inRect([300, 240, 306, 244])],
     ['specks scattered across it', () => (x, y) => y >= 240 && y < 243 && x >= 240 && x < 560 && x % 40 < 3], ['the river under it', () => inRect([0, 240, 640, 480])], ['nothing', () => () => false]];
   for (const [what, answer] of cases) {
-    const h = await harness(BRIDGE_BOX, answer, cellsAt(1, 1));
+    const h = await harness(BRIDGE_BOX, answer);
     try {
       const found = await findArea(h.host, { part: 'the arched bridge' });
-      assert.equal(h.located.length, 0, what);
       assert.equal(found.outline, 'box', what);
       assert.deepEqual(found.bounds, [460, 442, 680, 96], what);
       const plane = await readFound(h.directory, found);
@@ -143,11 +138,16 @@ test('an outline that does not span the box (a speck, a piece, something else, n
   }
 });
 
-test('a part found on a placed goal is not asked for a box, and a click never is', async () => {
+test('a part on a placed goal is found by a box too (never the grid); a click is never asked for a box', async () => {
   const h = await harness(BRIDGE_BOX, () => bridge);
   try {
+    h.host.goal = async () => ({ path: join(h.directory, 'view.png'), width: SW, height: SH, placement: { source: [0, 0, SW, SH], target: [0, 0, SW * 2, SH * 2] } });
+    const found = await findArea(h.host, { part: 'the arched bridge' });
+    assert.equal(h.boxed.length, 1);
+    assert.equal(found.found_on, 'goal');
+    assert.equal(found.located, 'box');
     await findArea(h.host, { points: [[600, 490, 1]] });
-    assert.equal(h.boxed.length, 0);
+    assert.equal(h.boxed.length, 1, 'a click asks for no box');
   } finally { await h.close(); }
 });
 
@@ -213,4 +213,67 @@ test('the finder’s target: the provider as the helper knows it with the artist
   assert.equal(await finderTarget({ provider: 'deepseek', id: 'v', baseUrl: 'https://api.example.com/v1', api: 'openai-completions' }, key(null)), null);
   assert.equal((await finderTarget({ provider: 'local', id: 'llava', baseUrl: 'http://localhost:11434/v1', api: 'openai-completions' }, key(null)))?.provider, 'compatible');
   assert.equal(await finderTarget({ provider: 'other', id: 'm', baseUrl: 'https://x.example/v1', api: 'anthropic-messages' }, key('k')), null);
+});
+
+const bigView = (n: number) => ({ width: n, height: n, data: new Uint8Array(n * n * 4) });
+
+test('hierarchicalBoxLocator refines a small coarse box on a high-res view, mapped back to the whole view', async () => {
+  const calls: [number, number][] = [];
+  const base: BoxLocator = async (_part, shown) => {
+    calls.push([shown.width, shown.height]);
+    if (calls.length === 1) return { box: [0.4, 0.4, 0.5, 0.5], ms: 10 };
+    return { box: [0.25, 0.25, 0.75, 0.75], points: [[0.5, 0.5]], ms: 10, cost: 0.001 };
+  };
+  const found = await hierarchicalBoxLocator(base)('domed church', bigView(2000), null);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1]![0] < 2000, 'the second look is a crop');
+  assert.ok(found && found.box[0] > 0.35 && found.box[2] < 0.55, JSON.stringify(found?.box));
+  assert.equal(found?.points?.length, 1);
+  assert.ok(Math.abs(found!.points![0]![0] - 0.45) < 0.05);
+  assert.equal(found?.ms, 20);
+});
+
+test('hierarchicalBoxLocator skips refinement for a big box, a small view, or no box', async () => {
+  let calls = 0;
+  const big: BoxLocator = async () => { calls++; return { box: [0.1, 0.1, 0.6, 0.6], ms: 5 }; };
+  assert.deepEqual((await hierarchicalBoxLocator(big)('convertible', bigView(2000), null))?.box, [0.1, 0.1, 0.6, 0.6]);
+  assert.equal(calls, 1);
+  const small: BoxLocator = async () => { calls++; return { box: [0.4, 0.4, 0.5, 0.5], ms: 5 }; };
+  await hierarchicalBoxLocator(small)('x', bigView(1000), null);
+  assert.equal(calls, 2, 'a 1000 px view is not refined');
+  assert.equal(await hierarchicalBoxLocator(async () => null)('x', bigView(2000), null), null);
+});
+
+test('hierarchicalBoxLocator falls back to the coarse box when the refinement fails or finds nothing', async () => {
+  for (const second of [async () => null, async () => { throw new Error('boom'); }] as (() => Promise<BoxFound | null>)[]) {
+    let n = 0;
+    const base: BoxLocator = async () => (n++ === 0 ? { box: [0.4, 0.4, 0.5, 0.5], ms: 10 } : second());
+    assert.deepEqual((await hierarchicalBoxLocator(base)('x', bigView(2000), null))?.box, [0.4, 0.4, 0.5, 0.5]);
+  }
+  // An abort is not swallowed.
+  const controller = new AbortController();
+  let n = 0;
+  const base: BoxLocator = async () => { if (n++ === 0) return { box: [0.4, 0.4, 0.5, 0.5], ms: 1 }; controller.abort(); throw new Error('aborted'); };
+  await assert.rejects(hierarchicalBoxLocator(base)('x', bigView(2000), null, controller.signal));
+});
+
+test('hierarchicalBoxLocator shows the second look the crop of the coarse box region, and sums the costs', async () => {
+  const N = 2000, data = new Uint8Array(N * N * 4).fill(90);
+  for (let y = 800; y < 1000; y++) for (let x = 800; x < 1000; x++) data.set([200, 10, 10, 255], (y * N + x) * 4);   // the coarse box [0.4, 0.5]
+  const seen: { width: number; height: number; at: (x: number, y: number) => number[] }[] = [];
+  const base: BoxLocator = async (_part, shown) => {
+    seen.push({ width: shown.width, height: shown.height, at: (x, y) => Array.from(shown.data.subarray((y * shown.width + x) * 4, (y * shown.width + x) * 4 + 4)) });
+    return seen.length === 1 ? { box: [0.4, 0.4, 0.5, 0.5], ms: 3, cost: 0.002 } : { box: [0.25, 0.25, 0.75, 0.75], ms: 4, cost: 0.003 };
+  };
+  const found = await hierarchicalBoxLocator(base)('church', { width: N, height: N, data }, null);
+  assert.equal(seen.length, 2);
+  // The padded crop: the box (200 px) grown by half its side (100 px) each way: x 700-1100.
+  assert.deepEqual([seen[1]!.width, seen[1]!.height], [400, 400]);
+  assert.deepEqual(seen[1]!.at(100, 100), [200, 10, 10, 255], 'the coarse box region starts at the crop\'s (100, 100)');
+  assert.deepEqual(seen[1]!.at(299, 299), [200, 10, 10, 255]);
+  assert.deepEqual(seen[1]!.at(0, 0), [90, 90, 90, 90], 'the padding is the view around it');
+  assert.deepEqual(seen[1]!.at(300, 300), [90, 90, 90, 90]);
+  assert.ok(found && Math.abs(found.box[0] - 0.4) < 1e-9 && Math.abs(found.box[2] - 0.5) < 1e-9, JSON.stringify(found?.box));
+  assert.ok(Math.abs(found!.cost! - 0.005) < 1e-12, String(found?.cost));
+  assert.equal(found?.ms, 7);
 });

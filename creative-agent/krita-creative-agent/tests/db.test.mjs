@@ -37,10 +37,18 @@ test('a transaction commits all or nothing; nested calls join it; backup is a fu
   assert.deepEqual(copy.all('SELECT text FROM notes ORDER BY id').map(r => r.text), ['a', 'b']); copy.close();
 });
 
+// A shell with NODE_NO_WARNINGS set (or --no-warnings in NODE_OPTIONS) hides every warning, so the
+// child runs without them: the test is about what db.mjs silences, not about the developer's shell.
+function quietless() {
+  const env = { ...process.env }; delete env.NODE_NO_WARNINGS;
+  if (env.NODE_OPTIONS) env.NODE_OPTIONS = env.NODE_OPTIONS.replace(/--no-warnings\b/g, '').trim();
+  return env;
+}
+
 test('only the SQLite experimental warning is silenced', () => {
   const module = fileURLToPath(new URL('../src/db.mjs', import.meta.url));
   const run = spawnSync(process.execPath, ['--input-type=module', '-e',
-    `await import(${JSON.stringify(pathToFileURL(module).href)}); process.emitWarning('other warning'); await new Promise(r => setTimeout(r, 50));`], { encoding: 'utf8' });
+    `await import(${JSON.stringify(pathToFileURL(module).href)}); process.emitWarning('other warning'); await new Promise(r => setTimeout(r, 50));`], { encoding: 'utf8', env: quietless() });
   assert.equal(run.status, 0, run.stderr);
   assert.doesNotMatch(run.stderr, /SQLite/); assert.match(run.stderr, /other warning/);
 });

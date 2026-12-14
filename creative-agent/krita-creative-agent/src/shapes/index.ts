@@ -28,8 +28,12 @@ import type { ShapeReply, StudyReply, WorkerRequest } from './core.ts';
 import { SHAPES_MODEL } from './model.ts';
 
 export type { ShapePrompt, Box } from './image.ts';
+/** One of the model's candidate masks, best first (the first is the shape itself): its own PNG, cropped to its bounds. */
+export type ShapeCandidate = { bounds: Box; score: number; mask_path: string };
 export type ShapeResult = { bounds: Box; score: number; mask_path: string; model: string; revision: string;
-  ms: number; peak_mb: number; provider: string; cached: boolean; attempt?: number };
+  ms: number; peak_mb: number; provider: string; cached: boolean; attempt?: number;
+  /** Every non-empty candidate mask, best first; absent for a result cached before candidates were kept. */
+  candidates?: ShapeCandidate[] };
 export type StudyResult = { ms: number; load_ms: number; peak_mb: number; provider: string; studied: boolean; attempt: number };
 export type ShapeTiming = { kind: 'study' | 'shape'; image_id: string; ms: number; peak_mb: number; provider: string;
   model: string; revision: string; attempt?: number; cached?: boolean; load_ms?: number; score?: number };
@@ -206,9 +210,16 @@ export function shapeService(deps: ShapeServiceDeps): ShapeService {
 
   async function cached(key: string): Promise<ShapeResult | null> {
     try {
-      const { bounds, score } = JSON.parse(await readFile(join(deps.cacheDir(), key + '.json'), 'utf8'));
+      const { bounds, score, candidates: more } = JSON.parse(await readFile(join(deps.cacheDir(), key + '.json'), 'utf8'));
       const mask_path = join(deps.cacheDir(), key + '.png');                // never a path stored in the entry
-      return existsSync(mask_path) ? { bounds, score, mask_path, model: model.name, revision: model.revision, ms: 0, peak_mb: 0, provider: 'cache', cached: true } : null;
+      if (!existsSync(mask_path) || !Array.isArray(more)) return null;     // an entry from before candidates were kept is a miss: asked again
+      // The candidates beyond the first, each with its own file; one whose file is gone is no candidate (an older entry has none).
+      const candidates: ShapeCandidate[] = [{ bounds, score, mask_path }];
+      for (const [i, extra] of more.entries()) {
+        const path = join(deps.cacheDir(), `${key}.c${i + 1}.png`);
+        if (existsSync(path) && Array.isArray(extra?.bounds) && typeof extra.score === 'number') candidates.push({ bounds: extra.bounds, score: extra.score, mask_path: path });
+      }
+      return { bounds, score, mask_path, model: model.name, revision: model.revision, ms: 0, peak_mb: 0, provider: 'cache', cached: true, candidates };
     } catch { return null; }
   }
 
@@ -255,11 +266,20 @@ export function shapeService(deps: ShapeServiceDeps): ShapeService {
         await mkdir(directory, { recursive: true });
         const mask_path = join(directory, key + '.png');
         await writeFile(mask_path, encodePlane({ width: w, height: h, data: reply.mask }));
+        // The other candidates: valid ones only, each in its own file beside the first (key.c1.png, key.c2.png).
+        const candidates: ShapeCandidate[] = [{ bounds: reply.bounds, score: Math.round(reply.score * 10000) / 10000, mask_path }];
+        for (const extra of (reply.candidates ?? []).slice(1)) {
+          if (!extra.bounds || !(extra.mask instanceof Uint8Array) || extra.mask.length !== extra.bounds[2] * extra.bounds[3]) continue;
+          const path = join(directory, `${key}.c${candidates.length}.png`);
+          await writeFile(path, encodePlane({ width: extra.bounds[2], height: extra.bounds[3], data: extra.mask }));
+          candidates.push({ bounds: extra.bounds, score: Math.round(extra.score * 10000) / 10000, mask_path: path });
+        }
         const result: ShapeResult = { bounds: reply.bounds, score: Math.round(reply.score * 10000) / 10000, mask_path, model: model.name, revision: model.revision,
-          ms: Math.round(reply.ms), peak_mb: reply.peak_mb, provider: reply.provider, cached: false, attempt };
+          ms: Math.round(reply.ms), peak_mb: reply.peak_mb, provider: reply.provider, cached: false, attempt, candidates };
         const temporary = join(directory, key + '.json.' + process.pid);
         await writeFile(temporary, JSON.stringify({ image_id: imageId, model: model.name, revision: model.revision, prompt: canonical(prompt),
-          bounds: result.bounds, score: result.score, ms: result.ms, peak_mb: result.peak_mb, provider: result.provider }));
+          bounds: result.bounds, score: result.score,
+          candidates: candidates.slice(1).map(({ bounds, score }) => ({ bounds, score })), ms: result.ms, peak_mb: result.peak_mb, provider: result.provider }));
         await rename(temporary, join(directory, key + '.json'));
         timing({ kind: 'shape', image_id: imageId, ms: result.ms, peak_mb: result.peak_mb, provider: result.provider, attempt, score: result.score });
         return result;

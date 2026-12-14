@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { StudioRuntime } from '../src/studio.mjs';
 import { encodePlane, encodeRgba } from '../src/shapes/png.ts';
-import { pngSize } from '../src/png-rgba.ts';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const call = (name, args) => ({ tool_calls: [{ index: 0, id: 'call-' + Math.random().toString(36).slice(2), type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
@@ -142,6 +141,8 @@ function fakeFinder(h, { ready = true } = {}) {
     const names = Object.keys(request.questions);
     return { answers: Object.fromEntries(names.map((name, i) => [name, { type: 'noul', noul: i < 12 ? 0.9 : 0.05 }])), model: 'fake-luna' };
   } };
+  // The vision model that boxes a part (the grid locator is retired): the top quarter of the view; "the moon" is not there.
+  h.runtime.boxReader = async request => ({ text: /moon/.test(request.prompt) ? '{"bbox_2d":null}' : '{"bbox_2d":[0,0,1000,250]}', cost: 0, model: 'fake/vl' });
   const call0 = h.runtime.bridge.call.bind(h.runtime.bridge);
   h.runtime.bridge.call = async (operation, params, ...rest) => {
     if (operation === 'trace_reference') return { sha256: params.sha256, width: 48, height: 64, rgba_base64: Buffer.alloc(48 * 64 * 4).toString('base64') };
@@ -162,26 +163,25 @@ test('find_it: the outline of a named part on the painting comes back as found_a
     assert.ok(event.mask_path.startsWith(join(h.runtime.study.directory, '.shapes', 'found-')));
     assert.deepEqual(event.bounds, [0, 0, 768, 256], 'the view\u2019s top quarter at canvas size');
     assert.match(event.message, /^Found the sky in \d+\.\d s \(locating \d+\.\d s, shapes model \d+\.\d s\): 25% of the canvas\.$/);
-    assert.equal(shaped.length, 12, 'one prompt a confident cell');
+    assert.equal(shaped.length, 1, 'one prompt: the box');
     const peek = h.calls.filter(c => c.operation === 'peek').at(-1);
     assert.equal(peek.params.guides, false, 'the painting without guide lines');
     await h.runtime.findIt({ request_id: 'r2', part: 'The sky' });
     assert.match(h.events.filter(e => e.type === 'found_area').at(-1).message, /again at once/);
-    assert.equal(shaped.length, 12, 'no model for the same painting');
+    assert.equal(shaped.length, 1, 'no model for the same painting');
     await h.runtime.findIt({ request_id: 'r3', points: [[100, 100, 1]] });
     assert.match(h.events.filter(e => e.type === 'found_area').at(-1).error, /Say what to find/, 'by name only: no canvas click');
-    assert.equal(shaped.length, 12);
-    h.runtime.lunaClient = { connected: false, decide: async () => ({ fallback: 'not_connected' }) };
+    assert.equal(shaped.length, 1);
     await h.runtime.findIt({ request_id: 'r4', part: 'the moon' });
-    assert.match(h.events.filter(e => e.type === 'found_area').at(-1).error, /decision model did not answer where the moon is\. Try again, or select it with the Freehand tool\.$/);
-    // LIVE rehearsal 2 (2026-10-24): the failure left no reason behind. It is recorded now, beside the panel's message.
+    assert.match(h.events.filter(e => e.type === 'found_area').at(-1).error, /I could not see the moon on the painting\. Try another name for it, or select it with the Freehand tool\.$/);
+    // The failure is recorded beside the panel's message; the grid of cells is never asked.
     const recorded = []; h.runtime.diagnostics = { record: e => recorded.push(e) };
-    h.runtime.lunaClient = { connected: true, decide: async () => ({ fallback: 'timeout', elapsed_ms: 4001 }) };
+    let grid = 0; h.runtime.lunaClient = { connected: true, decide: async () => { grid++; return { fallback: 'timeout', elapsed_ms: 4001 }; } };
     await h.runtime.findIt({ request_id: 'r5', part: 'the moon' });
     const failed = recorded.find(e => e.type === 'find_it_failed');
-    assert.deepEqual([failed.part, failed.code, failed.reason.fallback], ['the moon', 'no_locator', 'timeout']);
-    assert.ok(failed.reason.picture.bytes > 0 && failed.reason.ms >= 0, JSON.stringify(failed.reason));
-    assert.match(failed.message, /did not answer where the moon is/);
+    assert.deepEqual([failed.part, failed.code], ['the moon', 'not_found']);
+    assert.match(failed.message, /I could not see the moon/);
+    assert.equal(grid, 0, 'no decision model was asked to locate');
   } finally { await h.close(); }
 });
 
@@ -208,9 +208,11 @@ test('a found outline is shown to the decision model before it is proposed: turn
     fakeFinder(h);
     const locate = h.runtime.lunaClient.decide, checks = [], located = [], recorded = [];
     h.runtime.diagnostics = { record: event => recorded.push(event) };
-    let verdicts = [{ is_part: 0.9, only_part: 0.1, all_part: 0.9 }, { is_part: 0.9, only_part: 0.8, all_part: 0.9 }];
+    let verdicts = [{ is_part: 0.2, only_part: 0.9, all_part: 0.9 }, { is_part: 0.9, only_part: 0.8, all_part: 0.9 }];   // a box-located outline stands or falls on "is it the part"
+    const box = h.runtime.boxReader;
+    h.runtime.boxReader = async request => { located.push(request.prompt.includes('itself, without what is around it')); return box(request); };
     h.runtime.lunaClient.decide = async request => {
-      if (request.purpose !== 'check-area') { located.push(JSON.stringify(request.questions).includes('itself, without what is around it')); return locate(request); }
+      if (request.purpose !== 'check-area') return locate(request);
       checks.push(request);
       return { answers: Object.fromEntries(Object.entries(verdicts[checks.length - 1]).map(([k, v]) => [k, { type: 'noul', noul: v }])), model: 'fake-luna' };
     };
@@ -256,9 +258,9 @@ test('the typed locator is asked through the bridge with the artist\'s key, priv
     assert.equal(found.located, 'box'); assert.equal(found.located_by, 'local-test/vision-test');
     assert.ok(!JSON.stringify([recorded, observed]).includes('test-only'), 'the key is recorded nowhere');
     assert.deepEqual(recorded.filter(e => e.type === 'typed_box').map(e => [e.answered, e.mode, e.points]), [[true, 'tool', 1]]);
-    // No answer in time: null, and the grid locates as before.
+    // No answer in time: no box, and no grid fallback: the part is not found.
     h.runtime.typedBox = async () => null; h.runtime.boxReader = null;
-    assert.equal((await h.runtime.findArea({ part: 'the ground' })).located, undefined);
+    await assert.rejects(h.runtime.findArea({ part: 'the ground' }), e => e.code === 'not_found');
   } finally { await h.close(); }
 });
 
@@ -366,11 +368,9 @@ test('find_it on a large placed goal: a bounded copy made in the companion, neve
         await writeFile(mask_path, encodePlane({ width: 48, height: 16, data: new Uint8Array(48 * 16).fill(255) }));
         return { bounds: [0, 0, studied[0], Math.round(studied[1] / 4)], score: 0.98, mask_path, model: 'fake', revision: 'r', ms: 3, peak_mb: 1, provider: 'cpu', cached: false };
       } });
-    const traced = [], pictures = [];
+    const traced = [];
     const call1 = h.runtime.bridge.call.bind(h.runtime.bridge);
     h.runtime.bridge.call = async (operation, params, ...rest) => { if (operation === 'trace_reference') traced.push(params.sha256); return call1(operation, params, ...rest); };
-    const decide = h.runtime.lunaClient.decide;
-    h.runtime.lunaClient.decide = async request => { pictures.push(pngSize(Buffer.from(request.parts[1].data, 'base64'))); return decide(request); };
     // A goal of 2400 x 3200 (7.7 million pixels): the sky is its top quarter, white; below it, black.
     const W = 2400, H = 3200, rgba = new Uint8Array(W * H * 4);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) rgba.set(y < H / 4 ? [255, 255, 255, 255] : [0, 0, 0, 255], (y * W + x) * 4);
@@ -387,14 +387,13 @@ test('find_it on a large placed goal: a bounded copy made in the companion, neve
     assert.deepEqual(traced, [], 'Krita decoded nothing');
     const seen = recorded.find(e => e.type === 'find_it').looked_at;
     assert.ok(seen[0] * seen[1] <= 2_000_000 && seen[0] * seen[1] > 1_500_000, 'looked at a bounded copy: ' + seen);
-    assert.ok(pictures[0].width * pictures[0].height <= 1024 * 1024, 'the grid picture is bounded too');
     assert.deepEqual(event.bounds, [0, 0, 768, 256], 'mapped through the placement as before');
     // Sharpened: the picture it was (here 600 x 800, already small) is looked at, not the sharpened file.
     const before = join(h.runtime.study.directory, 'goal-before.png'), small = new Uint8Array(600 * 800 * 4);
     for (let y = 0; y < 800; y++) for (let x = 0; x < 600; x++) small.set(y < 200 ? [255, 255, 255, 255] : [0, 0, 0, 255], (y * 600 + x) * 4);
     await writeFile(before, encodeRgba({ width: 600, height: 800, data: small }));
     goal.sharpened = { from: { path: before, width: 600, height: 800, sha256: 'old' }, model: 'm', revision: 'r', scale: 4, full: big, at: 'x' };
-    await h.runtime.findIt({ request_id: 'g2', part: 'the moon' });
+    await h.runtime.findIt({ request_id: 'g2', part: 'the sea' });
     assert.deepEqual(recorded.filter(e => e.type === 'find_it').at(-1).looked_at, [600, 800]);
     assert.deepEqual(traced, []);
   } finally { await h.close(); }

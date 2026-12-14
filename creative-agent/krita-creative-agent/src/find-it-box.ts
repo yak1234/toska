@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Yakub Rabiutheen <yakub.rabiutheen@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Find it by a box (openspec repaint-from-asset 8.10; the artist, 2026-11-23: "can't we work with the large qwen vl that we
-// call as well"). The grid of cells (find-it-locate.ts) asks a decision model a yes or no a cell; on an underpainting, with
-// no goal picture, it lost thin and partly hidden parts (the arched bridge came back as the river, the woman as her head
-// and the car's boot). A vision model trained to point (Qwen3 VL, the planner by default) answers with the part's box in
-// one request, and it can be shown the element's own picture beside the painting ("this is what to look for"):
+// call as well"). The grid of cells it replaced (find-it-locate.ts, now retired from Find it)
+// asked a decision model a yes or no a cell; on an underpainting, with no goal picture, it lost thin and partly hidden
+// parts (the arched bridge came back as the river, the woman as her head and the car's boot). A vision model trained to point (Qwen3 VL, the planner by default) answers with the part's box
+// in one request, and it can be shown the element's own picture beside the painting ("this is what to look for"):
 //
 //   const locate = boxLocator(async () => reader);                 // reader: folder-study.ts piReader, or null
 //   const found = await locate('the arched bridge', view, like);   // { box: [left, top, right, bottom] as 0-1, ms, model, cost } | null
@@ -14,7 +14,8 @@
 // trees" a box over the left of the street. find-it.ts gives the box to the shapes model as one box prompt, so a thin
 // part is outlined from its box, not from points at cell centres; an outline that does not span the box (BOX_SPAN) is
 // dropped and the box itself is the area (repaint-from-asset.ts then fits the element's own outline into it).
-// Null whenever there is no box (no model, no answer, "not there"): the caller then locates by the grid. No .mjs imports.
+// hierarchicalBoxLocator refines a small box on a crop of the bounded view at its own resolution. Null whenever there is
+// no box (no model, no answer, "not there"): the part is not found; there is no grid fallback. No .mjs imports.
 import { encodeRgb } from './shapes/png.ts';
 import { reduceRgba } from './bounded-image.ts';
 import type { Box, Rgba } from './find-it-locate.ts';
@@ -94,6 +95,44 @@ export function typedLocator(ask: (request: TypedRequest, signal?: AbortSignal) 
     const points = (answer.points ?? []).filter(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))
       .map(([x = 0, y = 0]) => [Math.min(1, Math.max(0, x / 1000)), Math.min(1, Math.max(0, y / 1000))] as [number, number]);
     return { box, points, ms: Math.round(performance.now() - started), ...(answer.model ? { model: answer.model } : {}) };
+  };
+}
+/** A coarse box under this share of the view's area is refined on a crop. */
+export const SMALL_BOX_SHARE = 0.15;
+/** The crop is the coarse box grown on every side by this share of its longer side. */
+export const CROP_PAD_SHARE = 0.5;
+/** A view whose longer side is not above this is already looked at near its own resolution: no refinement. */
+export const REFINE_MIN_SIDE = 1400;
+
+/** Hierarchical grounding: the view is shown to a model at BOX_PIXELS, so a small part is a few dozen pixels of what it sees.
+ * When the coarse box is small and the view has detail to give, the padded view around the box is cut out at its own resolution
+ * and `base` asked again on it; its box and points come back in the whole view's 0-1 coordinates. The coarse box stands when
+ * the second look fails or finds nothing (an abort is not swallowed). */
+export function hierarchicalBoxLocator(base: BoxLocator, opts: { smallShare?: number; padShare?: number; minSide?: number } = {}): BoxLocator {
+  const { smallShare = SMALL_BOX_SHARE, padShare = CROP_PAD_SHARE, minSide = REFINE_MIN_SIDE } = opts;
+  return async (part, view, like, signal) => {
+    const coarse = await base(part, view, like, signal);
+    if (!coarse || Math.max(view.width, view.height) <= minSide) return coarse;
+    const [l, t, r, b] = coarse.box;
+    if ((r - l) * (b - t) >= smallShare) return coarse;
+    const pad = padShare * Math.max((r - l) * view.width, (b - t) * view.height);
+    const x0 = Math.max(0, Math.floor(l * view.width - pad)), y0 = Math.max(0, Math.floor(t * view.height - pad));
+    const x1 = Math.min(view.width, Math.ceil(r * view.width + pad)), y1 = Math.min(view.height, Math.ceil(b * view.height + pad));
+    const cw = x1 - x0, ch = y1 - y0;
+    if (cw < 2 || ch < 2 || cw * ch >= 0.9 * view.width * view.height) return coarse;
+    const data = new Uint8Array(cw * ch * 4);
+    for (let y = 0; y < ch; y++) data.set(view.data.subarray(((y0 + y) * view.width + x0) * 4, ((y0 + y) * view.width + x1) * 4), y * cw * 4);
+    let fine: BoxFound | null;
+    try { fine = await base(part, { width: cw, height: ch, data }, like, signal); }
+    catch (error) { if (signal?.aborted) throw error; return coarse; }
+    if (!fine) return coarse;
+    const back = ([u, v]: [number, number]): [number, number] => [(x0 + u * cw) / view.width, (y0 + v * ch) / view.height];
+    const [fa, fb] = back([fine.box[0], fine.box[1]]), [fc, fd] = back([fine.box[2], fine.box[3]]);
+    const box: Box = [fa, fb, fc, fd];
+    const points = fine.points ? fine.points.map(back) : coarse.points?.filter(([x, y]) => x >= fa && x <= fc && y >= fb && y <= fd);
+    const cost = (coarse.cost ?? 0) + (fine.cost ?? 0);
+    return { box, ms: coarse.ms + fine.ms, ...(fine.model ?? coarse.model ? { model: (fine.model ?? coarse.model)! } : {}),
+      ...(coarse.cost !== undefined || fine.cost !== undefined ? { cost } : {}), ...(points?.length ? { points } : {}) };
   };
 }
 /** The first locator that gives a box. */

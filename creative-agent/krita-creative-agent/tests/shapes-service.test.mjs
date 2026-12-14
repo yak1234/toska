@@ -7,7 +7,7 @@
 // worker is a real child process that exits when idle. Files go to a temporary folder that is removed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -301,4 +301,77 @@ test('close does not wait for a request in flight: it is cancelled', async t => 
   await service.close();
   assert.equal(link.closed, true);
   await assert.rejects(studying, error => error.code === 'cancelled');
+});
+
+test('the worker core returns every non-empty candidate mask best first, and the top one in the old fields', async () => {
+  const MASK = 16, plane = MASK * MASK;
+  const rect = (masks, n, x0, y0, x1, y1) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) masks[n * plane + y * MASK + x] = 5; };
+  const runtime = { async load() { return {
+    async encode() { return [{ name: 'e', data: Float32Array.of(1), dims: [1] }]; },
+    async decode() {
+      const masks = new Float32Array(3 * plane).fill(-5);
+      rect(masks, 0, 0, 0, 4, 4); rect(masks, 1, 0, 0, 16, 8); rect(masks, 2, 0, 0, 8, 8);
+      return { iou: Float32Array.of(0.6, 0.92, 0.81), masks, maskSize: MASK };
+    },
+  }; } };
+  const core = workerCore(runtime, { modelDir: '/m', platform: 'darwin' });
+  await core.handle({ op: 'study', image_id: 'a', width: W, height: H, square: square() });
+  const reply = await core.handle({ op: 'shape', image_id: 'a', prompt: { box: [0, 0, W, H] } });
+  assert.ok(Math.abs(reply.score - 0.92) < 1e-6);
+  assert.equal(reply.candidates.length, 3);
+  assert.deepEqual(reply.candidates.map(c => Math.round(c.score * 100)), [92, 81, 60]);
+  assert.deepEqual(reply.bounds, reply.candidates[0].bounds);
+  assert.equal(reply.mask, reply.candidates[0].mask);
+  assert.equal(reply.candidates[1].mask.length, reply.candidates[1].bounds[2] * reply.candidates[1].bounds[3]);
+  assert.ok(reply.candidates[0].bounds[2] > reply.candidates[1].bounds[2] && reply.candidates[1].bounds[2] > reply.candidates[2].bounds[2]);
+  // a candidate with no pixels is no candidate
+  const empty = { async load() { return { async encode() { return [{ name: 'e', data: Float32Array.of(1), dims: [1] }]; },
+    async decode() { const masks = new Float32Array(3 * plane).fill(-5); rect(masks, 2, 0, 0, 4, 4); return { iou: Float32Array.of(0.9, 0.8, 0.3), masks, maskSize: MASK }; } }; } };
+  const lone = workerCore(empty, { modelDir: '/m', platform: 'darwin' });
+  await lone.handle({ op: 'study', image_id: 'a', width: W, height: H, square: square() });
+  const only = await lone.handle({ op: 'shape', image_id: 'a', prompt: { box: [0, 0, W, H] } });
+  assert.equal(only.candidates.length, 1); assert.ok(Math.abs(only.score - 0.3) < 1e-6);
+});
+
+test('the service keeps each candidate in its own file and answers them again from the cache', async t => {
+  const dir = await folder(t);
+  const MASK = 16, plane = MASK * MASK;
+  const two = { async load() { return {
+    async encode() { return [{ name: 'e', data: Float32Array.of(1), dims: [1] }]; },
+    async decode() {
+      const masks = new Float32Array(3 * plane).fill(-5);
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 16; x++) masks[plane + y * MASK + x] = 5;
+      for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) masks[2 * plane + y * MASK + x] = 5;
+      return { iou: Float32Array.of(0.1, 0.9, 0.7), masks, maskSize: MASK };
+    } }; } };
+  const { spawn } = inProcess(two);
+  const service = shapeService({ modelDir: async () => '/m', cacheDir: () => dir, model: MODEL, spawn });
+  await service.study('a', pixels(), W, H);
+  const shape = await service.shape('a', { box: [0, 0, W, H] });
+  assert.equal(shape.candidates.length, 2);
+  assert.equal(shape.candidates[0].mask_path, shape.mask_path);
+  assert.notEqual(shape.candidates[1].mask_path, shape.mask_path);
+  assert.deepEqual(shape.candidates.map(c => c.score), [0.9, 0.7]);
+  assert.equal(decodePng(await readFile(shape.candidates[1].mask_path)).width, shape.candidates[1].bounds[2]);
+  const later = shapeService({ modelDir: async () => '/m', cacheDir: () => dir, model: MODEL, spawn: () => { throw new Error('no worker for a cached shape'); } });
+  const cached = await later.shape('a', { box: [0, 0, W, H] });
+  assert.equal(cached.cached, true);
+  assert.deepEqual(cached.candidates, shape.candidates);
+  await service.close(); await later.close();
+});
+
+test('a cache entry from before candidates were kept is a miss: the model is asked again and the candidates come back', async t => {
+  const dir = await folder(t), runtime = fakeRuntime();
+  const { spawn } = inProcess(runtime);
+  const first = shapeService({ modelDir: async () => '/m', cacheDir: () => dir, model: MODEL, spawn });
+  await first.study('a', pixels(), W, H);
+  const made = await first.shape('a', { box: [100, 60, 312, 140] });
+  const jsonFile = (await readdir(dir)).find(name => name.endsWith('.json'));
+  const old = JSON.parse(await readFile(join(dir, jsonFile), 'utf8')); delete old.candidates;      // as an older companion wrote it
+  await writeFile(join(dir, jsonFile), JSON.stringify(old));
+  const decodes = runtime.counts.decode;
+  const again = await first.shape('a', { box: [100, 60, 312, 140] });
+  assert.equal(again.cached, false); assert.equal(runtime.counts.decode, decodes + 1);
+  assert.ok(Array.isArray(again.candidates)); assert.deepEqual(again.bounds, made.bounds);
+  await first.close();
 });
