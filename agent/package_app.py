@@ -25,6 +25,10 @@ The logic that has to be right is in plain functions (macho_load_commands, check
 merge_first_run_defaults, ...) so that tests run them on a small fake bundle.
 """
 import argparse
+import base64
+import csv
+import hashlib
+import io
 import concurrent.futures
 import datetime
 import json
@@ -811,6 +815,7 @@ class Packager:
         target = plugin / '_vendor' / tag
         if self.packages is not None:
             self.copy_tree(self.packages, target, ignore=shutil.ignore_patterns('bin', '__pycache__'))
+            normalise_wheel_metadata(target)
             return
         python = self.python_version()
         requirements = ROOT / 'creative-agent' / 'krita-mcp' / 'krita-plugin' / 'python-packages.txt'
@@ -819,6 +824,7 @@ class Packager:
         run(['uv', 'pip', 'install', '--quiet', '--target', target, '--python-version', python, '--python-platform', uv_platform,
              '--only-binary', ':all:', '-r', requirements])
         shutil.rmtree(target / 'bin', ignore_errors=True)
+        normalise_wheel_metadata(target)
 
     def python_version(self):
         versions = sorted((p.name for p in (self.frameworks / 'Python.framework' / 'Versions').glob('3.*')),
@@ -1615,6 +1621,48 @@ def size_report(bundle):
 # ---------------------------------------------------------------------------------------------- what is written inside the files
 
 GENERIC_MARKS = ('/_install', '/_build')
+
+
+def normalise_wheel_metadata(target):
+    """Remove upstream CI roots before imports, signing and the unchanged path audit.
+
+    Some wheels were built under the same home as GitHub's macOS runner.
+    Preserve CycloneDX identifiers and links consistently. Replace files rather
+    than writing through links to the wheel cache. Update installed RECORDs.
+    """
+    for package, project in (('numpy', 'numpy-release'), ('cryptography', 'cryptography'),
+                             ('pydantic_core', 'pydantic'), ('jiter', 'jiter')):
+        for dist in target.glob(package + '-*.dist-info'):
+            files = [target / 'numpy/__config__.py'] if package == 'numpy' else dist.glob('sboms/*.cyclonedx.json')
+            changed = {}
+            prefix = ('/Users/runner/work/' + project + '/').encode()
+            for path in files:
+                if not path.is_file():
+                    continue
+                data = path.read_bytes()
+                if prefix not in data:
+                    continue
+                data = data.replace(prefix, b'/build/' + project.encode() + b'/')
+                if path.suffix == '.json':
+                    json.loads(data)
+                path.unlink()
+                path.write_bytes(data)
+                changed[path.relative_to(target).as_posix()] = data
+                if package == 'numpy':
+                    for cache in (path.parent / '__pycache__').glob('__config__.*.pyc'):
+                        cache.unlink()
+            record = dist / 'RECORD'
+            if changed and record.is_file():
+                out = io.StringIO()
+                writer = csv.writer(out)
+                for row in csv.reader(io.StringIO(record.read_text())):
+                    if row[0] in changed:
+                        data = changed[row[0]]
+                        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')
+                        row = [row[0], 'sha256=' + digest, str(len(data))]
+                    writer.writerow(row)
+                record.unlink()
+                record.write_text(out.getvalue())
 
 
 def reference_marks(extra=()):

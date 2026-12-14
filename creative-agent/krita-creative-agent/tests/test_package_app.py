@@ -1569,6 +1569,31 @@ class OutputFolderTests(unittest.TestCase):
         self.assertTrue(package_app.safe_to_replace(bundle))
 
 
+class WheelMetadataTests(unittest.TestCase):
+    def test_upstream_runner_metadata_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            dist = root / 'jiter-1.dist-info'
+            (dist / 'sboms').mkdir(parents=True)
+            bom = dist / 'sboms/jiter.cyclonedx.json'
+            bom.write_text('{"ref":"file:///Users/runner/work/jiter/jiter","local":"/Users/runner/work/toska/toska"}')
+            record = dist / 'RECORD'
+            record.write_text('jiter-1.dist-info/sboms/jiter.cyclonedx.json,sha256=old,3\n')
+            (root / 'numpy-1.dist-info').mkdir()
+            (root / 'numpy/__pycache__').mkdir(parents=True)
+            config = root / 'numpy/__config__.py'
+            config.write_text('root="/Users/runner/work/numpy-release/numpy-release"')
+            cache = root / 'numpy/__pycache__/__config__.cpython-313.pyc'
+            cache.write_bytes(b'old')
+            package_app.normalise_wheel_metadata(root)
+            self.assertFalse(cache.exists())
+            self.assertNotIn('/Users/runner', config.read_text())
+            self.assertIn('file:///build/jiter/jiter', bom.read_text())
+            self.assertIn('/Users/runner/work/toska/toska', bom.read_text())
+            self.assertNotIn('sha256=old', record.read_text())
+            self.assertTrue(record.read_text().strip().endswith(',' + str(bom.stat().st_size)))
+
+
 @unittest.skipUnless(HAVE_CC, 'needs macOS and a C compiler')
 class ReferenceScanTests(unittest.TestCase):
     HOME = '/Users/someone'
