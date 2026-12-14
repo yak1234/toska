@@ -6023,6 +6023,7 @@ test('a reference painting starts once and records five independently kept stage
   await h.runtime.prompt('Paint this reference.');
   assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
   assert.equal(called.size,0);
+  h.runtime.lunaMode=()=>"guide";
   h.runtime.checkPaintingCompletion=async()=>({status:'visible'});
   await h.runtime.prompt('',{start_plan:true});
   const g=h.runtime.goal;
@@ -6053,6 +6054,7 @@ test('an invisible stage pauses the approved plan before the next move',{timeout
   await h.runtime.prompt('Paint this reference.');
   assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
   assert.equal(called.size,0);
+  h.runtime.lunaMode=()=>"guide";
   h.runtime.checkPaintingCompletion=async()=>({status:'insufficient'});
   await h.runtime.prompt('',{start_plan:true});
   const g=h.runtime.goal;
@@ -6098,4 +6100,17 @@ test('native close-ups reach painter and Luna, stale baselines never earn comple
   assert.equal(stale.status,'unknown');
   assert.equal(review,null);
  }finally{await h.close();}
+});
+
+test('a combined folder reference accepts a single five-stage plan',{timeout:30000},async()=>{
+ const root=await projectFolder(['01-sky']);
+ const h=await harness(()=>({content:'Ready.'}));
+ try{
+  await h.runtime.openFolder({path:root});
+  await h.start('agent','Paint this scene in five stages using the project folder.');
+  assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
+  assert.equal(h.runtime.goal.folder_plan_root,h.runtime.study.folder.root);
+  assert.equal(h.runtime.goal.approved_revision,null);
+  assert.equal(h.runtime.goal.moves?.length??0,0);
+ }finally{await h.close();await rm(root,{recursive:true,force:true});}
 });

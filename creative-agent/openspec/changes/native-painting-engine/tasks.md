@@ -5,7 +5,7 @@
 - [x] 1.4 Supply whole and native-scale evidence.
 - [x] 1.5 Choose stroke recipes by material.
 - [x] 1.6 Relight a bounded region reversibly.
-- [ ] 1.7 Integrate two alternatives, native composition and allowance-bound fallback.
+- [x] 1.7 Integrate two alternatives, native composition and allowance-bound fallback.
 - [x] 1.8 Check visible change before advancing in Guide.
 - [x] 1.9 Persist visual stage history with the project.
 - [x] 1.10 Keep named layers through native transactions.

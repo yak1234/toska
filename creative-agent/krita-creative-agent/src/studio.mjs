@@ -4656,6 +4656,14 @@ export class StudioRuntime extends PaintingRuntime {
       if (command.start_plan && this.goal.target_needs_review) throw new Error('The canvas changed since this plan was made. Review or regenerate the plan before painting.');
       const moveKind = skillCommand(text)?.move_kind ?? (command.move_kind === 'guides' ? 'guides' : undefined);
       if (this.mode === 'agent' && await previewTurn(this,{text,command,answered,moveKind,images})) return;
+      if (this.folderPlanning() && !command.start_plan && !answered && !moveKind && !this.goal.brief &&
+          this.folderIndex.goal && !this.layoutFolder() && !this.goal.paint_only_here &&
+          (requestsStudy(text) || requestsReferencePainting(text))) {
+        this.proposeStudy(text);
+        await this.persist(); this.publish();
+        this.setActivity('idle','Five stages ready. Review the folder plan and press Start painting.');
+        return;
+      }
       // A project folder's plan is approved before anything paints: Start painting approves it, anything else revises it.
       if (this.mode === 'agent' && this.folderPlanning() && !this.folderPlanApproved()) {
         if (command.start_plan && !command.keep_follow && this.goal.brief && this.goal.folder_plan_root === this.study.folder.root) { this.goal.approved_revision = this.goal.revision; this.goal.done_steps ??= []; }
