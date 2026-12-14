@@ -183,3 +183,22 @@ test('parts at actual pixels are sent only as a pair, new ground beside painting
  await newGroundCheck({client:alone,crop,scale:.3,tiles:{fresh:[t1],painting:[t1]}});
  assert.equal(alone.requests[0].parts.length,2,'no painting: the crop alone');
 });
+
+// Artist intent (unified asset painting, task 4).
+test('passCheck and moveCheck lead the request with the artist intent, trimmed and capped at 300 characters',async()=>{
+ const pass=client(()=>nouls({})), move=client(()=>({answers:{...nouls({}).answers,texture_over_forms:{type:'noul',noul:.01},any_feature:{type:'noul',noul:.01}}}));
+ await passCheck({client:pass,before,after,intent:'  Replace the convertible from the vintage study  '});
+ await moveCheck({client:move,before,after,features:[],facts:'MEASURED FACTS: x.',intent:'Add Ottoman soldiers along the left dock'});
+ assert.equal(pass.requests[0].parts[0],'ARTIST REQUESTED CHANGE (intentional — do not flag as accidental damage or removal): Replace the convertible from the vintage study');
+ assert.equal(pass.requests[0].parts.length,5);
+ assert.match(move.requests[0].parts[0],/ARTIST REQUESTED CHANGE .*Add Ottoman soldiers along the left dock$/);
+ assert.equal(move.requests[0].parts[1],'MEASURED FACTS: x.');
+ await passCheck({client:pass,before,after,intent:'x'.repeat(500)});
+ assert.equal(pass.requests[1].parts[0].split(': ').slice(1).join(': ').length,300);
+});
+test('without intent (undefined, empty or blank) the request has no extra part',async()=>{
+ const c=client(()=>nouls({})), m=client(()=>({answers:{...nouls({}).answers,texture_over_forms:{type:'noul',noul:.01},any_feature:{type:'noul',noul:.01}}}));
+ for (const intent of [undefined,'','  \n ',null]) { await passCheck({client:c,before,after,intent}); await moveCheck({client:m,before,after,features:[],intent}); }
+ for (const r of c.requests) assert.deepEqual(r.parts,['BEFORE (canvas before this paint pass):',before,'AFTER (canvas after this paint pass):',after]);
+ for (const r of m.requests) assert.deepEqual(r.parts,['BEFORE (canvas before this painting batch):',before,'AFTER (canvas after this painting batch):',after]);
+});

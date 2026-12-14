@@ -1,5 +1,5 @@
 {
- "version": 1,
+ "version": 2,
  "pass": {
   "threshold": 0.7,
   "severe_threshold": 0.9,
@@ -24,7 +24,7 @@
    },
    "flat_block": {
     "label": "flat block",
-    "instructions": "Does AFTER show a flat, rectangular block of nearly uniform or speckled colour that does not belong to the painted forms, that is not present in BEFORE?",
+    "instructions": "Does AFTER show a flat, rectangular block of nearly uniform or speckled colour that does not belong to the painted forms, that is not present in BEFORE? If the artist asked for a change, count only what is unintended, not part of the artist's requested change.",
     "criteria": {
      "true": "AFTER has a new rectangular flat or noisy patch.",
      "false": "No new rectangular patch."
@@ -52,7 +52,7 @@
    },
    "hard_graphic": {
     "label": "hard graphic look",
-    "instructions": "Does AFTER replace painted, blended transitions with a hard, flat, poster-like or vector-like look that is not present in BEFORE?",
+    "instructions": "Does AFTER replace painted, blended transitions with a hard, flat, poster-like or vector-like look that is not present in BEFORE? If the artist asked for a change, count only what is unintended, not part of the artist's requested change.",
     "criteria": {
      "true": "AFTER newly looks graphic: hard flat shapes, cut-out edges, ribbon-like strokes.",
      "false": "No new graphic flattening."
@@ -118,7 +118,7 @@
   },
   "feature": {
    "label": "{feature} covered",
-   "instructions": "Is the {feature} that BEFORE shows as visible in AFTER as in BEFORE? Answer true only if BEFORE shows it and AFTER covers, removes or hides it. If BEFORE does not show it, answer false.",
+   "instructions": "Is the {feature} that BEFORE shows as visible in AFTER as in BEFORE? Answer true only if BEFORE shows it and AFTER covers, removes or hides it unintentionally. If BEFORE does not show it, or the loss is part of the artist's requested change, answer false.",
    "criteria": {
     "true": "AFTER covered or removed the {feature} BEFORE showed.",
     "false": "The {feature} is as visible as before, or BEFORE did not show it."
@@ -126,7 +126,7 @@
   },
   "any_feature": {
    "label": "an object covered",
-   "instructions": "Did a distinct object BEFORE shows (a moon, figure, light source, building top) disappear or get covered in AFTER?",
+   "instructions": "Did a distinct object BEFORE shows (a moon, figure, light source, building top) disappear or get covered in AFTER, unintended and not part of the artist's requested change?",
    "criteria": {
     "true": "A distinct object from BEFORE is gone or covered in AFTER.",
     "false": "Every distinct object from BEFORE is still visible."

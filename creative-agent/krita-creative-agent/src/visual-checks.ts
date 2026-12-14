@@ -65,13 +65,20 @@ export function artifactFindings({probabilities={},established=null}:Partial<Art
   .map(([id,p])=>({type:id,label:failures[id].label,probability:p,severe:!!failures[id].severe && p>=severe_threshold && settled}));
 }
 
+/** The artist's requested change as a leading part, or none: trimmed, capped at 300 characters, blank means no intent. */
+export const MAX_INTENT=300;
+const intentParts=(intent?:string):DecisionPart[]=>{
+ const text=typeof intent==='string' ? intent.trim().slice(0,MAX_INTENT).trim() : '';
+ return text ? ['ARTIST REQUESTED CHANGE (intentional \u2014 do not flag as accidental damage or removal): '+text] : [];
+};
+
 // Did this pass introduce a recorded failure type? One request for all types,
 // a second only to locate what was flagged, so a clean pass costs one call.
-export async function passCheck({client,before,after,signal,threshold=QUESTIONS.pass.threshold,reference=false}:
- {client:DecisionMaker; before:DecisionPart; after:DecisionPart; signal?:AbortSignal; threshold?:number; reference?:boolean}):Promise<PassCheckResult> {
+export async function passCheck({client,before,after,signal,threshold=QUESTIONS.pass.threshold,reference=false,intent}:
+ {client:DecisionMaker; before:DecisionPart; after:DecisionPart; signal?:AbortSignal; threshold?:number; reference?:boolean; intent?:string}):Promise<PassCheckResult> {
  const failures=QUESTIONS.pass.failures;
  const first=await client.decide({signal,purpose:'detect-pass-failures',questions:artifactQuestions({reference}),
-  parts:['BEFORE (canvas before this paint pass):',before,'AFTER (canvas after this paint pass):',after]});
+  parts:[...intentParts(intent),'BEFORE (canvas before this paint pass):',before,'AFTER (canvas after this paint pass):',after]});
  if(first.fallback)return {fallback:first.fallback,elapsed_ms:first.elapsed_ms};
  const answered=artifactAnswers(first.answers,{reference});
  if(!answered)return {fallback:'service_or_response_error',elapsed_ms:first.elapsed_ms};
@@ -103,8 +110,8 @@ export const MAX_FEATURES=4;
 // forms BEFORE showed, plus each named focal feature (protected areas, kept or proposed) still as visible as BEFORE.
 // A feature BEFORE did not show is never "lost": the question compares with BEFORE.
 // facts (blank-canvas.ts factsText): what was measured empty before the batch, told first when part of it is new ground.
-export async function moveCheck({client,before,after,features,signal,facts}:
- {client:DecisionMaker; before:DecisionPart; after:DecisionPart; features:string[]; signal?:AbortSignal; facts?:string}):Promise<MoveCheckResult> {
+export async function moveCheck({client,before,after,features,signal,facts,intent}:
+ {client:DecisionMaker; before:DecisionPart; after:DecisionPart; features:string[]; signal?:AbortSignal; facts?:string; intent?:string}):Promise<MoveCheckResult> {
  const move=QUESTIONS.move;
  const names=[...new Set(features.map(f=>String(f).trim().slice(0,60)).filter(Boolean))].slice(0,MAX_FEATURES);
  const fill=(t:string,feature:string)=>t.replaceAll('{feature}',feature);
@@ -113,7 +120,7 @@ export async function moveCheck({client,before,after,features,signal,facts}:
  const questions:Questions={...artifactQuestions(),texture_over_forms:noul(move.texture_over_forms),
   ...(names.length ? Object.fromEntries(names.map((name,i)=>['feature_'+i,featureQuestion(name)])) : {any_feature:noul(move.any_feature)})};
  const first=await client.decide({signal,purpose:'detect-move-failures',questions,
-  parts:[...(facts ? [facts] : []),'BEFORE (canvas before this painting batch):',before,'AFTER (canvas after this painting batch):',after]});
+  parts:[...intentParts(intent),...(facts ? [facts] : []),'BEFORE (canvas before this painting batch):',before,'AFTER (canvas after this painting batch):',after]});
  if(first.fallback)return {fallback:first.fallback,elapsed_ms:first.elapsed_ms};
  const answered=artifactAnswers(first.answers);
  const texture=probability(first.answers?.texture_over_forms);
