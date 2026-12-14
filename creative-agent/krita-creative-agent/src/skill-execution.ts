@@ -47,11 +47,16 @@ export function techniqueFor(s:Skills) {
 export function finishSkills(s:Skills,status:string,blocked:boolean,techniqueProbability?:number) {
  return {...s,visually_verified:status==='visible' && !blocked && (techniqueProbability ?? 0)>=.8 && techniqueFor(s) ? [...s.applied] : []};
 }
+const dots=/\b(?:pointillis(?:m|t|tic)|stippl(?:e|ing|ed)|dots)\b/i;
+export function dotGuidance(request:string) {
+ if(!dots.test(request) || !surfaceDefault(request))return '';
+ return 'For dotted surfaces, share one stroke budget across all colors. Unless the artist specifies density, start with roughly one dot per square of twice the brush diameter on the painted area (area / (2 × diameter)²). Use length [1,1] and a round tip. Inspect the first pass at full view and close up before adding dots only where needed. Preserve local values and silhouettes.';
+}
 export function surfaceDefault(request:string) {
  request=request.replace(/without (?:a )?plan(?: or external image generation)?/gi,'');
  if(/\b(?:only by hand|hand[- ](?:painted|drawn)|manual(?:ly)?|without|avoid|do not|don['’]t|no recipes?|tiny|small|fine detail)\b/i.test(request))return false;
  return /\b(?:broad(?:er)?|large|whole|entire|quarter|background|foreground|across|expanse|surface)\b/i.test(request)
-    && /\b(?:brushwork|strokes?|texture|bristles|ripples|hatching|grain)\b/i.test(request);
+    && (dots.test(request) || /\b(?:brushwork|strokes?|texture|bristles|ripples|(?:cross[- ]?)?hatch(?:ing| marks?)|grain)\b/i.test(request));
 }
 type Call={tool:string;args?:{actions?:{tool:string}[]}};
 export function recipeCapInput(call:Call,approvedBrushwork:boolean) {

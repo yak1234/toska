@@ -40,7 +40,7 @@ import { readPolicy } from './effects/policy.ts';
 import { effectBuilder, workerBrief, MOST_YAML } from './effects/build.ts';
 import { loadEffects, resetEffects } from './effects/library.ts';
 import { assessCompletion } from './painting-completion.ts';
-import { stageSkills, beginSkills, openedSkill, appliedTool, finishSkills, techniqueFor, surfaceDefault, recipeCapInput } from './skill-execution.ts';
+import { stageSkills, beginSkills, openedSkill, appliedTool, finishSkills, techniqueFor, dotGuidance, surfaceDefault, recipeCapInput } from './skill-execution.ts';
 import { expandSkillCommand, skillsEvent, skillBody, listSkills } from './skills.mjs';
 import { containedFile, imageContent, imageInfo } from './files.mjs';
 import { CONSTRUCTION_REVIEW_INSTRUCTIONS, PAINTING_INSTRUCTIONS, TEACHER_INSTRUCTIONS, lessonFrom } from './prompt.mjs';
@@ -5301,6 +5301,8 @@ export class StudioRuntime extends PaintingRuntime {
         injected.push(stageSkill);
       }
       if (suggestRepaint) skillNote += '\nRecommended skill for the surface pass: repaint-area.\n';
+      const dotNote = move.prefer_recipe && dotGuidance(move.intent ?? move.request);
+      if (dotNote) skillNote += '\n'+dotNote+'\n';
       if (move.prefer_recipe) skillNote += '\nPrefer paint_recipe for broad surfaces, one bounded recipe per material. Sample local colors, protect edges, and use typed strokes for small details. Follow the artist’s explicit method and all tool restrictions.\n';
       move.skill_execution = beginSkills(recommended,injected);
       const before = this.lunaMode()==='off' || guidesOnly || canvas.region ? null :

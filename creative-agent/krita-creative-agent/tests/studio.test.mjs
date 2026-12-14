@@ -5785,8 +5785,9 @@ test('a broad surface gets procedural guidance and Luna can flag a faint result 
   h.runtime.lunaClient=fakeLuna(r=>r.purpose==='painting-completion'?{answers:{visible:{type:'noul',noul:.08}}}:{fallback:'refused'});
   await h.runtime.setExecutionSettings({routing:'guide'});
   await h.runtime.setMode('agent');
-  await h.runtime.prompt('Give the entire canvas broader brushwork.');
+  await h.runtime.prompt('Reinterpret the entire painting as a pointillist painting. Use distinct dots of contrasting color.');
   const move=h.runtime.goal.moves.at(-1);
+  assert.match(prompt,/share one stroke budget across all colors/);
   assert.match(prompt,/Prefer paint_recipe/);
   assert.equal(move.completion.status,'insufficient');
   assert.match(move.needs_artist,/visible/);

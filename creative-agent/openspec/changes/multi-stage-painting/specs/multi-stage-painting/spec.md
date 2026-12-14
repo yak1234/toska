@@ -57,6 +57,11 @@ Toska SHALL supply the matching guide for the current study step and prefer boun
 - **THEN** the painter receives the material guide and a preference for native stroke recipes
 - **AND** generated strokes are permitted while any typed strokes in the same batch retain their normal limits
 
+#### Scenario: Pointillism across a large surface
+- **WHEN** an artist requests broad pointillist work without restricting the method
+- **THEN** the painter receives a shared initial dot budget across colors based on area and brush size
+- **AND** guidance calls for inspecting the first pass before increasing density and respecting the artist’s requested density
+
 ### Requirement: Skill execution evidence
 Toska SHALL distinguish recommendations, host injection, successful skill reads, matching paint operations and visual verification in saved Agent moves and in Langfuse when tracing is enabled.
 

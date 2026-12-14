@@ -55,3 +55,10 @@ test('reference refinement tools are recognized even when a fresh transfer is un
  assert.deepEqual(s.applied,['reference-transfer']);
  assert.equal(s.evidence.length,2);
 });
+
+test('broad dot work and carved hatches get recipes without overriding detail or method constraints',()=>{
+ for(const s of ['Reinterpret the entire painting as a pointillist painting.', 'Stipple the whole background', 'Use carved hatch marks across the canvas', 'Cover the background with contrasting dots'])
+   assert.equal(surfaceDefault(s),true,s);
+ for(const s of ['Paint dots in the tiny highlight','Place two dots on the nose','Use manual stippling across the background','Keep the entire subject recognizable in a watercolor'])
+   assert.equal(surfaceDefault(s),false,s);
+});
