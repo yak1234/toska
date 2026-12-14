@@ -1,3 +1,4 @@
+import { activeBands, directionSnapshot } from './direction-tracing.mjs';
 import { MODES as modes, isPaintingMode } from './modes.mjs';
 import {LunaRouter, routingState, contextIdentity, routingAdvice} from './routing.mjs';
 import { DecisionService } from './decisions/service.ts';
@@ -97,7 +98,7 @@ import { geometryViolations } from './geometry-locks.ts';
 import { reviewDirection } from './review-weights.ts';
 import { undoable, adviceNote, kindOf } from './check-policy.ts';
 import { startExperiment, countCall, addPasses, deferred, checkpointQuestions, checkpointVerdict, refine as refineExperiment, failedObjective } from './experiment-policy.ts';
-import { PURPOSES, ROLES, isPictureReference, reconstructionDefault, flawGuidance, moveBands, likenessChannels, brushworkCompared, textureCompared } from './reference-policy.ts';
+import { PURPOSES, ROLES, isPictureReference, reconstructionDefault, flawGuidance, likenessChannels, brushworkCompared, textureCompared } from './reference-policy.ts';
 const cleanRoles = roles => Array.isArray(roles) ? [...new Set(roles.filter(r => ROLES.includes(r)))] : [];
 
 /** A Find it failure for the diagnostics: the message as the panel showed it, and the FindError's code. */
@@ -970,15 +971,23 @@ export class StudioRuntime extends PaintingRuntime {
     this.diagnostics?.record({type:'langfuse_session',session_id:this.study.id});
   }
   // Langfuse context for the current chat: its study id is the Langfuse session.
+  traceDirection(move=this.currentMove) {
+    try {
+      return directionSnapshot(this.study,this.goal,move,this.executionSettings,this.lunaMode(),this.directionPresets);
+    } catch { return undefined; } // Telemetry must not block a decision.
+  }
   traceInfo(role) {
+    const creative_direction=this.traceDirection?.();
+
     const goal=this.goal, step=goal?.brief?.steps?.[goal.current_step];
     // A plan turn on the painter session is the planner's (plan-from-request goal 4): its own trace and generation names.
     const planner=role==='painter' && this.planningWith ? this.planningWith : null;
     const traceName=planner ? 'plan-folder' : {painter:{agent:'paint-goal',plan:'plan-painting',ask:'answer-artist'}[this.mode] ?? 'answer-artist',reviewer:'review-canvas',preparation:'prepare-batch'}[role];
     return {traceName,sessionId:this.study?.id,tags:[planner ? 'planner' : role,'mode:'+this.mode,...traceTags()],...(planner ? {generationName:'plan-steps'} : {}),
-      ids:{study_id:this.study?.id,goal_revision:goal?.revision,plan_step:goal?(goal.current_step+1)+'/'+(goal.brief?.steps?.length ?? 0):null,goal_status:goal?.status,
+      ids:{...(creative_direction ? {direction_preset:creative_direction.preset ?? 'legacy',likeness_policy:creative_direction.likeness_policy,likeness_channels:creative_direction.likeness_channels} : {}),
+        study_id:this.study?.id,goal_revision:goal?.revision,plan_step:goal?(goal.current_step+1)+'/'+(goal.brief?.steps?.length ?? 0):null,goal_status:goal?.status,
         provider:planner?.provider ?? this.study?.provider,model:planner?.id ?? this.study?.model},
-      metadata:{study_name:this.study?.name,objective:goal?.brief?.objective,plan_step:step,luna_mode:this.lunaMode?.()}};
+      metadata:{creative_direction,study_name:this.study?.name,objective:goal?.brief?.objective,plan_step:step,luna_mode:this.lunaMode?.()}};
   }
   traceSession(session,role) {
     const generationName={painter:'choose-next-action',reviewer:'judge-canvas',preparation:'propose-batch'}[role];
@@ -1044,7 +1053,7 @@ export class StudioRuntime extends PaintingRuntime {
       decision=parsePace(result,ask);
       if (this.tracing && !decision.fallback) this.tracing.recordDecision({decision_id:decisionId(this.study.id,'route','pace',goal.passes,goal.revision),kind:'route',
         state:{plan_step:steps[step]?.title,step_index:step,actions_since_review:actionsSinceReview,last_review:lastReview ?? null},questions,images:[`data:${canvas.mimeType};base64,${canvas.data}`],
-        answers:result.answers,answered_by:'luna'},{sessionId:this.study.id,metadata:{source:'pacing'}}).catch(()=>{});
+        answers:result.answers,answered_by:'luna'},{sessionId:this.study.id,metadata:{source:'pacing',creative_direction:this.traceDirection()}}).catch(()=>{});
     } catch { decision={fallback:'service_or_response_error'}; }
     const mistakes=foundMistakes(decision);
     if (ask.mistakes) this.diagnostics?.record({type:'visual_check',mode:'guide',pass_id:call.id,elapsed_ms:result?.elapsed_ms,
@@ -1784,11 +1793,7 @@ export class StudioRuntime extends PaintingRuntime {
   /** The bands the current move works under (reference-policy.ts moveBands): its element's, overrides inherited, else the
    * chat's; null for a chat without a creative direction (everything as before). */
   moveBands(move = this.currentMove) {
-    const element = move?.element ?? move?.direction_target ?? null;
-    const bands = moveBands(this.study?.creative_direction, element ? {id:String(element)} : null);
-    // The latest explicit request wins (brief §2): aspects the artist's messages opened are painted freely for now.
-    if (bands) for (const aspect of this.goal?.open_aspects ?? []) if (bands[aspect] && ['adapt','preserve','strict'].includes(bands[aspect])) bands[aspect] = 'reinterpret';
-    return bands;
+    return activeBands(this.study,this.goal,move);
   }
   /** The artist's typed message decides whether a change from the reference is allowed (goal-likeness.ts). A departure holds
    * until a later message points back to the reference; the phrases decide first, then Luna (any language); with Luna off
@@ -1924,8 +1929,21 @@ export class StudioRuntime extends PaintingRuntime {
     }
     return {grid:cache.get(key)};
   }
+  // These are host outcomes, separate from a model's predictions and from an artist's verdict.
+  traceOutcome(name,entry) {
+    if (!this.tracing || !this.study?.id) return;
+    try {
+      const move=this.currentMove?.number===entry.move ? this.currentMove : this.goal?.moves?.find(m=>m.number===entry.move);
+      const {status,by,whole,area,worse,exempt,partial}=entry;
+      this.tracing.start(null,name,{
+        metadata:{creative_direction:this.traceDirection(move ?? null),move:entry.move,call_id:entry.call_id},
+        output:{status,by,whole,area,worse,exempt,partial,luna_verdict:entry.luna?.verdict,findings:entry.findings?.map(f=>f.type)},
+      },{asType:'event'},{traceName:name,sessionId:this.study.id,version:this.tracing.release,tags:['painting-outcome',...traceTags()]});
+    } catch { /* A tracing failure must never affect the painting. */ }
+  }
   /** One batch's goal likeness into the move: {batches, before, after, undone, kept_worse} and the card's line. */
   recordLikeness(entry) {
+    this.traceOutcome?.('goal-likeness-outcome',entry);
     this.diagnostics?.record({type:'goal_likeness',...entry});
     const move=(this.goal?.moves ?? []).find(m=>m.number===entry.move);
     if (!move || entry.status==='fallback') return;
@@ -1949,6 +1967,7 @@ export class StudioRuntime extends PaintingRuntime {
   recordMoveReview(verdict) {
     if (verdict.scope && verdict.scope!==this.study) return;     // made in another chat, which has moved on
     const {scope,...entry}=verdict; verdict=entry;
+    this.traceOutcome?.('luna-review-outcome',entry);
     const move=(this.goal?.moves ?? []).find(m=>m.number===verdict.move);
     this.diagnostics?.record({type:'move_review',mode:this.lunaMode(),...verdict});
     if (verdict.findings.length) this.emit({type:'visual_check',mode:this.lunaMode(),pass_id:verdict.call_id,findings:verdict.findings});

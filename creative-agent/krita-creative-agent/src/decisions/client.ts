@@ -38,14 +38,17 @@ export class DecisionClient implements DecisionMaker {
     if (!this.tracing || !this.connected) return this.request(request);
     const { parts = [], questions, purpose = 'decide' } = request, info = this.context();
     const model = this.endpoint.id + ':' + this.model;
+    // Langfuse only. Keep decision inputs unchanged and avoid carrying unrelated studio metadata.
+    const metadata = { purpose, endpoint: this.endpoint.id, question_ids: Object.keys(questions ?? {}),
+      ...(info.metadata?.creative_direction ? { creative_direction: info.metadata.creative_direction } : {}) };
     return this.tracing.observeGeneration('decision-' + purpose, { model, sessionId: info.sessionId, tags: ['decision', this.endpoint.id, ...(info.tags ?? [])],
       // The parts as request() sends them: empty ones dropped, an image without a type as a PNG.
       input: { state: present(parts).map(p => typeof p === 'string' && !p.startsWith('data:') ? p : { type: 'image_url', image_url: { url: imagePart(p) } }), questions },
-      metadata: { purpose, endpoint: this.endpoint.id, question_ids: Object.keys(questions ?? {}) } },
+      metadata },
       () => this.request(request),
       result => ({ output: result.answers ?? { fallback: result.fallback },
         usageDetails: result.usage && { input: result.usage.input_tokens, output: result.usage.output_tokens },
-        costDetails: result.usage && { total: result.usage.cost }, metadata: { elapsed_ms: result.elapsed_ms },
+        costDetails: result.usage && { total: result.usage.cost }, metadata: { ...metadata, elapsed_ms: result.elapsed_ms },
         ...(result.fallback ? { level: 'WARNING', statusMessage: result.fallback } : {}) }));
   }
   async request({ parts, questions, signal }: DecisionRequest): Promise<DecisionResult> {

@@ -246,3 +246,9 @@ Artwork and image bytes are excluded; credential fields, common API-key patterns
 ## License
 
 GPL-3.0-or-later (see [LICENSE](LICENSE)), like Krita and its plugin (`krita-mcp`).
+
+### Creative direction in Langfuse
+
+Use expanded observation metadata when exporting. The painter and reviewer roots, decision generations and pacing events carry `creative_direction`. The `values` object contains the nine global sliders. `target_values` applies element overrides. `bands` also reflects aspects opened by the artist's latest instructions. A missing legacy direction has null values. Filter on `direction_preset`, `likeness_channels` and `likeness_policy` on the generation or session's agent trace.
+
+Join `goal-likeness-outcome` and `luna-review-outcome` by session, move and tool call ID. These events capture host decisions. Only explicit artist feedback counts as an artist verdict. Eligibility for automatic undo depends on the active review mode, exemptions and available undo budget. The artistic eligibility flag for a covered feature concerns unnamed features only.
