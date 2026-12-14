@@ -139,7 +139,7 @@ export function modelResultText(result, {compactLayers=false,focusLayerIds=[],li
 }
 // What a result over its limit always keeps (with its compact layers): what the painter needs to address the canvas.
 const KEPT=['status','error','error_code','layer_id','layer_count','top_level_layers','hidden_layers','layers_note','layers_truncated',
-  'revision','width','height','image_width','image_height','scale','region','name','rendering_code','rendering_note'];
+  'inspection','revision','width','height','image_width','image_height','scale','region','name','rendering_code','rendering_note'];
 /** An observation's layers in the layer index's budget: each as id and name with only the flags that are set (depth,
  * hidden, locked, group); past the budget the top-level layers with counts; past that the newest top-level ones. */
 function compactLayerList(all) {
@@ -196,7 +196,10 @@ export function nativeExecute(runtime, operation) {
       signal?.throwIfAborted();
       if (runtime.faulted && !['observe','sample_colors'].includes(operation)) throw new Error('The last operation needs reconciliation. Observe, then end this study before making a new working copy.');
       try {
-        const result = await runtime.callNative(operation, params, id);
+        const observed = await runtime.callNative(operation, params, id);
+        // Unbound canvas snapshots can carry the preview without a document feature query.
+        const result = operation === 'observe' && params.inspect && !observed.inspection
+          ? {...observed, inspection:{status:'unavailable'}} : observed;
         // The capability manifest is the answer itself, not bookkeeping: it gets its own budget.
         const response = await resultContent(runtime, result, {compactLayers:operation!=='observe',
           focusLayerIds:[params.layer_id,params.source_layer_id], limit:operation==='capabilities' ? (params.full ? 40000 : 6000) : undefined});
@@ -239,7 +242,14 @@ export function paintingTools(runtime) {
   /** @type {import('@earendil-works/pi-coding-agent').ToolDefinition<any, any>[]} */
   const tools = [
     tool('observe_canvas', 'Looking at the painting',
-      'See the current canvas image, document dimensions and layer IDs. Canvas coordinates use width/height, not the resized preview. Inspect before deciding on a change. Optional region [x,y,width,height] returns actual-resolution material detail up to the view size on its long side (1568 px unless the Canvas view size setting or the model\'s measured size sets another); a larger region comes back shrunk, and scale in the result says by how much (1 = actual pixels).', object({region:Type.Optional(Type.Array(Type.Integer({minimum:0}),{minItems:4,maxItems:4}))}), 'observe'),
+      'See the current canvas image, document dimensions and layer IDs. Canvas coordinates use width/height, not the resized preview. Inspect before deciding on a change. Optional region [x,y,width,height] returns actual-resolution material detail up to the view size on its long side (1568 px unless the Canvas view size setting or the model\'s measured size sets another); a larger region comes back shrunk, and scale in the result says by how much (1 = actual pixels). In a bound painting session, inspect a document point for registered masks or a named feature for bounds, stored colour and adjacent or overlapping masks. Empty matches say nothing about unregistered subjects.',
+      object({
+        region:Type.Optional(Type.Array(Type.Integer({minimum:0}),{minItems:4,maxItems:4})),
+        inspect:Type.Optional(Type.Union([
+          object({point:Type.Array(Type.Integer({minimum:0}),{minItems:2,maxItems:2,description:'[x,y] in document pixels, even for a crop.'})}),
+          object({feature:Type.String({minLength:1,maxLength:256})}),
+        ])),
+      }), 'observe'),
     tool('sample_canvas_colors','Sampling canvas colors',
       'Sample the exact visible canvas colors at up to 16 document-pixel points. Use destination colors for texture and corrections; sampling does not paint. Returns colors, alpha and the sampled revision.',
       object({points:Type.Array(Type.Array(Type.Integer({minimum:0}),{minItems:2,maxItems:2}),{minItems:1,maxItems:16})}),'sample_colors'),

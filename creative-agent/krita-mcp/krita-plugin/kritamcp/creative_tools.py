@@ -586,9 +586,12 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             from .review_crops import guides_showing, review_crops_operation
             return review_crops_operation(doc, params, guides=guides_showing(self, doc, session))
         if operation == 'observe':
-            fields(params, ('region', 'guides'))
+            fields(params, ('region', 'guides', 'inspect'))
             # guides: false is the painting as Luna and the review judge it, without the agent's guide lines.
             observation = self._feature_observation(doc, self._creative_observe(doc, session, params.get('region'), **self._creative_guides_flag(params)))
+            if 'inspect' in params:
+                from .native_perception import inspect_masks
+                observation['inspection'] = inspect_masks(doc, params['inspect'])
             # Looks also list seams baked into the painting, found once a chat (on the whole canvas), as candidates for
             # the companion's Luna check (seams.py). Every look carries them: the studio looks before the painter does,
             # and a painter may only ever look at regions (run 15). The agent's own seams are select's open_edges.
