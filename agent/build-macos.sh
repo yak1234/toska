@@ -11,10 +11,12 @@
 set -euo pipefail
 ROOT=${0:A:h:h}
 cd "$ROOT"
-deps=0 tests=OFF
+deps=0 tests=OFF profile=KritaAgent
+identity=()
 for arg in "$@"; do
   case $arg in
     --deps) deps=1 ;;
+    --dev) profile=ToskaDev; identity=(-DKRITA_APP_SETTINGS_FOLDER=ToskaDev "-DKRITA_APP_DISPLAY_NAME=Toska Dev" -DKRITA_MACOS_BUNDLE_ID=local.toskadev) ;;
     --tests) tests=ON ;;
     *) echo "unknown option $arg" >&2; exit 2 ;;
   esac
@@ -48,8 +50,12 @@ STANDIN
   export PATH="$ROOT/_stand-ins:$PATH"
 fi
 
+if [[ -f _build/CMakeCache.txt ]] && ! grep -Fxq "KRITA_APP_SETTINGS_FOLDER:STRING=$profile" _build/CMakeCache.txt; then
+  echo "Different app identity in _build. Use a separate checkout for $profile." >&2
+  exit 2
+fi
 if [[ ! -f _build/build.ninja ]]; then
-  cmake -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=$tests -DHIDE_SAFE_ASSERTS=ON \
+  cmake "${identity[@]}" -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=$tests -DHIDE_SAFE_ASSERTS=ON \
     -DBUILD_WITH_QT6=ON -DALLOW_UNSTABLE=QT6 -DKRITA_ENABLE_PCH=OFF -DFOUNDATION_BUILD=ON \
     -DKRITA_BUILD_MACOS_INTEGRATION=OFF \
     -DCMAKE_INSTALL_PREFIX="$ROOT/_install" -DCMAKE_PREFIX_PATH="$ROOT/_install" \

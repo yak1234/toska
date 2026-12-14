@@ -33,6 +33,7 @@ class BridgePortTests(unittest.TestCase):
         self.write({'bridge_url': 'http://127.0.0.1:5690'})
         self.assertEqual(bridge_config.bridge_port(self.config, ''), 5690)
         self.assertEqual(bridge_config.bridge_port(self.config, 'KritaAgent'), 5690)
+        self.assertEqual(bridge_config.bridge_port(self.config, 'ToskaDev'), 5680)
 
     def test_an_unusable_config_falls_back_to_the_apps_default(self):
         for broken in ('not json', {'bridge_url': 'http://127.0.0.1'}, {'bridge_url': 'http://127.0.0.1:99999'},

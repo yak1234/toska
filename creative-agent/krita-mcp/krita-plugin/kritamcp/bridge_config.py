@@ -15,6 +15,8 @@ OWN_SETTINGS_PORT = 5679
 
 def bridge_port(config_path, organization=''):
     """The port named by `config_path`'s bridge_url, else the default for an app with this organization name."""
+    if organization == 'ToskaDev':
+        return 5680  # Never inherit the artist's port from a copied config.
     try:
         with open(config_path) as stream:
             port = urlparse(json.load(stream)['bridge_url']).port

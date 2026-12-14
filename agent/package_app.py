@@ -1874,6 +1874,16 @@ def check_everything(bundle, extra_marks=(), arch=None):
 
 
 def main(argv=None):
+    global PRODUCT_NAME, APP_NAME, BUNDLE_ID
+    previous = PRODUCT_NAME, APP_NAME, BUNDLE_ID
+    try:
+        return run_cli(argv)
+    finally:
+        PRODUCT_NAME, APP_NAME, BUNDLE_ID = previous
+
+
+def run_cli(argv):
+    global PRODUCT_NAME, APP_NAME, BUNDLE_ID
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
     pack = sub.add_parser('package')
@@ -1962,6 +1972,12 @@ def main(argv=None):
         print('no krita.app in %s/bin: build first (agent/build-macos.sh)' % install, file=sys.stderr)
         return 2
     source = Path(args.source) if args.source else install.parent
+    if settings_folder(install.parent) == 'ToskaDev' or settings_folder(source) == 'ToskaDev':
+        if (not args.no_feed or args.feed or settings_folder(install.parent) != 'ToskaDev'
+                or settings_folder(source) != 'ToskaDev'):
+            print('Toska Dev requires matching Dev build trees and --no-feed', file=sys.stderr)
+            return 2
+        PRODUCT_NAME, APP_NAME, BUNDLE_ID = 'Toska Dev', 'Toska Dev.app', 'local.toskadev'
     try:
         check_output_folder(args.out, install, source)
         Path(args.out).mkdir(parents=True, exist_ok=True)

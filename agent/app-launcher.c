@@ -547,6 +547,8 @@ static int set_bundle_environment(const char *contents, int print_only)
         printf("PYTHONNOUSERSITE=1\n");
     } else {
         setenv("PYTHONNOUSERSITE", "1", 1);
+        if (strcmp(SETTINGS_FOLDER, "ToskaDev") == 0)
+            setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
     }
     for (int i = 0; i < 4; ++i) {
         if (join(value, sizeof value, contents, "", suffixes[i]) != 0) {

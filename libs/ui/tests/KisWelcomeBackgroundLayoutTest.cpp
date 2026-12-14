@@ -102,8 +102,9 @@ void KisWelcomeBackgroundLayoutTest::testShippedPaintingDecodes()
 void KisWelcomeBackgroundLayoutTest::testOwnWelcomeOnlyInTheBuildNamedToska()
 {
     // KRITA_APP_OWN_WELCOME is computed by cmake/modules/KritaAppIdentity.cmake with the splash's rule: the settings
-    // folder is the string "KritaAgent" (the build named Toska), never on Android
-    const bool toskaFolder = KisAppIdentity::settingsFolder() == QStringLiteral("KritaAgent");
+    // folder is the string "KritaAgent" or "ToskaDev", never on Android
+    const bool toskaFolder = KisAppIdentity::settingsFolder() == QStringLiteral("KritaAgent")
+        || KisAppIdentity::settingsFolder() == QStringLiteral("ToskaDev");
 #ifdef Q_OS_ANDROID
     QVERIFY(!KisAppIdentity::hasOwnWelcome());
 #else

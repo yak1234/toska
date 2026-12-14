@@ -89,9 +89,10 @@ void KisSplashBannerLayoutTest::testShippedBannerHasALogoFrameAndAPicture()
 void KisSplashBannerLayoutTest::testOwnSplashOnlyInTheBuildNamedToska()
 {
     // KRITA_APP_OWN_SPLASH is computed by cmake/modules/KritaAppIdentity.cmake: the settings folder is the string
-    // "KritaAgent" (the build named Toska), never on Android. Compared with that rule, not with the display name, so a
+    // "KritaAgent" or "ToskaDev", never on Android. Compared with that rule, not with the display name, so a
     // name a builder chose (KRITA_APP_DISPLAY_NAME) does not fail it
-    const bool toskaFolder = KisAppIdentity::settingsFolder() == QStringLiteral("KritaAgent");
+    const bool toskaFolder = KisAppIdentity::settingsFolder() == QStringLiteral("KritaAgent")
+        || KisAppIdentity::settingsFolder() == QStringLiteral("ToskaDev");
 #ifdef Q_OS_ANDROID
     QVERIFY(!KisAppIdentity::hasOwnSplash());
 #else

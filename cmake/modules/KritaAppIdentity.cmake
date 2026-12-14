@@ -116,6 +116,9 @@ endif()
 # krita/data/splash/splash-toska.qrc by it, and config-app-identity.h hands it to KisAppIdentity::hasOwnSplash(), which
 # every splash branch in libs/ui/kis_splash_screen.cpp reads. Only the build named Toska, and never Android (whose
 # splash-android.qrc has no Toska art): any other build keeps upstream's splash.
+if ("${KRITA_APP_SETTINGS_FOLDER}" STREQUAL "ToskaDev")
+    set(_identity_is_toska TRUE)
+endif()
 set(KRITA_APP_OWN_SPLASH 0)
 if (_identity_is_toska AND NOT ANDROID)
     set(KRITA_APP_OWN_SPLASH 1)
@@ -145,7 +148,7 @@ if (KRITA_APP_SETTINGS_FOLDER)
     # started with, "KritaAgent" and local.kritaagent: renaming them moves the artist's profile, a later migration
     # (AGENT-FORK.md, "Product name: Toska"). So this folder, and only this one, shows as Toska. Any other folder keeps
     # the name derived from it, which is what a differently named build or a test identity wants.
-    if (_identity_is_toska)
+    if ("${KRITA_APP_SETTINGS_FOLDER}" STREQUAL "KritaAgent")
         set(_identity_display_name "Toska")
     endif()
     string(TOLOWER "${KRITA_APP_SETTINGS_FOLDER}" _identity_id)
