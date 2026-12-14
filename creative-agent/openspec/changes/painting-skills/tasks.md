@@ -265,3 +265,10 @@ batch.
 - [ ] 10.2 Settings › Painting skills (experimental): Enable and Reset.
 - [ ] 10.3 The library in the panel's Brushes tab, by material and by style (after 9.1).
 - [ ] 10.4 Later: fork API to save a library brush as a real preset with a generated tip.
+
+## WikiArt discovery experiment
+
+- [x] Generate five assignment types for each of five works across five styles.
+- [x] Stage ten experimental skills only in a test copy and rank up to three using the prompt alone.
+- [x] Exercise the skill catalogue, native tool arguments and isolated staging in offline tests.
+- [ ] Evaluate the two arms in Dev before considering production defaults.
