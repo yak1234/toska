@@ -134,6 +134,20 @@ class AreaOperationTests(finish_tests.SpikeScale, region_tests.RegionSetup, unit
             stream.write(data)
         self.spec = {'path': path, 'sha256': hashlib.sha256(data).hexdigest(), 'size': [600, 400], 'source': [0, 0, 600, 400], 'target': [0, 0, 600, 400]}
 
+    def test_plugin_releases_abandoned_or_measured_snapshots_without_writing(self):
+        def run(op, **params):
+            return region_tests.run(self.h, op, params)
+        revision = self.h._creative_revision(self.h.doc)
+        start = run('inspect_multiscale', expected_revision=revision)
+        self.assertEqual(start['status'], 'ok', start)
+        run('discard_multiscale', token=start['token'])
+        self.assertNotIn('_multiscale', self.h._creative_session)
+        start = run('inspect_multiscale', expected_revision=revision)
+        self.base.data[37, 65, 0] = 255
+        result = run('measure_change', expected_revision=self.h._creative_revision(self.h.doc), token=start['token'])
+        self.assertEqual(result['change']['bounds'], [65, 37, 1, 1])
+        self.assertNotIn('_multiscale', self.h._creative_session)
+
     def run_op(self, operation, **params):
         return region_tests.run(self.h, operation, dict({'goal': self.spec}, **params))
 

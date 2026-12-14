@@ -584,6 +584,18 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
                     'result': self._creative_replay(doc, session, previous[1]) if previous else None,
                     'committed_operation_count': self._creative_committed_count(session),
                     'committed_stage_counts': counts}
+        if operation == 'discard_multiscale':
+            fields(params, ('token',), ('token',))
+            if session.get('_multiscale', (None,))[0] == params['token']:
+                session.pop('_multiscale', None)
+            return {'status': 'ok'}
+        if operation in ('inspect_multiscale', 'measure_change'):
+            from .multiscale import inspect
+            if operation == 'inspect_multiscale':
+                fields(params, ('expected_revision', 'regions', 'shape', 'retain'), ('expected_revision',))
+            else:
+                fields(params, ('expected_revision', 'token'), ('expected_revision', 'token'))
+            return inspect(self, doc, session, params)
         if operation == 'review_crops':
             # Luna's blank-canvas review: the new ground read from the document, with tiles at actual pixels (review_crops.py). Read-only.
             from .review_crops import guides_showing, review_crops_operation
@@ -592,6 +604,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             fields(params, ('region', 'guides', 'inspect'))
             # guides: false is the painting as Luna and the review judge it, without the agent's guide lines.
             observation = self._feature_observation(doc, self._creative_observe(doc, session, params.get('region'), **self._creative_guides_flag(params)))
+            observation['multiscale'] = True
             if 'inspect' in params:
                 from .native_perception import inspect_masks
                 observation['inspection'] = inspect_masks(doc, params['inspect'])

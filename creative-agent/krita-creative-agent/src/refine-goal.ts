@@ -96,6 +96,7 @@ const refineSchema = Type.Object({
 export type RefineArgs = Static<typeof refineSchema>;
 
 export type RefineRuntime = {
+  currentMove?: {intent?:string; request?:string};
   study: { directory: string };
   decisionObservation?: unknown;
   emit(event: Record<string, unknown>): void;
@@ -189,15 +190,40 @@ export function refineSide(canvas: {width:number; height:number}) {
   return Math.max(128, Math.round(REGION * Math.max(canvas.width, canvas.height) / 6000));
 }
 
+type FocalCanvas = {
+  width:number; height:number; protected_areas?:{bounds:number[]}[];
+  focal_features?:{name:string; kind?:string; bounds:Rect; protected?:boolean; state?:string; confidence?:number}[];
+};
+
+/** The native host supplies kept features. Names are data, never part of the painter instructions. */
+export function focalRegions(canvas:FocalCanvas, intent = ''):Rect[] {
+  const words = (s:string):string[] => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const requested = new Set(words(intent));
+  const priority = /\b(eyes?|faces?|hands?|letters?|lettering|text|windows?|arches|arch|silhouettes?)\b/i;
+  return (canvas.focal_features ?? []).flatMap(f => {
+    const r = f.bounds;
+    if (f.protected || (f.state && f.state !== 'kept') || (f.confidence !== undefined && !(f.confidence >= .8 && f.confidence <= 1))
+        || !Array.isArray(r) || r.length !== 4 || !r.every(Number.isInteger) || r[0]<0 || r[1]<0 || r[2]<=0 || r[3]<=0
+        || r[0]+r[2]>canvas.width || r[1]+r[3]>canvas.height
+        || canvas.protected_areas?.some(p => overlap(r,p.bounds)>0)) return [];
+    const named = words(f.name).some(w => w.length>2 && requested.has(w) && !['the','and','for','with','from'].includes(w));
+    return named || priority.test(f.name+' '+(f.kind ?? '')) ? [{rect:r, named}] : [];
+  }).sort((a,b)=>Number(b.named)-Number(a.named)).slice(0,2).map(f=>f.rect);
+}
+
 // A missing gradient is a candidate for inspection, not a verdict on artistic intent.
-export function lostEdges(cells: Cell[]) {
+export function lostEdges(cells: Cell[], focal:Rect[] = []) {
+  const rank = (c:Cell) => {
+    const index = focal.findIndex(r=>overlap(c.rect,r)>0);
+    return index<0 ? focal.length : index;
+  };
   if (cells.some(c => !Number.isFinite(c.lost_edges))) throw new Error('Lost-edge analysis unavailable in this plugin. Inspect the canvas manually.');
   return cells.filter(c => c.score > DONE_SCORE && (c.lost_edges ?? 0) >= 1)
-    .sort((a,b) => b.lost_edges! - a.lost_edges!).slice(0,3);
+    .sort((a,b) => rank(a)-rank(b) || b.lost_edges! - a.lost_edges!).slice(0,3);
 }
 
 /** Suggestions only. Extra texture, lost edges and light differences can all be intentional. */
-export function studyInspection(stage: number, cells: Cell[], protectedAreas: {bounds:number[]}[]) {
+export function studyInspection(stage: number, cells: Cell[], protectedAreas: {bounds:number[]}[], focal:Rect[] = []) {
   const safe = cells.filter(c => protectedAreas.every(p => overlap(c.rect, p.bounds) === 0));
   if (!cells.length || cells.some(c => !Number.isFinite(c.light_delta) || !Number.isFinite(c.lost_edges)))
     throw new Error('Native study measurements unavailable.');
@@ -205,7 +231,7 @@ export function studyInspection(stage: number, cells: Cell[], protectedAreas: {b
   const regions = stage === 3
     ? safe.filter(c => Math.abs(c.light_delta!) >= 4).sort((a,b) => Math.abs(b.light_delta!) - Math.abs(a.light_delta!)).slice(0,3)
     : stage === 2 ? safe.filter(c => texture(c) >= 1).sort((a,b) => texture(b) - texture(a)).slice(0,3)
-    : lostEdges(safe);
+    : lostEdges(safe,focal);
   return { regions: regions.map(c => ({rect:c.rect, lost_edges:c.lost_edges, extra_texture:round1(texture(c)), light_delta:c.light_delta})) };
 }
 
@@ -235,6 +261,7 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
       const spec: GoalSpec = await goalSpec(goal);
       // The architecture's grain in the form strokes (goal 6); one that cannot be had never stops the refine.
       const focused = args.focus === 'lost_edges';
+      const focal = focused ? focalRegions(seen, runtime.currentMove?.intent ?? runtime.currentMove?.request) : [];
       const grain = focused ? null : await runtime.refineGrain?.().catch(() => null) ?? null;
       const dab = focused ? null : await runtime.refineDabs?.().catch(() => null) ?? null;          // goal 9: the goal's own dabs, likewise
       const scoped = args.area === undefined || args.focus === 'lost_edges' ? runtime.paintOnlyArea?.() ?? null : null;
@@ -283,7 +310,7 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
         if (round === 1) for (const c of map.cells) if (typeof c.soft === 'number') softness.set(grid(c.rect), c.soft);
         last = map.cells; after.clear();
         const candidates = map.cells.filter(c => open(c, c.score));
-        const todo = focused ? lostEdges(candidates.filter(c => protectedAreas.every(p => overlap(c.rect,p.bounds) === 0))) : candidates;
+        const todo = focused ? lostEdges(candidates.filter(c => protectedAreas.every(p => overlap(c.rect,p.bounds) === 0)),focal) : candidates;
         if (!todo.length) break;
         const record: RoundRecord = { round, seconds: 0, regions: [] }, roundStart = Date.now(), done: { cell: Cell; detail: string }[] = [];
         const finishIds: string[] = [], accentIds: string[] = [];

@@ -15,7 +15,7 @@ import { chooseByLook, cropOut, SWATCH_PX } from './luna-materials.ts';
 import { ensureMaterial } from './texture-library.ts';
 import { transferJobId, underpaintingState, underpaintingRefusal, closedNote, UNDERPAINTING_MOVE_NOTE } from './underpainting-move.ts';
 import { goalSpec } from './goal-spec.ts';
-import { refineToGoalNote, TOUCH_UP, refineSide, studyInspection } from './refine-goal.ts';
+import { refineToGoalNote, TOUCH_UP, refineSide, studyInspection, focalRegions } from './refine-goal.ts';
 import { readMessage, messagePolicy, aspectChanges } from './message-reading.ts';
 import { resolvedViewSide, resolvedCropSide, modelKey, VIEW_SIDE_TODAY } from './view-size.ts';
 import { addCloseupCrops, callArea, CROP_SIDE as CLOSEUP_SIDE } from './closeup-crops.ts';
@@ -5193,18 +5193,41 @@ export class StudioRuntime extends PaintingRuntime {
   }
   // Collaborative Agent mode: one substantial move per message, then the artist keeps it,
   // undoes it, or types a correction (which is simply the next message).
-  async checkPaintingCompletion(move, before, stage) {
+  async capturePainting(move, canvas, retain) {
+    // Capability is advertised by observe. Older plugins retain their whole-canvas decision path.
+    if (!canvas.multiscale || canvas.region || this.cancelRequested) return null;
+    const area = this.paintOnlyArea();
+    const focal = focalRegions(canvas,move.intent ?? move.request);
+    const regions = area ? [area.bounds] : [...focal,...(move.study_inspection?.regions ?? []).map(r=>r.rect)].slice(0,2);
+    if (!retain && !regions.length) return null;
+    try {
+      const result = await super.callNative('inspect_multiscale',{expected_revision:canvas.revision,regions,retain,
+        ...(area ? {shape:{bounds:area.bounds,mask_path:area.mask_path}} : {})});
+      if (result.status==='unavailable') return null;
+      if (result.status!=='ok' || !result.token || !Array.isArray(result.tiles) || result.tiles.length>2) return {stale:true};
+      return {token:result.token,tiles:result.tiles,width:canvas.width,height:canvas.height,retain};
+    } catch { return {stale:true}; }
+  }
+  async checkPaintingCompletion(move, before, stage, capture) {
     // A native tool may reuse its preview path. BEFORE is the image held in memory before painting.
-    if (!before || !move.actions || move.host_undos || move.review?.undone_batches || this.cancelRequested ||
+    if (!before || capture?.stale || !move.actions || move.host_undos || move.review?.undone_batches || this.cancelRequested ||
         this.runError || this.goal.question || this.lunaMode()==='off') return {status:'unknown'};
     try {
       const view = await this.observeJudged();
       if (view.region || view.document_id !== this.study.target_document_id || this.cancelRequested) return {status:'unknown'};
       const after = await imageContent(this.study.directory, view.unguided_path ?? view.image_path);
-      const result = await assessCompletion({client:await this.luna(), before, after:after.content,
+      let evidence;
+      if (capture) {
+        if (view.width!==capture.width || view.height!==capture.height) return {status:'unknown'};
+        evidence = await super.callNative('measure_change',{expected_revision:view.revision,token:capture.token});
+        capture.retain = false;
+        if (evidence.status!=='ok' || this.cancelRequested) return {status:'unknown'};
+      }
+      const result = await assessCompletion({client:await this.luna(), before, after:after.content, evidence,
         intent:move.intent ?? move.request, stage, technique:techniqueFor(move.skill_execution), signal:this.lunaSignal()});
       // A downsampled preview can miss a valid subtle edit. Never credit identical previews.
-      return result.status==='visible' && before.data===after.content.data ? {status:'unknown'} : result;
+      return result.status==='visible' && before.data===after.content.data && !evidence?.pairs.some(p=>p.before!==p.after)
+        ? {status:'unknown',...(result.change ? {change:result.change} : {})} : result;
     } catch { return {status:'unknown'}; }
   }
   async inspectStudy(move, stage, canvas) {
@@ -5213,7 +5236,7 @@ export class StudioRuntime extends PaintingRuntime {
       const {goal,underpainted} = await this.finishGoal(canvas);
       if (!underpainted || !goal) return '';
       const map = await this.callNative('refine_map',{goal:await goalSpec(goal),cell:refineSide(canvas),soft:true});
-      move.study_inspection = studyInspection(stage,map.cells,canvas.protected_areas ?? []);
+      move.study_inspection = studyInspection(stage,map.cells,canvas.protected_areas ?? [],focalRegions(canvas,move.intent ?? move.request));
     } catch {
       move.study_inspection = {unavailable:true};
       return '\nNative study comparison unavailable. Inspect the canvas visually.\n';
@@ -5305,6 +5328,7 @@ export class StudioRuntime extends PaintingRuntime {
     const element = this.folderElement(move.step);
     if (element) move.element = element.id;                  // a folder element step: judged against the goal once it is underpainted
     this.goal.status = 'active'; this.runError = undefined; this.goalStartedAt = Date.now(); this.passesThisCycle = 0; this.yieldRequested = false;
+    let capture;
     this.setActivity('painting', 'Planning move '+move.number+'…');
     try {
       // A change from the reference the artist asked for (goal-likeness.ts): measured and reported, never undone.
@@ -5336,7 +5360,7 @@ export class StudioRuntime extends PaintingRuntime {
       await this.checkLayerNeed(text, canvas);
       const maybeDone = !command.move_kind && this.layerNeed?.may_be_done && await this.underpainted(canvas) ? this.layerNeed.may_be_done : null;
       if (maybeDone) move.ask_next = {reason:maybeDone, elements:this.elementsToOffer()};
-      const images = contextImages?.length ? contextImages : [...(await this.painterReferenceImages()), (await imageContent(this.study.directory, canvas.image_path)).content];
+      const images = contextImages?.length ? [...contextImages] : [...(await this.painterReferenceImages()), (await imageContent(this.study.directory, canvas.image_path)).content];
       // Reference first: the skills in full once a chat (and after an Undo of its colour pass), then a one-line reminder.
       const guidesOnly = move.kind === 'guides';
       const state = guidesOnly ? null : await this.referenceFirstState(canvas);
@@ -5370,6 +5394,13 @@ export class StudioRuntime extends PaintingRuntime {
       const before = this.lunaMode()==='off' || guidesOnly || canvas.region ? null :
         !contextImages?.length && !canvas.unguided_path ? images.at(-1) :
           await imageContent(this.study.directory,canvas.unguided_path ?? canvas.image_path).then(x=>x.content).catch(()=>null);
+      capture = guidesOnly ? null : await this.capturePainting(move,canvas,!!before);
+      if (capture?.tiles?.length) {
+        const rects = capture.tiles.map(t=>t.rect);
+        images.push(...capture.tiles.map(t=>({type:'image',mimeType:'image/png',data:t.png})));
+        skillNote += '\nThe final '+rects.length+' image(s) show native 1:1 details of the current painting in order at [x,y,width,height] '
+          +JSON.stringify(rects)+'. Read them alongside the whole canvas. These are inspection areas only. Respect every mask and intentional soft edge.\n';
+      }
       const underpaintingNote = state?.transfer && !folderMove ? '\n' + UNDERPAINTING_MOVE_NOTE + '\n' : '';
       const said = String(command.display_text ?? text ?? '');
       const routesNote = guidesOnly || studyStage > 0 ? '' : '\n' + await this.openRoutes(canvas, move, state).catch(() => '') + '\n';
@@ -5393,9 +5424,10 @@ export class StudioRuntime extends PaintingRuntime {
         move.stage_history.after_path = await this.stageSnapshot(await this.observeJudged());
       if (before && move.actions) {
         const step = studyStage>=0 ? this.goal.brief.steps[move.step] : null;
-        move.completion = await this.checkPaintingCompletion(move,before,step ? step.title+' — '+step.done_when : undefined);
+        move.completion = await this.checkPaintingCompletion(move,before,step ? step.title+' — '+step.done_when : undefined,capture);
       }
     } finally {
+      if (capture?.retain) await super.callNative('discard_multiscale',{token:capture.token}).catch(()=>{});
       this.goal.used_ms += Date.now() - this.goalStartedAt; this.goalStartedAt = undefined;
       const guidesOnly = !move.actions && move.guides > 0;
       if (guidesOnly) move.guides_only = true;

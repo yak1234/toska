@@ -67,3 +67,22 @@ test('a visible move alone cannot verify a technique',async()=>{
   assert.match(requests[0].questions.technique.instructions,/Distinct directional strokes/);
  }
 });
+
+test('one request includes whole context, actual change and paired 1:1 crops without logging image bytes',async()=>{
+ const {client,requests}=decision(answered({type:'noul',noul:.94}));
+ const change={changed_pixels:1,significant_pixels:1,target_pixels:9,coverage:1/9,outside_pixels:0,bounds:[3,4,1,1]};
+ const pair={rect:[0,0,50,50],before:'b2xk',after:'bmV3'};
+ const result=await assessCompletion({...inputs,client,evidence:{change,pairs:[pair]}});
+ assert.deepEqual(result,{status:'visible',probability:.94,change});
+ const parts=requests[0].parts!;
+ assert.deepEqual(parts.filter(x=>typeof x==='object').map(x=>(x as {data:string}).data),[inputs.before.data,inputs.after.data,pair.before,pair.after]);
+ assert.match(parts.join(' '),/1 of 9/);
+});
+
+test('zero target change never earns credit, including changes outside the selection',async()=>{
+ const {client,requests}=decision(answered({type:'noul',noul:.99}));
+ const change={changed_pixels:0,significant_pixels:0,target_pixels:100,coverage:0,outside_pixels:22,bounds:null};
+ const result=await assessCompletion({...inputs,client,evidence:{change,pairs:[]}});
+ assert.deepEqual(result,{status:'insufficient',change});
+ assert.equal(requests.length,0);
+});

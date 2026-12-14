@@ -387,3 +387,13 @@ test('lost-edge focus never falls back to broad repainting on an older plugin',a
  await assert.rejects(tool.execute('detail',{focus:'lost_edges'}),/lost.edge/i);
  assert.equal(of('finish').length,0);
 });
+
+test('an artist-named kept feature outranks generic detail, skipping protected and uncertain features',async()=>{
+ const {focalRegions,studyInspection}=await import('../src/refine-goal.ts');
+ const features=['eyes','arch','windows','face','hands'].map((name,i)=>({name,bounds:[i*100,0,20,20],state:i===3?'proposed':'kept',protected:i===2}));
+ const protectedAreas=[{bounds:[400,0,20,20]}];
+ const focal=focalRegions({focal_features:features,protected_areas:protectedAreas,width:500,height:100},'Recover the arch and windows');
+ assert.deepEqual(focal,[[100,0,20,20],[0,0,20,20]]);
+ const cells=features.map(({bounds},i)=>({rect:bounds,lost_edges:i===1?2:5,edges:5,score:12,light_delta:0}));
+ assert.deepEqual(studyInspection(4,cells,protectedAreas,focal).regions[0].rect,features[1].bounds);
+});

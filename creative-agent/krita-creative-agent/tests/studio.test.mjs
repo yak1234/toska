@@ -5870,3 +5870,40 @@ test('a reference painting starts once and records five independently kept stage
   for(const move of restored.goal.moves)assert.ok((await readFile(move.stage_history.after_path)).length);
  }finally{await h.close();}
 });
+
+test('native close-ups reach painter and Luna, stale baselines never earn completion', {timeout:30000}, async()=>{
+ let prompt,review,painted=false;
+ const rect=[0,0,512,512], before=png.toString('base64'), after='bmV3';
+ const change={changed_pixels:1,significant_pixels:1,target_pixels:768*1024,outside_pixels:0,coverage:1/(768*1024),bounds:[40,50,1,1]};
+ const h=await harness(req=>{
+  if(!h.runtime.currentMove)return {content:'Hello'};
+  if(!prompt){prompt=latestUserText(req);return call('paint_pass',pass);}
+  return call('finish_move',{summary:'Finished'});
+ },async(op,p,_s,id)=>{
+  if(op==='observe' && h.runtime.study)return {...await paintResult(h,painted?'after':'before'),multiscale:true,
+   focal_features:[{name:'Eye',kind:'region',bounds:[40,50,10,10]}]};
+  if(op==='inspect_multiscale' && p.expected_revision==='r-before' && p.regions[0][0]===40)return {status:'ok',token:'private-id',tiles:[{rect,png:before}]};
+  if(op==='paint_pass'){painted=true;return paintResult(h,id);}
+  if(op==='measure_change' && p.expected_revision==='r-after')return p.token==='private-id'?{status:'ok',change,pairs:[{rect,before,after}]}:{status:'stale'};
+ });
+ try {
+  await h.start('ask','Hello');
+  h.runtime.lunaClient=fakeLuna(r=>{
+   if(r.purpose!=='painting-completion')return {fallback:'refused'};
+   review=r;return {answers:{visible:{type:'noul',noul:.95}}};
+  });
+  await h.runtime.setExecutionSettings({routing:'evaluate'});
+  await h.runtime.setMode('agent');
+  await h.runtime.prompt('Give the eye a small highlight.');
+  const move=h.runtime.goal.moves.at(-1);
+  assert.match(prompt,/0,0,512,512/);
+  assert.equal(move.completion.status,'visible');
+  assert.deepEqual(move.completion.change,change);
+  assert.equal(review.parts.filter(x=>x?.data).length,4);
+  assert.doesNotMatch(JSON.stringify(move),/private-id|bmV3/);
+  review=null;
+  const stale=await h.runtime.checkPaintingCompletion(move,{data:before},undefined,{token:'expired',width:768,height:1024});
+  assert.equal(stale.status,'unknown');
+  assert.equal(review,null);
+ }finally{await h.close();}
+});

@@ -362,6 +362,7 @@ class ListingTests(Setup, unittest.TestCase):
         listed = []
         done = self.h._feature_observation(self.doc, {'status': 'ok'})
         self.assertEqual([f['name'] for f in done['features']], ['Buildings', 'Sky'], 'protected first')
+        self.assertEqual(done['focal_features'], [{'name':'Sky', 'bounds':[0, 0, 4, 2], 'kind':'sky'}])
 
     def test_the_artist_sets_protection_from_the_panel(self):
         self.assertTrue(self.h._feature_set_protected(self.doc, 'Sky', True))
