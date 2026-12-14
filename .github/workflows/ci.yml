@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      agents: ${{ steps.scope.outputs.agents }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,14 +37,13 @@ jobs:
           python3 agent/ci_scope.py "$BEFORE" >> "$GITHUB_OUTPUT"
 
   agent-suites:
-    name: Agent suites (${{ matrix.os }})
+    needs: scope
+    name: Agent suites (${{ matrix.os }} ${{ matrix.suite }})
     runs-on: ${{ matrix.os }}
-    # macOS is the supported platform; Linux is informational until the cross-platform runtime lands.
-    continue-on-error: ${{ matrix.os != 'macos-15' }}
+    continue-on-error: ${{ matrix.optional }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [macos-15, ubuntu-latest]
+      matrix: ${{ fromJSON(needs.scope.outputs.agents) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,8 +71,9 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Plugin Python suite, companion JS suite and typecheck
         env:
+          SUITE: ${{ matrix.suite }}
           QT_QPA_PLATFORM: offscreen      # the Qt tests that make a QApplication need a platform plugin that needs no display
-        run: agent/ci.sh --no-cpp
+        run: agent/ci.sh "$SUITE"
       - name: Conversation, canvas, Qt interaction and release guards
         if: runner.os == 'macOS'
         env:
@@ -140,18 +141,21 @@ jobs:
           path: ${{ runner.temp }}/ccache
           key: dev-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: dev-v1-${{ runner.os }}-${{ runner.arch }}-
-      - name: Build, run native tests and package without Sparkle
-        id: native
+      - name: Compile Toska Dev and the native test manifest
         env:
           BUILD_HOST: ${{ runner.environment }}
-        run: bash agent/ci-build-dev.sh
-      - name: Save compiled objects even if later checks failed
-        if: ${{ !cancelled() && steps.native.outputs.compiled == 'true' && steps.compiler.outputs.cache-hit != 'true' }}
+        run: bash agent/ci-build-dev.sh compile
+      - name: Save compiler output before validation and packaging
+        if: ${{ steps.compiler.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/ccache
           key: ${{ steps.compiler.outputs.cache-primary-key }}
+      - name: Test the exact revision and package Dev without Sparkle
+        env:
+          BUILD_HOST: ${{ runner.environment }}
+        run: bash agent/ci-build-dev.sh package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: toska-dev-macos-arm64-${{ github.sha }}

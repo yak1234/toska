@@ -86,3 +86,13 @@ workflow, dependency and unknown changes keep full validation. A manual CI dispa
 always requests all checks. At 05:17 UTC daily the batch workflow requests full CI
 for a still-current successful fast push. Skipped jobs supply no Dev artifact and
 cannot authorize promotion. The batch workflow never signs or publishes a release.
+
+For a lightweight diff the plugin and companion suites run as two required Linux jobs.
+This route never produces an application or a release. Full validation still uses
+macOS for the application, UI and model checks. On the trusted main build, finish
+the native build and save the compiler cache before testing or packaging. Compare
+the compiler by content across runner images. Only compiler output is cached.
+Keep the package step in the same job and check the checkout, completion marker
+and actual compiled revision. Execute the complete native manifest in two
+offscreen groups with separate home directories. Keep the ordinary sequential
+test path available for diagnosis.

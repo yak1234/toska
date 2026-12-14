@@ -36,3 +36,17 @@ The macOS Dev build SHALL compile the application, dependencies and every native
 #### Scenario: Packaging fails after compilation
 - **WHEN** a trusted main build completes compilation and then fails validation or packaging
 - **THEN** its compiler cache may be saved, the job stays failed and no Dev package is uploaded
+
+### Requirement: Bound the work on routine pushes
+Toska SHALL run both the plugin and companion suites on Linux in parallel for positively identified lightweight changes. Both suites SHALL be required. Full builds SHALL continue to require Mac checks.
+
+#### Scenario: No Mac runner available
+- **WHEN** a push edits only companion prompts or source covered by the fast path
+- **THEN** the checks can complete without asking for a Mac and no package is eligible for promotion
+
+### Requirement: Cache completed compilation separately
+Dev CI SHALL save compiler results before running the native test manifest and verify revision identity before packaging.
+
+#### Scenario: Native test groups
+- **WHEN** the Dev CI test groups execute with separate temporary home directories
+- **THEN** each listed program is assigned once and either group's failure or missing output blocks packaging

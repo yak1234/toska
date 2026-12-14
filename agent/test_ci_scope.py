@@ -15,3 +15,10 @@ class Scope(unittest.TestCase):
                      'creative-agent/krita-creative-agent/package-lock.json',
                      '.github/workflows/ci.yml', 'some-new-path']:
             self.assertTrue(full_build(['README.md', path]), path)
+
+    def test_fast_push_requires_both_linux_checks_without_a_mac(self):
+        from ci_scope import agent_jobs
+        self.assertEqual(agent_jobs(False), [
+            {'os':'ubuntu-latest', 'suite':'--plugin', 'optional':False},
+            {'os':'ubuntu-latest', 'suite':'--companion', 'optional':False}])
+        self.assertIn({'os':'macos-15', 'suite':'--no-cpp', 'optional':False}, agent_jobs(True))

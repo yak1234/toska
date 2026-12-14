@@ -89,3 +89,6 @@ version to the next, is not started.
 - [x] 7.5 Limit the default Dev CI build to the native tests on Toska's list and their dependencies, retaining the complete app.
 - [x] 7.6 Preserve compiler output after a later packaging failure without publishing a failed build.
 - [ ] 7.7 Measure hosted cold and warm build times after integration.
+- [x] 7.8 Require both Linux suites on lightweight pushes and preserve supported-platform checks on full runs.
+- [x] 7.9 Split compiler cache publication from packaging and verify native revision identity at the boundary.
+- [x] 7.10 Add isolated native test groups with checks for missing test files and incomplete results.

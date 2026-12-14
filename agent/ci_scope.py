@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Only known companion-only diffs can defer packaging. Unknowns get full CI."""
+import json
 import os
 import subprocess
 import sys
@@ -26,6 +27,14 @@ def full_build(paths):
     return False
 
 
+def agent_jobs(full):
+    # Full runs retain macOS as the supported platform. Both quick jobs are required.
+    if full:
+        return [dict(os='macos-15', suite='--no-cpp', optional=False),
+                dict(os='ubuntu-latest', suite='--no-cpp', optional=True)]
+    return [dict(os='ubuntu-latest', suite=s, optional=False) for s in ('--plugin', '--companion')]
+
+
 if __name__ == '__main__':
     base = sys.argv[1]
     full = True
@@ -37,3 +46,4 @@ if __name__ == '__main__':
         except subprocess.CalledProcessError:
             print('Could not classify the base revision, running all checks.', file=sys.stderr)
     print('full=' + str(full).lower())
+    print('agents=' + json.dumps({'include': agent_jobs(full)}, separators=(',', ':')))
