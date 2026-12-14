@@ -86,3 +86,6 @@ version to the next, is not started.
 - [x] 7.2 Keep the two agent suites, batch companion-only Dev packaging and lint the workflows.
 - [ ] 7.3 Observe a lightweight main push followed by a successful full scheduled build and Dev deployment.
 - [x] 7.4 Isolate public branch replay refs so a draft cannot advance the stable release pointer.
+- [x] 7.5 Limit the default Dev CI build to the native tests on Toska's list and their dependencies, retaining the complete app.
+- [x] 7.6 Preserve compiler output after a later packaging failure without publishing a failed build.
+- [ ] 7.7 Measure hosted cold and warm build times after integration.

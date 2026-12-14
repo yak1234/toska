@@ -22,7 +22,9 @@ venv/bin/python krita-deps-management/tools/download-macos-tools.py
 export CCACHE_DIR="$RUNNER_TEMP/ccache" CCACHE_MAXSIZE=1G
 export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
 export TMPDIR="${TMPDIR:-/tmp}"
-zsh agent/build-macos.sh --tests --dev
+zsh agent/build-macos.sh --ci-tests --dev
+# Only object files are reusable. Packaging, signing, tests and artifact checks still run on this SHA.
+echo 'compiled=true' >> "$GITHUB_OUTPUT"
 bash agent/ci.sh --only-cpp
 
 # package_notices expects a local-to-public mapping. This checkout is already

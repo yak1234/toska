@@ -3,6 +3,7 @@
 #   agent/build-macos.sh            fetch dependencies if needed, configure if needed, build and install into _install
 #   agent/build-macos.sh --deps     fetch dependencies again
 #   agent/build-macos.sh --tests    configure with Krita's tests (BUILD_TESTING=ON; only when _build is configured anew)
+#   agent/build-macos.sh --dev --ci-tests    limit default test compilation to agent/ci-tests.txt
 # A second worktree can share the main checkout's fetched dependencies: see agent/setup-worktree.sh.
 # Result: _install/bin/krita.app (bundle id and settings folders from cmake/modules/KritaAppIdentity.cmake).
 # Launch: agent/run.sh
@@ -11,16 +12,21 @@
 set -euo pipefail
 ROOT=${0:A:h:h}
 cd "$ROOT"
-deps=0 tests=OFF profile=KritaAgent
+deps=0 tests=OFF ci_tests=OFF profile=KritaAgent
 identity=()
 for arg in "$@"; do
   case $arg in
     --deps) deps=1 ;;
     --dev) profile=ToskaDev; identity=(-DKRITA_APP_SETTINGS_FOLDER=ToskaDev "-DKRITA_APP_DISPLAY_NAME=Toska Dev" -DKRITA_MACOS_BUNDLE_ID=local.toskadev) ;;
     --tests) tests=ON ;;
+    --ci-tests) tests=ON; ci_tests=ON ;;
     *) echo "unknown option $arg" >&2; exit 2 ;;
   esac
 done
+if [[ "$ci_tests" == ON && "$profile" != ToskaDev ]]; then
+  echo "--ci-tests requires --dev" >&2
+  exit 2
+fi
 if [[ ! -f env.sh || $deps == 1 ]]; then
   env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" LANG=en_US.UTF-8 TMPDIR="$TMPDIR" SHELL=/bin/zsh \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin /bin/zsh agent/fetch-deps.sh
@@ -54,8 +60,13 @@ if [[ -f _build/CMakeCache.txt ]] && ! grep -Fxq "KRITA_APP_SETTINGS_FOLDER:STRI
   echo "Different app identity in _build. Use a separate checkout for $profile." >&2
   exit 2
 fi
-if [[ ! -f _build/build.ninja ]]; then
-  cmake "${identity[@]}" -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=$tests -DHIDE_SAFE_ASSERTS=ON \
+# Older caches predate the opt-in mode and already have normal test coverage.
+cached_ci_tests=OFF
+if [[ -f _build/CMakeCache.txt ]] && grep -Fxq 'TOSKA_DEV_CI_TESTS:BOOL=ON' _build/CMakeCache.txt; then
+  cached_ci_tests=ON
+fi
+if [[ ! -f _build/build.ninja || "$cached_ci_tests" != "$ci_tests" ]]; then
+  cmake "${identity[@]}" -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=$tests -DTOSKA_DEV_CI_TESTS=$ci_tests -DHIDE_SAFE_ASSERTS=ON \
     -DBUILD_WITH_QT6=ON -DALLOW_UNSTABLE=QT6 -DKRITA_ENABLE_PCH=OFF -DFOUNDATION_BUILD=ON \
     -DKRITA_BUILD_MACOS_INTEGRATION=OFF \
     -DCMAKE_INSTALL_PREFIX="$ROOT/_install" -DCMAKE_PREFIX_PATH="$ROOT/_install" \

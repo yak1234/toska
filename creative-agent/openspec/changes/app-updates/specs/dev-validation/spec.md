@@ -25,3 +25,14 @@ The Dev updater SHALL require a successful native package job in the trusted run
 #### Scenario: Draft publication
 - **WHEN** a non-main publication succeeds
 - **THEN** only its branch ref advances and the stable QA checkout is not synchronized
+
+### Requirement: Keep every required native test in the Dev build
+The macOS Dev build SHALL compile the application, dependencies and every native program in agent/ci-tests.txt. It MAY omit other registered tests from the default build. The ordinary full build SHALL remain available.
+
+#### Scenario: Missing test target
+- **WHEN** the test list is empty or a listed target is not registered
+- **THEN** Dev CI configuration fails
+
+#### Scenario: Packaging fails after compilation
+- **WHEN** a trusted main build completes compilation and then fails validation or packaging
+- **THEN** its compiler cache may be saved, the job stays failed and no Dev package is uploaded

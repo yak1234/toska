@@ -134,15 +134,24 @@ jobs:
       - name: Install the companion's packages
         working-directory: creative-agent/krita-creative-agent
         run: npm ci --ignore-scripts
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: compiler
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ccache
           key: dev-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: dev-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Build, run native tests and package without Sparkle
+        id: native
         env:
           BUILD_HOST: ${{ runner.environment }}
         run: bash agent/ci-build-dev.sh
+      - name: Save compiled objects even if later checks failed
+        if: ${{ !cancelled() && steps.native.outputs.compiled == 'true' && steps.compiler.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: toska-dev-macos-arm64-${{ github.sha }}
