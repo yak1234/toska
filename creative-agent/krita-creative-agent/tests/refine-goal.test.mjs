@@ -338,3 +338,26 @@ test('an architectural step’s form strokes are stamped with its goal dabs: eve
   await plain.tool.execute('d2', {});
   assert.ok(plain.of('finish').every(c => !('dab' in c.params)), 'dabs that cannot be had never stop the refine');
 });
+
+test('explicit global refinement avoids selection prompts while retaining area limits', () => {
+  const reading = { one_part: 0.99, negation: 0.01 };
+  for (const text of [
+    'Refine shapes and edges across the whole painting. Paint now in one move without a plan.',
+    'Refine the edges across the entire canvas.',
+    'Refine the whole picture.',
+  ]) {
+    assert.match(refineToGoalNote({ text, area: false, finished: true, reading }), /Call refine_to_goal/, text);
+    assert.equal(refineToGoalNote({ text, area: true, finished: true, reading }), '', text);
+  }
+  for (const text of [
+    'Across the whole painting, refine the towers in one move.',
+    'Refine the church, not the whole picture.',
+    'Refine only the face across the whole painting.',
+    'Refine the towers across the entire canvas.',
+    'Refine the whole painting inside the selection.',
+    'Refine the whole picture except the face.',
+    'Refine the face. Use the whole picture as reference.',
+    'Refine the whole picture outside the mask.',
+    'Refine the whole painting around the church.',
+  ]) assert.match(refineToGoalNote({ text, area: false, finished: true, reading }), /ask_for_selection/, text);
+});

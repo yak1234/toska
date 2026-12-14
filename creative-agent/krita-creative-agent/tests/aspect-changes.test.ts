@@ -42,3 +42,12 @@ test('Luna\'s sure per-aspect answers open aspects; a sure return closes; a fall
     Object.fromEntries(ASPECTS.map(a => [a, 'close'])));
   assert.deepEqual(changes('Rends la scène plus chaude.', { ...sure, fallback: 'error' } as Reading), {});
 });
+
+test('an expressive brushwork request leaves the identity and layout the artist wants kept alone', () => {
+  assert.deepEqual(changes('Use expressive brushwork, preserve her face and composition.'), { brushwork: 'open' });
+  assert.deepEqual(changes('Keep the face recognizable but repaint her more expressively.'), { brushwork: 'open' });
+});
+
+test('an independent change to the palette can accompany expressive strokes', () => {
+  assert.deepEqual(changes('Change the palette and use expressive strokes, preserve the face.'), { palette: 'open', brushwork: 'open' });
+});

@@ -1,0 +1,23 @@
+# Five-stage reference studies
+
+## Artist workflow
+
+In Agent mode with one goal reference, ask “Paint this in five stages with expressive brushwork.” Toska presents an editable plan. Start painting approves it. Keep accepts the current step and advances. The existing step controls allow a retry or skip. To make a single direct correction instead, ask “Refine shapes and edges across the whole painting in one move.”
+
+## Routing
+
+Separate how much of the canvas to cover from how many steps to take. Prefer explicit instructions, retain Luna for ambiguous requests and keep the existing clarification card. Only offer the fixed study for an explicit study request when a folder, active mask or open plan does not already govern the move. Fall back to ordinary planning for custom stage exclusions. Keep the region selection tool for local instructions.
+
+## Plan and rendering
+
+Build the study deterministically inside the single-image plan path. Reuse the existing reference underpainting, followed by four composition-wide steps. Store their stable IDs with the original request. The ID determines the role after an edit or retry. Typed draft feedback updates the objective. Artists can change individual steps on the plan card. Completion and undo use the existing step and move records. No additional painting service or custom document format is required.
+
+After the ground, withhold the reference transfer tools and reject their execution. Supply the existing canvas and stage-specific visual criteria to the painter. Let it choose native brushes and recipes. A stage prompt is guidance, so a finished turn still needs visual inspection. The current application’s layer merging preference remains in effect.
+
+## Review
+
+Carry the artist request into visual review even when the panel sends a step title. Initialize review on the first stage that actually runs so skipping the ground preserves intent. Explicitly requested changes to brushwork may increase color distance. Keep measuring that distance and check identity and protected features independently. A request to restore fidelity takes precedence. Use the existing review thresholds and decision pipeline.
+
+## Verification and rollout
+
+Test direct and staged requests, approval, progression, negative examples, tool availability and review findings offline. Keep the running study on its pinned build. A separate Dev run must verify actual saved results, changes outside protected regions, stage recovery and trace coverage before installation. Compare equal references and painter settings across styles. Count empty and failed turns separately.

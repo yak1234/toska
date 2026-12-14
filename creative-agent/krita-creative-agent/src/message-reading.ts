@@ -19,7 +19,7 @@ import { basename } from 'node:path';
 import type { DecisionMaker, Questions, FallbackReason } from './decisions/types.ts';
 import { elementsNamed } from './project-folder.ts';
 import { ASPECTS, ASPECT_WORDS, type Aspect } from './creative-direction.ts';
-import { departureRequested, returnToReference } from './goal-likeness.ts';
+import { departureRequested, expressiveBrushwork, returnToReference } from './goal-likeness.ts';
 
 /** An answer counts from this probability (a noul) or confidence (a choice); a noul at or under 1 - SURE is a sure no. */
 export const SURE = 0.7;
@@ -59,7 +59,7 @@ export type MessagePolicy = {
 };
 
 const REFERENCE: Record<ReferenceAnswer, string> = {
-  change: 'It asks for something that differs from or adds to the reference (another colour, light, mood, atmosphere, grade or style, an added or removed object, a changed shape).',
+  change: 'It asks for something that differs from or adds to the reference (another colour, light, mood, atmosphere, grade, style or expressive brushwork, an added or removed object, a changed shape).',
   return: 'It asks to go back to the reference or to match it more closely.',
   neither: 'It asks to paint, refine or finish what the reference shows, only says what not to paint or what to leave alone, or says nothing about the reference.',
 };
@@ -190,6 +190,14 @@ export function aspectChanges({ reading, text }: { reading: Reading | null; text
   const changes = new Map<Aspect, AspectChange['direction']>();
   const back = returnToReference(said) || CLOSER.test(said) || (reading && !reading.fallback && reading.reference?.choice === 'return' && reading.reference.confidence >= SURE);
   if (back) for (const a of named.length ? named : ASPECTS) changes.set(a, 'close');
+  // "Use expressive strokes, keep the face" only frees the marks. A named subject is not a request to alter it.
+  else if (expressiveBrushwork(said)) {
+    changes.set('brushwork', 'open');
+    for (const clause of said.split(/[.!?,;\n]|\b(?:but|and)\b/i)) {
+      if (expressiveBrushwork(clause) || !(departureRequested(clause) || CHANGE_ASPECT.test(clause))) continue;
+      for (const a of named) if (ASPECT_WORDS[a].test(clause)) changes.set(a, 'open');
+    }
+  }
   else if (departureRequested(said) || CHANGE_ASPECT.test(said)) for (const a of named) changes.set(a, 'open');
   if (!back && reading && !reading.fallback && reading.aspects)
     for (const a of ASPECTS) if ((reading.aspects[a] ?? 0) >= SURE) changes.set(a, 'open');

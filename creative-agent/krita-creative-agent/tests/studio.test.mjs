@@ -5683,3 +5683,79 @@ test('Start painting approves a single-image plan and paints its first step; a m
   assert.equal(h.runtime.goal.brief.steps.length,5);
  } finally {await h.close();}
 });
+
+test('five-stage painting waits for approval and keeps each later pass on existing paint',{timeout:30000},async()=>{
+ const painter=[];
+ const h=await harness(req=>{painter.push(latestUserText(req)); return {content:'Done.'};});
+ try {
+  await singleGoalChat(h); await h.runtime.setMode('agent');
+  const first=painter.length;
+  await h.runtime.prompt('Paint this in five stages with expressive brushwork.');
+  const g=h.runtime.goal;
+  assert.deepEqual(g.brief?.steps.map(s=>s.title),['Underpainting from the goal image','Shapes and edges','Material brushwork','Lighting and atmosphere','Final review']);
+  assert.equal(g.approved_revision,null);
+  assert.equal(painter.length,first);
+  const ids=g.brief.steps.map(s=>s.id);
+  assert.equal(new Set(ids).size,5);
+  await h.runtime.prompt('Make the lighting warmer.');
+  assert.deepEqual(g.single_plan.study_steps,ids);
+  assert.deepEqual(g.brief.steps.map(s=>s.id),ids);
+  assert.match(g.brief.objective,/lighting warmer/);
+  assert.equal(g.approved_revision,null);
+  assert.ok(!h.calls.some(c=>['paint_pass','begin'].includes(c.operation)));
+  await h.runtime.prompt('',{start_plan:true});
+  assert.equal(g.approved_revision,g.revision);
+  assert.match(painter.at(-1),/paint_from_reference/);
+  for(let i=1;i<5;i++) {
+   const note=h.runtime.folderMoveInstructions({step:i});
+   assert.match(note,/expressive brushwork/);
+   assert.match(note,/existing paint/);
+   assert.doesNotMatch(note,/paint_from_reference/);
+   assert.ok(note.includes(g.brief.steps[i].done_when));
+  }
+ } finally {await h.close();}
+});
+
+test('five-stage painting advances on Keep, preserves intent and offers transfer only for the ground',{timeout:60000},async()=>{
+ const turns=new Set(), offered=[];
+ const request='Paint this reference in five stages with expressive brushwork.';
+ const h=await harness(req=>{
+  const move=h.runtime.currentMove;
+  if(!move || move.finished) return {content:'Done.'};
+  if(turns.has(move.number)) return call('finish_move',{summary:'Painted'});
+  turns.add(move.number);
+  offered.push(req.tools.map(t=>t.function.name));
+  return call('paint_batch',{summary:'Step',actions:[{tool:'paint_pass',arguments:{...pass,name:'Step '+move.number}}]});
+ },async(op,_params,_study,id)=>op==='paint_pass' ? paintResult(h,id) : undefined);
+ try {
+  await singleGoalChat(h); await h.runtime.setMode('agent');
+  await h.runtime.prompt(request);
+  await h.runtime.prompt('',{start_plan:true});
+  for(let i=0;i<5;i++) {
+   const move=h.runtime.goal.moves.at(-1);
+   assert.deepEqual([move.step,move.status,move.intent],[i,'ready',request]);
+   assert.equal(offered[i].includes('paint_from_reference'),i===0);
+   assert.equal(offered[i].includes('ask_for_selection'),false);
+   assert.equal(offered[i].includes('make_asset'),false);
+   await h.runtime.moveAction({action:'keep',move:move.number});
+  }
+  assert.deepEqual(planStepsShown(h),Array(5).fill('met'));
+  assert.equal(h.runtime.goal.moves.length,5);
+ } finally {await h.close();}
+});
+
+test('five-stage painting retains intent when skipping the ground and honors a later return to fidelity',{timeout:30000},async()=>{
+ const h=await harness(()=>({content:'Done.'}));
+ try {
+  await singleGoalChat(h); await h.runtime.setMode('agent');
+  await h.runtime.prompt('Paint this in five stages with expressive brushwork.');
+  await stepCommand(h,'skip',0);
+  await h.runtime.prompt('',{start_plan:true});
+  const g=h.runtime.goal;
+  assert.equal(g.moves.at(-1).step,1);
+  assert.match(g.moves.at(-1).departure,/expressive brushwork/);
+  await h.runtime.prompt('Match the reference again.');
+  assert.match(h.runtime.folderMoveInstructions({step:2}),/Match the reference again/);
+  assert.doesNotMatch(h.runtime.folderMoveInstructions({step:2}),/expressive brushwork/);
+ } finally {await h.close();}
+});

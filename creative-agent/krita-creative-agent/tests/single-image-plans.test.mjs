@@ -118,3 +118,30 @@ test('shapePlan on a single image keeps the planner’s Refine: <part> steps for
   assert.equal(shaped.steps[4].done_when, 'Their buttons read.');
   assert.deepEqual(shaped.steps.map(s => s.tool), ['paint_from_reference', 'paint_finish', 'refine_to_goal', 'refine_to_goal', 'refine_to_goal']);
 });
+
+test('one move takes priority over stage vocabulary and a mistaken several reading', () => {
+  for (const text of [
+    'Refine shapes and edges across the whole painting. Paint now in one move without a plan.',
+    'Blend and refine the whole picture in a single pass.',
+    'Refine highlights without a plan.',
+    'Blend details in one move, no step-by-step plan.',
+  ]) {
+    for (const read of [null, reading('several', 0.5), reading('several', 0.98)]) {
+      assert.equal(planOrNot({ text, reading: read, act: !!read }).plan, false, text);
+    }
+  }
+});
+
+test('canvas coverage alone is not a sequence, but explicit stages and plans still are', () => {
+  assert.equal(severalNamed('Make the whole painting warmer.'), null);
+  assert.equal(severalNamed('Refine edges across the whole picture.'), null);
+  for (const text of [
+    'Paint the whole picture from start to finish.',
+    'Do the full plan.',
+    'Paint in five stages, not in one move.',
+    'Make a plan, one step at a time.',
+    'Paint the whole picture one step at a time.',
+    'Do one pass on the sky, then add a crow.',
+    'Make a plan for the whole painting.',
+  ]) assert.equal(planOrNot({ text, reading: null, act: false }).plan, true, text);
+});

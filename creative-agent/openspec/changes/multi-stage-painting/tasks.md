@@ -1,0 +1,15 @@
+## 1. Routing
+- [x] 1.1 Reproduce a whole-painting one-move request in plan-stages tests and fix scope versus sequence routing. Preserve real multi-step requests.
+- [x] 1.2 Test explicit global work against selection requests and retain active protections.
+
+## 2. Painting
+- [x] 2.1 Add five ordered stages for an explicit study with one reference and test the plan and approval boundary.
+- [x] 2.2 Integrate with existing progress, continuation and recovery controls. Exercise later stages on the original canvas without another transfer.
+
+## 3. Artistic intent
+- [x] 3.1 Test and improve Luna review for requested expressive departures. Retain protected-area and identity checks and report divergence.
+
+## 4. Verification
+- [x] 4.1 Validate OpenSpec and run companion regression tests and type checks.
+- [ ] 4.2 After the benchmark releases Dev, verify the panel, actual saved paint layers, Undo and Redo, and decision traces on disposable canvases.
+- [ ] 4.3 Compare the five-stage workflow against single moves across five styles in a separate study.

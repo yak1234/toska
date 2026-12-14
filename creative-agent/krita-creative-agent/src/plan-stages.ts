@@ -21,9 +21,8 @@
 //
 // Plans for a single goal image (openspec single-image-plans, approved by the artist 2026-10-25: "Should plans work
 // differently for single"; "Should Luna decide if it's a thing request or multipart request" -> "Yes"):
-// - Plan or not (planOrNot): the same reading answers whether the message asks for one thing or several steps; Luna acting
-//   and sure decides, the keywords (severalNamed) otherwise, and the small PLAN_CARD asks when Luna is unsure and the
-//   keywords name nothing.
+// - Plan or not (planOrNot): explicit instructions win. Otherwise use a confident reading, then the keywords
+//   (severalNamed), then a small PLAN_CARD when Luna is unsure and the keywords name nothing.
 // - The plan holds the stages the request names (the same stages and order rules), a "Refine: <part>" step for a part it
 //   names (refinePartsNamed; found with Find it on the goal image) and an "Add: <thing>" step for each thing it adds that
 //   the goal image does not have (additionsNamed, additionStep): after the copy stages, before Accents. shapePlan keeps
@@ -117,23 +116,53 @@ export function reviseStages({ current, reading, act, text }: { current: readonl
     source: luna.length && !named.stages.length && !named.whole ? 'luna' : 'keywords' };
 }
 
+/** A whole-canvas instruction can correct a mistaken one-part reading. Only accept
+ * global operations, not named subjects such as "the towers across the whole picture". */
+export function explicitlyGlobal(text: string): boolean {
+  const said = fold(text);
+  if (/\b(?:only|except|excluding|within|inside|outside|around|selection|selected|mask|avoid|leave|protect|preserve|but|not|never|don'?t)\b/.test(said)) return false;
+  const scope = /\b(?:whole|entire)[- ](?:painting|picture|canvas|image|composition|scene|artwork)\b/.exec(said);
+  if (!scope) return false;
+  const words = said.replace(scope[0], ' ').replace(/\bwithout a plan\b/g, '').split(/[\s,.!?;]+/).filter(Boolean);
+  return words.every(word =>
+    /^(?:please|refine|paint|blend|soften|sharpen|adjust|work|apply|add|the|a|an|and|edges?|shapes?|forms?|values?|colou?rs?|details?|accents?|highlights?|light|lighting|pass|across|over|throughout|on|to|all|of|in|one|single|move|now)$/.test(word));
+}
+
 /** Plan or not: true plans the message step by step, false paints it as one move, null asks (PLAN_CARD). */
 export type PlanOrNot = { plan: boolean | null; source: 'luna' | 'keywords' | 'default' | 'ask' };
 const SEQUENCE = /\b(?:then|after that|afterwards|and next|finally)\b/;
 const LIST_ITEM = /(?:^|\n)\s*(?:\d+[.)]|[-*\u2022])\s+\S/g;
-/** The keywords say "several steps" (true) or nothing (null): two stages or the whole painting, a sequence word ("then",
- * "after that"), a list of two or more items, a stage or a part and an addition, or two additions. They never say "one". */
-export function severalNamed(text: string): true | null {
-  const said = String(text ?? ''), named = stagesNamed(said);
-  const stages = named.whole ? PLAN_STAGES.length : named.stages.length, adds = additionsNamed(said).length, parts = refinePartsNamed(said).length;
-  const items = (said.match(LIST_ITEM) ?? []).length;
-  return stages >= 2 || items >= 2 || adds >= 2 || (stages + parts >= 1 && adds >= 1) || SEQUENCE.test(fold(said)) ? true : null;
+const PLAN_REQUEST = /\b(?:whole plan|full plan|all (?:the )?(?:stages|steps)|start to finish|step[- ]by[- ]step|one step at a time|(?:make|create|draft|give me) (?:a |the )?plan|plan (?:it|this|out)|multi[- ]?stage|(?:several|two|three|four|five|[2-9])[- ](?:stages?|steps?))\b/;
+const DIRECT = /\b(?:(?:one|single)[- ](?:move|pass|step)|(?:without|skip|no) (?:a |the )?plan|don'?t plan|do not plan)\b/;
+
+/** Explicit instructions outrank the classifier. A pass within a sequence ("one pass, then ...") is not a limit. */
+function requestedPlan(text: string): boolean | null {
+  const said = fold(text);
+  const clauses = said.split(/[.!?;,\n]|\bbut\b/);
+  const affirmative = clauses.map(c => c.split(NEGATED)[0] ?? '');
+  if (affirmative.some(c => PLAN_REQUEST.test(c))) return true;
+  if (SEQUENCE.test(said) || (said.match(LIST_ITEM) ?? []).length >= 2) return null;
+  return clauses.some(c => {
+    const at = DIRECT.exec(c)?.index;
+    return at !== undefined && !NEGATED.test(c.slice(0, at));
+  }) ? false : null;
 }
-/** Plan or not for a message in a single-image chat (see the header): Luna acting and sure decides; else the keywords;
- * with Luna acting but unsure and nothing from the keywords, the card asks; Luna off or not acting and no keyword: one
- * thing, as before. */
+
+/** Scope alone gives no evidence of several steps on a single image. */
+export function severalNamed(text: string): true | null {
+  return (requestedPlan(text) ?? sequenceEvidence(text)) || null;
+}
+
+function sequenceEvidence(said: string): boolean {
+  const stages = stagesNamed(said).stages.length, adds = additionsNamed(said).length, parts = refinePartsNamed(said).length;
+  const items = (said.match(LIST_ITEM) ?? []).length;
+  return stages >= 2 || items >= 2 || adds >= 2 || (stages + parts >= 1 && adds >= 1) || SEQUENCE.test(fold(said));
+}
+/** Explicit choices, then a confident reading, then keywords. Ask only on an inconclusive reading. */
 export function planOrNot({ reading, act, text }: { reading: Reading | null; act: boolean; text: string }): PlanOrNot {
-  const keywords: PlanOrNot | null = severalNamed(text) ? { plan: true, source: 'keywords' } : null;
+  const explicit = requestedPlan(text);
+  if (explicit !== null) return { plan: explicit, source: 'keywords' };
+  const keywords: PlanOrNot | null = sequenceEvidence(text) ? { plan: true, source: 'keywords' } : null;
   const read = act && reading && !reading.fallback ? reading.plan : null;
   if (!act || !read) return keywords ?? { plan: false, source: 'default' };
   if (read.confidence >= SURE) return { plan: read.choice === 'several', source: 'luna' };

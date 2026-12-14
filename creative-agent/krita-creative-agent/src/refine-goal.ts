@@ -45,6 +45,7 @@ import { encodePlane } from './shapes/png.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { explicitlyGlobal } from './plan-stages.ts';
 import { refineRequested } from './goal-sharpen.ts';
 import { SURE, type Reading } from './message-reading.ts';
 import { NOT_UNDERPAINTED, NO_GOAL } from './finish-tool.ts';
@@ -146,7 +147,7 @@ export function refineToGoalNote({ text, area, finished, reading }: { text: stri
   const negated = typeof luna?.negation === 'number' ? luna.negation >= SURE : NEGATED.test(said.slice(0, said.toLowerCase().indexOf(found.toLowerCase())));
   if (negated) return '';
   const element = luna?.element?.name && luna.element.confidence >= SURE ? luna.element.name : null;
-  const part = element ?? (typeof luna?.one_part === 'number' ? (luna.one_part >= SURE ? namedPart(said) ?? 'the part named' : null) : namedPart(said));
+  const part = explicitlyGlobal(said) ? null : element ?? (typeof luna?.one_part === 'number' ? (luna.one_part >= SURE ? namedPart(said) ?? 'the part named' : null) : namedPart(said));
   if (part) return `REFINE A PART: the artist names a part (${part}) with no area set. Ask for its area first (ask_for_selection, or Find it), `
     + 'then paint_finish with detail "fine" in it and paint_accents there. Do not run refine_to_goal over the whole canvas and do not add typed strokes.';
   return 'REFINE TO THE GOAL: the whole picture is finished and the artist asks to refine it with no area set. Call refine_to_goal once: '
