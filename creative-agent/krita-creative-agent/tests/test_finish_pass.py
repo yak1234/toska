@@ -240,6 +240,20 @@ class FinishOperationTests(SpikeScale, region_tests.RegionSetup, unittest.TestCa
     def shown(self):
         return np.round(accent_tests.composite(self.h.doc.root, 600, 400) * 255)
 
+    def test_edge_recovery_has_only_a_stroke_layer_and_respects_the_detail_budget(self):
+        with self.assertRaisesRegex(ValueError, 'at most'):
+            self.run_finish('too-big', detail='edges')
+        before = self.shown()
+        result = self.run_finish('edges', detail='edges', box=[340, 60, 140, 120])
+        self.assertEqual(result['status'], 'ok', result.get('error'))
+        self.assertFalse(result['finish']['whole'])
+        group = self.h._creative_node(self.h.doc, result['layer_id'])
+        self.assertEqual([c.label for c in group.childNodes()], ['Finish · strokes'])
+        changed = np.any(before != self.shown(), axis=2)
+        self.assertTrue(changed.any())
+        changed[60:180, 340:480] = False
+        self.assertFalse(changed.any())
+
     def test_one_finish_group_of_two_baked_layers_from_the_clean_canvas(self):
         before = self.shown()
         result = self.run_finish()
@@ -329,7 +343,7 @@ class FinishOperationTests(SpikeScale, region_tests.RegionSetup, unittest.TestCa
         before = len(self.h.doc.root.childNodes())
         with self.assertRaisesRegex(ValueError, r'fine detail paints at most 15%'):
             self.run_finish('whole-fine', detail='fine')
-        with self.assertRaisesRegex(ValueError, 'detail is normal, fine or finer'):
+        with self.assertRaisesRegex(ValueError, 'detail is normal, fine, finer or edges'):
             self.run_finish('odd', detail='crisp', box=[300, 0, 60, 60])
         self.assertEqual(len(self.h.doc.root.childNodes()), before, 'nothing painted when refused')
         normal = self.run_finish('n', box=[320, 100, 150, 120])
@@ -398,6 +412,26 @@ class FinishOperationTests(SpikeScale, region_tests.RegionSetup, unittest.TestCa
         group = self.h._creative_node(self.h.doc, result['layer_id'])
         self.assertEqual([c.label for c in group.childNodes()], ['Finish · blend'])
         self.assertEqual(result['finish']['strokes'], 0)
+
+
+class EdgeRecoveryTests(unittest.TestCase):
+    def test_small_canvas_restores_blurred_edges_without_smoothing_or_spill(self):
+        w, h = 240, 160
+        goal = np.full((h, w, 3), 165, np.uint8)
+        goal[40:120, 50:190] = 40
+        canvas = cv2.cvtColor(cv2.GaussianBlur(goal, (0, 0), 5), cv2.COLOR_BGR2BGRA)
+        rect = [0, 0, w, h]
+        mask = np.zeros((h,w),np.float32)
+        mask[:, :120] = 1
+        blend, strokes, report = finish.finish_tile(rect, canvas, rect, goal, rect, rect, w, h,
+                                                     finish.sizes(w, h, 'edges'), mask)
+        self.assertIsNone(blend)
+        self.assertGreater(report['strokes'], 0)
+        layer = np.frombuffer(strokes,np.uint8).reshape(h,w,4)
+        self.assertFalse(layer[:,120:,3].any())
+        self.assertFalse(layer[:,:15,3].any())
+        out = over(canvas,layer)
+        self.assertLess(np.abs(out-goal).mean(), np.abs(canvas[...,:3].astype(float)-goal).mean())
 
 
 if __name__ == '__main__':

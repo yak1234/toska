@@ -88,3 +88,28 @@ Toska SHALL ask the configured visual decision model whether an eligible paintin
 #### Scenario: Evaluation mode
 - **WHEN** the decision model is in evaluation mode
 - **THEN** the result is recorded without changing approval behavior
+
+### Requirement: Inspect the existing paint before refinement
+After the ground, Toska SHALL compare the full-size painting to the placed reference for an eligible unmasked five-stage move. It SHALL provide up to three candidate regions to the painter and record the inspection in move evidence.
+
+#### Scenario: Different stages inspect different properties
+- **WHEN** an underpainted study enters a refinement step
+- **THEN** edges and final review identify missing contrast, brushwork identifies extra texture, and lighting identifies signed brightness differences
+- **AND** the inspection does not paint, recommend protected regions or grant completion credit
+
+#### Scenario: The comparison is unavailable
+- **WHEN** the plugin lacks directional measurements
+- **THEN** the painter receives a visual inspection fallback and targeted edge recovery cannot silently paint the whole canvas
+
+### Requirement: Recover selected edges without smoothing
+Toska SHALL provide one bounded stroke-only recovery round via refine_to_goal with focus lost_edges.
+
+#### Scenario: The reference contains a sharper boundary
+- **WHEN** the painter chooses lost-edge recovery on an underpainted study
+- **THEN** at most three eligible regions receive native form-following strokes without a smoothing layer or automatic accents
+- **AND** the active mask, protected areas, Stop and Undo remain effective
+- **AND** the tool reports missing contrast before and after where available without advancing the normal refinement ladder
+
+#### Scenario: A region has no lost contrast
+- **WHEN** only excess texture or color differences remain
+- **THEN** targeted recovery leaves the region alone and grants no applied-skill credit for an empty pass

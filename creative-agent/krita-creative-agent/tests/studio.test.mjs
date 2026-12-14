@@ -5731,10 +5731,12 @@ test('five-stage painting advances on Keep, preserves intent and offers transfer
   prompts.push(latestUserText(req));
   offered.push(req.tools.map(t=>t.function.name));
   return call('paint_batch',{summary:'Step',actions:[{tool:'paint_pass',arguments:{...pass,name:'Step '+move.number}}]});
- },async(op,_params,_study,id)=>op==='paint_pass' ? paintResult(h,id) : undefined);
+ },async(op,_params,_study,id)=>op==='paint_pass' ? paintResult(h,id) :
+   op==='refine_map' ? {status:'ok',cells:[{rect:[128,256,128,128],score:12,edges:6,lost_edges:4,light_delta:-8,soft:0.1}]} : undefined);
  try {
   await singleGoalChat(h); await h.runtime.setMode('agent');
   await h.runtime.prompt(request);
+  h.runtime.finishGoal=async()=>({underpainted:true,goal:{reference:{...h.runtime.study.references[0],width:768,height:1024},source:[0,0,768,1024],target:[0,0,768,1024]}});
   await h.runtime.prompt('',{start_plan:true});
   for(let i=0;i<5;i++) {
    const move=h.runtime.goal.moves.at(-1);
@@ -5746,6 +5748,14 @@ test('five-stage painting advances on Keep, preserves intent and offers transfer
    assert.deepEqual(move.skill_execution.injected,[skill]);
    assert.deepEqual(move.skill_execution.opened,[]);
    assert.equal(prompts[i].split('<skill name="'+skill+'"').length,2);
+   if(i>0) {
+    assert.deepEqual(move.study_inspection.regions[0].rect,[128,256,128,128]);
+    assert.match(prompts[i],/128,256,128,128/);
+    if(i===1 || i===4) {
+     assert.ok(offered[i].includes('refine_to_goal'));
+     assert.match(prompts[i],/lost_edges/);
+    }
+   } else assert.equal(move.study_inspection,undefined);
    if(i===2) {
     assert.ok(offered[i].includes('paint_recipe'));
     assert.match(prompts[i],/Prefer paint_recipe/);

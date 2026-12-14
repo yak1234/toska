@@ -16,7 +16,7 @@ import { exemption } from '../src/goal-likeness.ts';
 import { encodePlane, decodePlane } from '../src/shapes/png.ts';
 
 const CANVAS = { width: 6000, height: 4500 };
-const GAIN = { fine: 3, finer: 2 };
+const GAIN = { fine: 3, finer: 2, edges: 2 };
 
 // The squares a finish's mask covers (their centres), as the plugin paints them.
 async function covered(params, keys) {
@@ -360,4 +360,30 @@ test('explicit global refinement avoids selection prompts while retaining area l
     'Refine the whole picture outside the mask.',
     'Refine the whole painting around the church.',
   ]) assert.match(refineToGoalNote({ text, area: false, finished: true, reading }), /ask_for_selection/, text);
+});
+
+test('lost-edge focus spends one round on at most three missing boundaries, ignoring color drift and protection',async t=>{
+ const {runtime,tool,of}=await setup(t,{scores:{'0,0':20,'512,0':12,'1024,0':11,'1536,0':10,'2048,0':9,'2560,0':8},protectedAreas:[{bounds:[512,0,512,512]}]});
+ const native=runtime.callNative.bind(runtime);
+ runtime.callNative=async(...args)=>{
+  const r=await native(...args);
+  if(r.cells)for(const c of r.cells)c.lost_edges=[0,10,1,5,4,6][c.rect[0]/512] * (of('finish').length ? .5 : 1);
+  return r;
+ };
+ const result=report(await tool.execute('detail',{focus:'lost_edges'}));
+ assert.deepEqual(of('finish').flatMap(c=>c.squares),['1536,0','2048,0','2560,0']);
+ assert.equal(result.rounds.length,1);
+ assert.equal(result.converged,false);
+ assert.equal(result.focus,'lost_edges');
+ assert.equal(of('finish')[0].params.detail,'edges');
+ assert.equal(of('area_accents').length,0);
+ assert.equal(result.rounds[0].regions[0].lost_before,6);
+ assert.equal(result.rounds[0].regions[0].lost_after,3);
+ assert.equal(result.rounds[0].regions[0].rect[0],2560);
+});
+
+test('lost-edge focus never falls back to broad repainting on an older plugin',async t=>{
+ const {tool,of}=await setup(t);
+ await assert.rejects(tool.execute('detail',{focus:'lost_edges'}),/lost.edge/i);
+ assert.equal(of('finish').length,0);
 });

@@ -15,7 +15,7 @@ import { chooseByLook, cropOut, SWATCH_PX } from './luna-materials.ts';
 import { ensureMaterial } from './texture-library.ts';
 import { transferJobId, underpaintingState, underpaintingRefusal, closedNote, UNDERPAINTING_MOVE_NOTE } from './underpainting-move.ts';
 import { goalSpec } from './goal-spec.ts';
-import { refineToGoalNote, TOUCH_UP } from './refine-goal.ts';
+import { refineToGoalNote, TOUCH_UP, refineSide, studyInspection } from './refine-goal.ts';
 import { readMessage, messagePolicy, aspectChanges } from './message-reading.ts';
 import { resolvedViewSide, resolvedCropSide, modelKey, VIEW_SIDE_TODAY } from './view-size.ts';
 import { addCloseupCrops, callArea, CROP_SIDE as CLOSEUP_SIDE } from './closeup-crops.ts';
@@ -292,6 +292,7 @@ function strokeArea(args) {
 // Did the call's action `index` run and succeed? A batch reports each action (tools.mjs); a reference job its status.
 function actionSucceeded(response, index, call) {
   const details = response?.details ?? {};
+  if (call?.tool === 'refine_to_goal') return details.refine?.applied === true && !details.refine.ended;
   if (call?.tool === 'paint_batch') return details.batch?.find(entry => entry.action === index + 1)?.status === 'ok';
   return !['failed','stopped','paused','interrupted','partial','awaiting_review'].includes(details.status);
 }
@@ -5185,13 +5186,30 @@ export class StudioRuntime extends PaintingRuntime {
       return result.status==='visible' && before.data===after.content.data ? {status:'unknown'} : result;
     } catch { return {status:'unknown'}; }
   }
+  async inspectStudy(move, stage, canvas) {
+    if (stage < 1 || stage > 4 || canvas.region || this.cancelRequested || this.paintOnlyArea()) return '';
+    try {
+      const {goal,underpainted} = await this.finishGoal(canvas);
+      if (!underpainted || !goal) return '';
+      const map = await this.callNative('refine_map',{goal:await goalSpec(goal),cell:refineSide(canvas),soft:true});
+      move.study_inspection = studyInspection(stage,map.cells,canvas.protected_areas ?? []);
+    } catch {
+      move.study_inspection = {unavailable:true};
+      return '\nNative study comparison unavailable. Inspect the canvas visually.\n';
+    }
+    const purpose = stage === 2 ? 'extra texture, which may be deliberate brushwork'
+      : stage === 3 ? 'lighting differences (positive light_delta means the reference is brighter)'
+      : 'lost edge contrast. If appropriate use refine_to_goal with focus "lost_edges" for one targeted round';
+    return '\nNative full-size comparison for '+purpose+'. Inspect these canvas boxes [x,y,width,height] before painting. Keep intentional differences. An empty list does not prove completion.\n'
+      + JSON.stringify(move.study_inspection.regions) + '\n';
+  }
   recordSkillExecution(move, stage) {
     const completion = move.completion ?? {status:'unknown'};
     const blocked = !!(this.cancelRequested || this.runError || move.host_undos || move.review?.undone_batches ||
       move.review?.findings?.length || move.luna_stopped || this.goal.question);
     move.skill_execution = finishSkills(move.skill_execution,completion.status,blocked,completion.techniqueProbability);
     const output = {move:move.number,stage:stageSkills[stage] ?? null,...move.skill_execution,completion,
-      prefer_recipe:!!move.prefer_recipe, mode:this.lunaMode()};
+      ...(move.study_inspection ? {study_inspection:move.study_inspection} : {}), prefer_recipe:!!move.prefer_recipe, mode:this.lunaMode()};
     this.diagnostics?.record({type:'skill_execution',...output});
     try {
       this.tracing?.start(null,'skill-execution',{output},{asType:'event'},
@@ -5301,6 +5319,7 @@ export class StudioRuntime extends PaintingRuntime {
         injected.push(stageSkill);
       }
       if (suggestRepaint) skillNote += '\nRecommended skill for the surface pass: repaint-area.\n';
+      if (studyStage > 0) skillNote += await this.inspectStudy(move,studyStage,canvas);
       const dotNote = move.prefer_recipe && dotGuidance(move.intent ?? move.request);
       if (dotNote) skillNote += '\n'+dotNote+'\n';
       if (move.prefer_recipe) skillNote += '\nPrefer paint_recipe for broad surfaces, one bounded recipe per material. Sample local colors, protect edges, and use typed strokes for small details. Follow the artist’s explicit method and all tool restrictions.\n';

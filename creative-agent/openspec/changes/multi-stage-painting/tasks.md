@@ -20,3 +20,10 @@
 - [x] 5.3 Assess visible completion in the configured Luna mode and preserve manual review.
 - [x] 5.4 Supply the active stage guide and test delivery without duplicate underpainting advice.
 - [ ] 5.5 Compare real Dev traces with layer changes and verify Guide and Evaluate behavior on visible, subtle, unchanged and undone results.
+
+## 6. Native stage inspection and detail recovery
+- [x] 6.1 Separate missing edge contrast, extra texture and signed light differences in the native map.
+- [x] 6.2 Add bounded stage-specific suggestions and diagnostic evidence to approved study moves.
+- [x] 6.3 Add one stroke-only recovery round with protected-region exclusion, before and after measurements and mask tests.
+- [x] 6.4 Replay both passes offline on saved underpaintings without changing the benchmark.
+- [ ] 6.5 Verify live stage choices, saved layers, Stop, Undo and visual results on a matching Dev build with new references.

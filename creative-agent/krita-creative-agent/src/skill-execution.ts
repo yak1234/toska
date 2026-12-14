@@ -3,8 +3,8 @@
 export const stageSkills = ['reference-transfer','study-edges','study-brushwork','study-lighting','study-finish'];
 const techniques:Record<string,string[]> = {
  'reference-transfer':['paint_from_reference','continue_reference_painting','paint_reference_edges','paint_reference_surface'],
- 'study-edges':['paint_finish'], 'study-brushwork':['paint_recipe'],
- 'study-lighting':['paint_accents','paint_recipe'], 'study-finish':['paint_accents','paint_recipe'],
+ 'study-edges':['paint_finish','refine_to_goal'], 'study-brushwork':['paint_recipe'],
+ 'study-lighting':['paint_accents','paint_recipe'], 'study-finish':['paint_accents','paint_recipe','refine_to_goal'],
  'texture-and-brushwork':['paint_recipe'], 'lighting-and-shadow':['fill_region'],
  'repaint-area':['paint_recipe','paint_pass'], 'paint-sky':['paint_recipe'],
  'repeat-motif':['stamp_material'], 'guided-trace':['draw_guide']

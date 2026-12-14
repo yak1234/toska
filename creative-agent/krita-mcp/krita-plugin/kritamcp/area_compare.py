@@ -68,11 +68,12 @@ def _gradient(bgr, sigma):
     return np.hypot(cv2.Sobel(grey, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(grey, cv2.CV_32F, 0, 1, ksize=3)) / 8
 
 
-def difference_maps(canvas_bgr, goal_bgr, sigmas):
+def difference_maps(canvas_bgr, goal_bgr, sigmas, *, directional=False):
     """Per pixel: colour (ΔE of the blurred pair) and edges (|gradient magnitude difference|), float32."""
     colour = np.linalg.norm(_lab(canvas_bgr, sigmas[0]) - _lab(goal_bgr, sigmas[0]), axis=2)
-    edges = np.abs(_gradient(canvas_bgr, sigmas[1]) - _gradient(goal_bgr, sigmas[1]))
-    return colour, edges
+    delta = _gradient(goal_bgr, sigmas[1]) - _gradient(canvas_bgr, sigmas[1])
+    # Extra texture on the canvas contributes to the old symmetric score, never to lost edges.
+    return (colour, np.abs(delta), np.maximum(delta, 0)) if directional else (colour, np.abs(delta))
 
 
 def squares(rect, side):
@@ -90,7 +91,7 @@ def squares(rect, side):
 
 def measure(read_canvas, read_goal, rect, width, height, cell=None, tile=None, breathe=None, soft=False):
     """The area's full-size difference: {'colour', 'edges', 'pixels'} and, with `cell`, every cell's own ([x, y, w, h],
-    colour, edges; with `soft` its goal's soft share too). read_canvas(rect) -> BGR(A) uint8, read_goal(rect) -> BGR uint8,
+    colour, edges; with `soft` also soft share, lost contrast and signed goal-minus-canvas luminance). read_canvas(rect) -> BGR(A) uint8, read_goal(rect) -> BGR uint8,
     both of canvas rect [x, y, w, h].
     Square by square (TILE, a whole number of cells), each read padded by the blurs' reach, so the sums do not depend on
     the squares."""
@@ -106,15 +107,22 @@ def measure(read_canvas, read_goal, rect, width, height, cell=None, tile=None, b
         padded = finish.grow(square, pad, width, height)
         canvas = read_canvas(padded)[..., :3]
         goal = read_goal(padded)
-        colour, edges = difference_maps(np.ascontiguousarray(canvas), goal, sigmas)
+        colour, edges, *lost = difference_maps(np.ascontiguousarray(canvas), goal, sigmas, directional=bool(sizes))
         inner = (slice(square[1] - padded[1], square[1] - padded[1] + square[3]), slice(square[0] - padded[0], square[0] - padded[0] + square[2]))
         colour, edges = colour[inner], edges[inner]
         sums['colour'] += float(colour.sum()); sums['edges'] += float(edges.sum()); sums['pixels'] += colour.size
         if cell:
+            if sizes:
+                import cv2
+                light = cv2.subtract(cv2.cvtColor(goal[inner], cv2.COLOR_BGR2GRAY),
+                                     cv2.cvtColor(canvas[inner], cv2.COLOR_BGR2GRAY), dtype=cv2.CV_16S)
             for part in squares(square, cell):
                 key = (part[0] // cell, part[1] // cell)
                 view = (slice(part[1] - square[1], part[1] - square[1] + part[3]), slice(part[0] - square[0], part[0] - square[0] + part[2]))
-                entry = cells.setdefault(key, [0.0, 0.0, 0, part])
+                entry = cells.setdefault(key, [0.0, 0.0, 0, part, 0.0, 0.0])
+                if lost:
+                    entry[4] += float(lost[0][inner][view].sum())
+                    entry[5] += float(light[view].sum())
                 entry[0] += float(colour[view].sum()); entry[1] += float(edges[view].sum()); entry[2] += colour[view].size
             if sizes:
                 # The Finish's soft mask, read with its own (wider) pad so it equals the whole canvas's mask here.
@@ -133,7 +141,8 @@ def measure(read_canvas, read_goal, rect, width, height, cell=None, tile=None, b
     if cell:
         out['cells'] = [dict({'rect': entry[3], 'colour': round(entry[0] / entry[2], 3), 'edges': round(entry[1] / entry[2], 3),
                               'score': round((entry[0] + entry[1]) / entry[2], 3)},
-                             **({'soft': round(softs[key][0] / max(1, softs[key][1]), 3)} if key in softs else {}))
+                             **({'lost_edges': round(entry[4] / entry[2], 3), 'light_delta': round(entry[5] / entry[2], 2),
+                                 'soft': round(softs[key][0] / max(1, softs[key][1]), 3)} if key in softs else {}))
                         for key, entry in cells.items()]
         out['cells'].sort(key=lambda c: -c['score'])
     return out

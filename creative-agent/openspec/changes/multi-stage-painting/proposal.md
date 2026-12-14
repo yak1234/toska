@@ -10,3 +10,7 @@ An artist can ask for a single edge pass across the whole painting and get a ful
 
 ## Impact
 The companion owns routing, plan state and review. Existing native painting operations and the panel remain the execution surface. Existing plans and the default single-move workflow remain available.
+
+## Native detail recovery
+
+The first 20 saved benchmark composition outputs each stopped after one reference transfer. Add full-resolution measurements to guide the subsequent stages and a bounded edge pass that leaves soft areas alone. This change spans the Toska plugin and companion. The agent chooses where a departure is intentional.
