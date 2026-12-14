@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {generateReferencePlan,generateEdgePlan,generateSurfacePlan,estimateReferenceStrokes,EDGE_LIMIT,SURFACE_LIMIT} from '../src/reference-generator.mjs';
-import {referenceTools,transferRefusal,stretchRefusal,partShare,existingPainting,PAINTED_SHARE,fitStepsToTime,fitStepsToBudget,AGENT_MOVE_STROKES,repaintBudget,wholeReferenceRefusal,groundStops,STROKES_PER_SECOND,TRANSFER_TIME_SHARE,canvasSteps,underpaintingBudget,UNDERPAINTING_CANVAS_STEPS,UNDERPAINTING_STROKES,UNDERPAINTING_MINUTES,MEASURED_STROKES_PER_SECOND} from '../src/reference-tool.mjs';
+import {referenceTools,transferRefusal,stretchRefusal,partShare,existingPainting,PAINTED_SHARE,fitStepsToTime,fitStepsToBudget,AGENT_MOVE_STROKES,repaintBudget,wholeReferenceRefusal,groundStops,STROKES_PER_SECOND,TRANSFER_TIME_SHARE,canvasSteps,underpaintingBudget,UNDERPAINTING_CANVAS_STEPS,UNDERPAINTING_STROKES,UNDERPAINTING_MINUTES,MEASURED_STROKES_PER_SECOND,coarseBaseBudget,COARSE_BASE_MIN,COARSE_BASE_MAX,COARSE_BASE_STROKES_PER_MP} from '../src/reference-tool.mjs';
 import {PLAN_STROKES_MAX} from '../src/reference-limits.ts';
 const recipe={name:'Portrait',reference_id:'ref',preset:'Basic',source:[0,0,24,24],target:[2,2,48,48],steps:[6,3,1.5],focal_regions:[[6,6,12,12]],seed:42};
 const canvas={width:64,height:64,revision:'r0'};
@@ -665,4 +665,15 @@ test('a surface transfer from a crop too large to analyse whole keeps the recipe
   const job=JSON.parse(await readFile(join(folder,(await readdir(folder)).find(n=>n.endsWith('.json'))),'utf8'));
   assert.deepEqual(job.recipe.source,[0,0,side,side],'the job keeps the source as asked');
  }finally{await h.close();}
+});
+
+// The coarse base under a local crop (unified asset painting, 2026-12-09): a quick foundation before the local Finish, so its
+// budget follows the crop's area between COARSE_BASE_MIN and COARSE_BASE_MAX strokes.
+test('the coarse base budget follows the crop\u2019s area and is clamped at both ends',()=>{
+ assert.deepEqual([COARSE_BASE_MIN,COARSE_BASE_MAX,COARSE_BASE_STROKES_PER_MP],[15000,25000,5000]);
+ assert.equal(coarseBaseBudget([0,0,500,500]),COARSE_BASE_MIN,'a small crop: the floor');
+ assert.equal(coarseBaseBudget([0,0,0,0]),COARSE_BASE_MIN,'an empty crop: the floor');
+ assert.equal(coarseBaseBudget([100,100,2000,2000]),20000,'4 MP: in between, by area');
+ assert.equal(coarseBaseBudget([0,1599,6000,2901]),COARSE_BASE_MAX,'a quarter of a 6000 x 4500 canvas and more: the ceiling');
+ assert.ok(coarseBaseBudget([0,0,1800,2000])<coarseBaseBudget([0,0,2000,2200]),'a larger crop gets more strokes');
 });

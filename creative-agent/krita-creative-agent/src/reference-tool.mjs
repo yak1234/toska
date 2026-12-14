@@ -138,6 +138,15 @@ export const AGENT_MOVE_STROKES=40000;
 // the move's budget and never over the underpainting's.
 export const REPAINT_FINE_PX=8;
 export const repaintBudget=([,,w,h])=>Math.min(250000,Math.max(AGENT_MOVE_STROKES,Math.round(w*h*(1+1/5.76)/REPAINT_FINE_PX**2)));
+// The coarse base of a local crop (unified asset painting, 2026-12-09): the Hybrid Crisp pass paints a local AI edit as a
+// quick coarse base from its picture, then a local fine Finish and accents bring the detail. The base only has to cover the
+// crop, so its budget follows the crop's area at COARSE_BASE_STROKES_PER_MP (one stroke per 200 canvas px², about 14 px
+// between dabs), never under COARSE_BASE_MIN (a small part still gets an even ground) nor over COARSE_BASE_MAX (a large
+// part stays fast: the Finish refines it): 3 MP and less the floor, 5 MP and more the ceiling.
+export const COARSE_BASE_MIN=15000;
+export const COARSE_BASE_MAX=25000;
+export const COARSE_BASE_STROKES_PER_MP=5000;
+export const coarseBaseBudget=([,,w,h])=>Math.min(COARSE_BASE_MAX,Math.max(COARSE_BASE_MIN,Math.round(Math.max(0,w)*Math.max(0,h)/1e6*COARSE_BASE_STROKES_PER_MP)));
 // The whole-picture underpainting (rehearsal in Toska, 2026-10-24, New Moscow: a 1448 x 1086 goal onto 6000 x 4500):
 // under the move budget its steps were widened from [5,2,1] to [16.89,6.76,3.38] source px, 28 canvas px between fine
 // dabs, coarse at preview scale (39,958 strokes in 57 s, 700 a second). It is the picture's foundation and a move of its

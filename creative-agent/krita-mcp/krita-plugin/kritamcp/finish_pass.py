@@ -73,6 +73,10 @@ DETAILS = {'normal': {}, 'fine': {'width': (2, 4), 'length': (6, 18), 'spacing':
            'finer': {'width': (1.5, 2), 'length': (4, 10), 'spacing': 2, 'stop': 14, 'r': 2}}
 DETAIL_LEVELS = ('normal', 'fine', 'finer')
 FINE_SHARE = 0.15                             # fine and finer: at most this share of the canvas a call
+# Local-crop painting (unified asset painting, 2026-12-09): a subject placed from an asset is painted inside its own shape,
+# and a foreground subject is often a quarter of the canvas. Inside a shape (its own pixels, never its box) fine and finer
+# may cover up to LOCAL_FINE_SHARE; a box or a selection keeps FINE_SHARE. Past it the companion steps down to normal.
+LOCAL_FINE_SHARE = 0.35
 TILE = 512                                    # work square: only the squares the area touches are read and written
 RESPONSIVE_SECONDS = 0.2                      # Krita's events run at least this often during a pass
 MAX_GOAL_BYTES = 64 * 1024 * 1024             # creative_reference.py REFERENCE_FILE_BYTES and REFERENCE_PIXELS
@@ -571,7 +575,11 @@ class FinishCraft:
             # The area's own pixels, not its bounding box (review finding: a thin diagonal part was refused by its box).
             coverage_of = self._finish_limit(doc, session, params)[0]
             share = sum(float(coverage_of(*t).sum()) if coverage_of else t[2] * t[3] for t in work) / float(doc.width() * doc.height())
-            if share > FINE_SHARE:
+            if params.get('inside_shape') and share > LOCAL_FINE_SHARE:
+                raise ValueError('Nothing was painted: fine detail paints at most %d%% of the canvas inside a shape (this area is %d%%). '
+                                 'Finish this shape at normal detail, or split it into smaller parts.'
+                                 % (round(LOCAL_FINE_SHARE * 100), round(share * 100)))
+            if not params.get('inside_shape') and share > FINE_SHARE:
                 raise ValueError('Nothing was painted: fine detail paints at most %d%% of the canvas a call (this area is %d%%). '
                                  'For a larger area call refine_to_goal with it (the artist\u2019s Paint only here area by default, or a box): '
                                  'it refines the area square by square, fine then finer, where it still differs from the goal.'

@@ -150,3 +150,79 @@ test('the studio hears when the whole picture was finished (not an area, not fin
   await tool.execute('f3', {});
   assert.deepEqual(heard.at(-1), { whole: false });
 });
+
+// Local target (unified asset painting, 2026-12-09): the Hybrid Crisp pass finishes a local AI edit from its own picture,
+// placed where its crop sits; no whole-picture underpainting or goal is needed for that.
+async function withLocal(t, options) {
+  const s = await setup(t, options);
+  const bytes = encodePlane({ width: 4, height: 4, data: new Uint8Array(16) });
+  const path = join(s.runtime.study.directory, 'local-edit-2.png');
+  await writeFile(path, bytes);
+  const local = { id: 'local-edit-2', role: 'reference', name: 'local-edit-2.png', path, width: 800, height: 800 };
+  s.runtime.study.references.push(local);
+  return { ...s, local, localSha: createHash('sha256').update(bytes).digest('hex') };
+}
+
+test('a local reference: fine detail from its own picture where its crop sits, with no goal and no underpainting', async t => {
+  let sharpenAsked = 0;
+  const { tool, finishes, local, localSha, runtime } = await withLocal(t, { underpainted: false, placed: 'none', sharpenFirst: async () => { sharpenAsked++; return 'Sharpen first'; } });
+  const heard = [];
+  runtime.finishDone = scope => heard.push(scope);
+  const result = await tool.execute('f1', { reference_id: 'local-edit-2', source: [0, 0, 800, 800], target: [1000, 1000, 1600, 1600], area: { box: [1100, 1100, 1400, 1400] }, detail: 'fine' });
+  const [call] = finishes();
+  assert.deepEqual(call.params, { name: 'Finish', goal: { path: local.path, sha256: localSha, size: [800, 800], source: [0, 0, 800, 800], target: [1000, 1000, 1600, 1600] },
+    box: [1100, 1100, 1400, 1400], detail: 'fine' });
+  assert.equal(sharpenAsked, 0, 'the goal’s Sharpen offer is not about a local picture');
+  assert.match(text(result), /"goal":\{"id":"local-edit-2"/);
+  assert.match(text(result), /"placed_by":"local"/);
+  assert.deepEqual(heard, [{ whole: false }]);
+  // No area named: the local picture's own target.
+  await tool.execute('f2', { reference_id: 'local-edit-2', source: [0, 0, 800, 800], target: [1000, 1000, 1600, 1600] });
+  assert.deepEqual(finishes()[1].params.box, [1000, 1000, 1600, 1600]);
+  // A target reaching past the canvas: the box is its part on the canvas. The whole picture named: still not a whole Finish.
+  await tool.execute('f3', { reference_id: 'local-edit-2', source: [0, 0, 800, 800], target: [5000, 4000, 1600, 1600] });
+  assert.deepEqual(finishes()[2].params.box, [5000, 4000, 1000, 500]);
+  await tool.execute('f4', { reference_id: 'local-edit-2', source: [0, 0, 800, 800], target: [1000, 1000, 1600, 1600], area: 'whole' });
+  assert.deepEqual(heard.map(h => h.whole), [false, false, false, false]);
+});
+
+test('a local reference must be attached, given with source and target of the same proportions, and on the canvas', async t => {
+  const { tool, finishes } = await withLocal(t, { underpainted: false, placed: 'none' });
+  await assert.rejects(tool.execute('f1', { reference_id: 'nope', source: [0, 0, 8, 8], target: [0, 0, 8, 8] }), /attached reference/i);
+  await assert.rejects(tool.execute('f2', { reference_id: 'local-edit-2', target: [0, 0, 8, 8] }), /reference_id, source and target together/);
+  await assert.rejects(tool.execute('f3', { reference_id: 'local-edit-2', source: [0, 0, 900, 800], target: [0, 0, 900, 800] }), /fit the reference/);
+  await assert.rejects(tool.execute('f4', { reference_id: 'local-edit-2', source: [0, 0, 800, 800], target: [0, 0, 1600, 800] }), /proportions/);
+  await assert.rejects(tool.execute('f5', { reference_id: 'local-edit-2', source: [0, 0, 800, 800], target: [7000, 5000, 100, 100] }), /canvas/);
+  assert.equal(finishes().length, 0);
+});
+
+test('the chat’s own goal named as the reference keeps the whole-picture rules', async t => {
+  const { tool, finishes } = await withLocal(t, { underpainted: false });
+  await assert.rejects(tool.execute('f1', { reference_id: 'goal', source: [0, 0, 1448, 1086], target: [0, 0, 6000, 4500] }), error => error.message === NOT_UNDERPAINTED);
+  assert.equal(finishes().length, 0);
+});
+
+// Review finding (task 5, round 1): a local subject of a quarter of the canvas must reach the plugin as its own shape, where
+// fine is allowed up to 35% (finish_pass.py LOCAL_FINE_SHARE); a box keeps 15%. The mask is the host's (runFinish), never
+// the painter's.
+test('the host finishes a local edit inside its own mask: sent as inside_shape with fine detail; the painter cannot give one', async t => {
+  const { runFinish } = await import('../src/finish-tool.ts');
+  const s = await withLocal(t, { underpainted: false, placed: 'none' });
+  const dependencies = { goal: canvas => s.runtime.finishGoal(canvas), finish: async (id, params) => ({ content: [], details: await s.runtime.callNative('finish', params, id) }) };
+  const mask = { mask_path: join(s.runtime.study.directory, '.shapes', 'local-edit-2.png'), bounds: [1500, 1125, 3000, 2250] };   // 25% of 6000 x 4500
+  const args = { reference_id: 'local-edit-2', source: [0, 0, 800, 800], target: [1875, 1125, 2250, 2250], detail: 'fine' };
+  s.runtime.paintOnlyArea = () => ({ mask_path: 'unused', bounds: [0, 0, 1, 1] });
+  await runFinish(s.runtime, dependencies, 'h1', args, { insideShape: mask });
+  const [call] = s.finishes();
+  assert.deepEqual(call.params.inside_shape, mask, 'the edit’s mask, not the Paint only here area');
+  assert.equal(call.params.detail, 'fine');
+  assert.equal('box' in call.params, false);
+  await assert.rejects(runFinish(s.runtime, dependencies, 'h2', { ...args, area: { box: [0, 0, 10, 10] } }, { insideShape: mask }), /one area/);
+  await assert.rejects(runFinish(s.runtime, dependencies, 'h3', {}, { insideShape: mask }), /local reference only/);
+  // The painter's tool: no mask; without an area its local Finish is the target as a box (the plugin keeps 15% there).
+  delete s.runtime.paintOnlyArea;
+  await s.tool.execute('p1', { ...args, insideShape: mask });
+  assert.equal(s.finishes()[1].params.inside_shape, undefined);
+  assert.deepEqual(s.finishes()[1].params.box, [1875, 1125, 2250, 2250]);
+  assert.equal(s.finishes().length, 2);
+});

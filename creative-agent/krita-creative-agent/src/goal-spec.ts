@@ -23,7 +23,7 @@ export async function fileHash(path: string): Promise<string> {
 
 const hundredths = (v: number) => Math.round(v * 100) / 100;
 /** The spec the plugin checks; throws when the goal's size is unknown. */
-export async function goalSpec(goal: PlacedGoal): Promise<GoalSpec> {
+export async function goalSpec(goal: Pick<PlacedGoal, 'reference' | 'source' | 'target'>): Promise<GoalSpec> {
   const width = Number(goal.reference.width), height = Number(goal.reference.height);
   if (!(width > 0 && height > 0)) throw new Error('The goal image’s size is unknown: attach it again.');
   return { path: goal.reference.path, sha256: await fileHash(goal.reference.path), size: [width, height],

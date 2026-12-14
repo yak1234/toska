@@ -5,6 +5,10 @@
 // surface and edge passes, a refinement, a second transfer) pulls it back to the underpainting: seen live 2026-11-23,
 // test chat 03c8c7e2, where the tower's windows were blended away in the move that painted them. Such a pass is turned
 // away over a repainted area; with the fitted picture as its reference it goes through. Pure arithmetic.
+// Follow-up play (unified asset painting, 2026-12-09): a local AI edit of one crop, painted from its own picture (its coarse
+// base, local Finish and accents), may overlap a part painted earlier: it reads that picture, not the underpainting. A pass
+// naming a reference that is not one of the chat's goals, inside a bounded target (under LOCAL_SHARE of the canvas), goes
+// through. When the caller does not name the goals, any id could be the goal, so nothing is let through on a reference.
 
 /** One area repainted from an attached picture: the fitted picture kept for it, its box on the canvas, the move that painted it. */
 export type Repainted = { part: string; asset: string; fitted_id: string; bounds: number[]; size: [number, number]; move?: number };
@@ -13,6 +17,8 @@ export type Repainted = { part: string; asset: string; fitted_id: string; bounds
 export const GOAL_PASSES = ['paint_from_reference', 'paint_reference_edges', 'paint_reference_surface', 'paint_finish', 'refine_to_goal', 'paint_accents'];
 /** A pass covering less than this share of a repainted area only grazes it. */
 export const KEPT_SHARE = 0.2;
+/** A pass on less than this share of the canvas is local (reference-tool.mjs WHOLE_SHARE: a transfer on more is whole). */
+export const LOCAL_SHARE = 0.9;
 
 const isRect = (value: unknown): value is number[] => Array.isArray(value) && value.length >= 4 && value.slice(0, 4).every(n => typeof n === 'number' && Number.isFinite(n));
 function meet(a: number[], b: number[]): number[] | null {
@@ -29,11 +35,15 @@ export function passTarget(_tool: string, args: Record<string, unknown>, canvas:
 }
 
 /** Why this call must not run (it would paint a repainted area back toward the goal), or null. */
-export function repaintKept(call: { tool: string; args: Record<string, unknown>; repainted: Repainted[]; canvas: [number, number]; area: number[] | null }): string | null {
+export function repaintKept(call: { tool: string; args: Record<string, unknown>; repainted: Repainted[]; canvas: [number, number]; area: number[] | null;
+  /** The ids of the chat's goal pictures (the goal and what the underpainting was transferred from); unknown: none local. */
+  goals?: readonly string[] }): string | null {
   if (!GOAL_PASSES.includes(call.tool) || !call.repainted.length) return null;
   const reference = typeof call.args.reference_id === 'string' ? call.args.reference_id : null;
   const target = passTarget(call.tool, call.args, call.canvas, call.area);
   if (!target) return null;
+  // A local picture (not a goal) on part of the canvas: it paints that picture, not the underpainting, back.
+  if (reference && call.goals && !call.goals.includes(reference) && target[2]! * target[3]! < LOCAL_SHARE * call.canvas[0] * call.canvas[1]) return null;
   const hit = call.repainted.filter(done => {
     if (reference && reference === done.fitted_id) return false;
     const shared = meet(target, done.bounds);

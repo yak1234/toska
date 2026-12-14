@@ -361,6 +361,34 @@ class FinishOperationTests(SpikeScale, region_tests.RegionSetup, unittest.TestCa
         with self.assertRaisesRegex(ValueError, r'at most 15%.*refine_to_goal'):
             self.run_finish('big', selection='Church', detail='fine')
 
+    def shape(self, name, box):
+        """An element's shape {mask_path, bounds} filling `box`, in the chat folder's .shapes (removed with the folder)."""
+        from test_element_shapes import png
+        folder = os.path.join(self.h._creative_session['output'], '.shapes')
+        os.makedirs(folder, exist_ok=True)
+        x, y, w, h = box
+        path = os.path.join(folder, 'found-%s.png' % name)
+        with open(path, 'wb') as stream:
+            stream.write(png(w, h, [bytes([255]) * w for _ in range(h)]))
+        return {'mask_path': path, 'bounds': [x, y, w, h]}
+
+    def test_fine_detail_in_a_shape_may_cover_a_local_subject_up_to_its_own_share(self):
+        # Local-crop painting (unified asset painting, review focus 4): a foreground subject placed from an asset is often a
+        # quarter of the canvas; inside its own shape, fine detail is allowed up to LOCAL_FINE_SHARE. A box or a selection
+        # keeps FINE_SHARE, and a larger shape is refused cleanly (the companion steps down to normal).
+        self.assertEqual((finish.FINE_SHARE, finish.LOCAL_FINE_SHARE), (0.15, 0.35))
+        quarter = self.shape('subject', [300, 100, 300, 200])                                # 60,000 of 240,000: 25%
+        result = self.run_finish('local-fine', inside_shape=quarter, detail='fine')
+        self.assertEqual(result['status'], 'ok', result.get('error'))
+        self.assertEqual(result['finish']['detail'], 'fine')
+        with self.assertRaisesRegex(ValueError, r'fine detail paints at most 15%'):
+            self.run_finish('box-fine', box=[300, 100, 300, 200], detail='fine')
+        before = len(self.h.doc.root.childNodes())
+        large = self.shape('large', [200, 80, 400, 240])                                    # 96,000: 40%
+        with self.assertRaisesRegex(ValueError, r'fine detail paints at most 35% of the canvas inside a shape \(this area is 40%\)'):
+            self.run_finish('large-fine', inside_shape=large, detail='fine')
+        self.assertEqual(len(self.h.doc.root.childNodes()), before, 'nothing painted when refused')
+
     def test_a_layer_with_nothing_to_show_is_not_left_in_the_group(self):
         flat = np.full((200, 300, 3), (180, 150, 120), np.uint8)              # a goal with no structure: all soft
         data = cv2.imencode('.png', flat)[1].tobytes()

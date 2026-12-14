@@ -20,6 +20,10 @@
 //   and names no source, the plugin compares the goal (sharpened when it is) with the canvas there at full canvas
 //   resolution (area_compare.py area_accents, at most 4 MP) and answers in canvas pixels. The whole picture keeps the
 //   reduced comparison (its thresholds unchanged).
+// - Local target (unified asset painting, 2026-12-09): a reference other than the chat's goal given with source and target
+//   (a local AI edit of one crop) is compared at full size too, from its own picture where its crop sits; the area
+//   defaults to its target. The host's Hybrid Crisp pass calls runAccents with skipConfirm (a deterministic pass the artist
+//   already started): no question, still at most MOST. The painter's tool never skips the question.
 // The studio's native calls come in as dependencies, so this module imports no .mjs.
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -83,7 +87,7 @@ type Result = AgentToolResult<unknown>;
 type Observation = { width?: unknown; height?: unknown; image_path?: unknown; unguided_path?: unknown; image_width?: unknown; image_height?: unknown;
   protected_areas?: { name: string; bounds: number[] }[]; region?: unknown };
 export type AccentsRuntime = CanvasHost & {
-  study: { directory: string; references?: { id: string; width?: number; height?: number }[]; shapes_declined?: boolean };
+  study: { directory: string; references?: { id: string; path?: string; width?: number; height?: number }[]; shapes_declined?: boolean };
   decisionObservation?: Observation | null;
   emit(event: Record<string, unknown>): void;
   /** The move (or plan step) a confirmation belongs to (studio.mjs). */
@@ -166,6 +170,10 @@ export function accentAdjustments(accents: Accent[], map: (x: number, y: number)
 
 const json = (value: unknown): Result['content'][number] => ({ type: 'text', text: JSON.stringify(value) });
 
+/** The host's options for a direct call (not the painter's): skipConfirm adjusts more than ASK_ABOVE without the artist's
+ * question, for a deterministic pass the artist started (the Hybrid Crisp pass); never more than MOST. */
+export type AccentsOptions = { skipConfirm?: boolean };
+
 export function accentTools(runtime: AccentsRuntime, dependencies: AccentsDependencies): ToolDefinition<any, unknown>[] {
   return [{
     name: 'paint_accents', label: 'Painting accents', executionMode: 'sequential', parameters: accentsSchema,
@@ -176,125 +184,134 @@ export function accentTools(runtime: AccentsRuntime, dependencies: AccentsDepend
       + 'compares the reference with the canvas and adjusts only what the canvas lacks, strongest first, as one Accents group (one '
       + 'Undo). Not stretch-limited. Skips protected areas and says how many. '
       + `More than ${ASK_ABOVE} at once: show the artist the count and ask first.`,
-    execute: async (id: string, args: AccentsArgs, signal?: AbortSignal): Promise<Result> => {
-      signal?.throwIfAborted();
-      const started = Date.now();
-      const reference = runtime.study.references?.find(item => item.id === args.reference_id);
-      if (!reference) throw new Error('Unknown reference ID. Use the attachment list in the study context.');
-      const width = reference.width ?? 0, height = reference.height ?? 0;
-      if (args.area && typeof args.area === 'object' && 'shape' in args.area && !(await shapesAllowed(runtime)))
-        throw new Error('Accents inside an element’s shape need the shapes model, which is not allowed in this chat: give a box or a selection around it instead.');
-      // The canvas as it is now: its size, its protected areas, and the view the likeness is measured on.
-      const seen = await runtime.callNative('observe', {}) as Observation & { width: number; height: number };
-      runtime.decisionObservation = seen;
-      const canvas = { width: Number(seen.width), height: Number(seen.height) };
-      if (!(canvas.width > 0 && canvas.height > 0)) throw new Error('Open the painting first: there is no canvas to paint accents on.');
-      let source = args.source as Rect | undefined, target = args.target as Rect | undefined;
-      // In an area, from the placed goal: the full-size comparison (goal 7). Its placement is the goal's on the canvas.
-      const scopedArea = args.area === undefined ? !!runtime.paintOnlyArea?.() : args.area !== 'whole';
-      const placed = scopedArea && !source && !target && dependencies.findArea ? await dependencies.goal?.(canvas) ?? null : null;
-      const full = placed && placed.reference.id === args.reference_id ? placed : null;
-      if (full) { source = full.source.map(Math.round) as Rect; target = full.target.map(Math.round) as Rect; }
-      if (!source || !target) {
-        const whole = wholeMapping(width, height, canvas);
-        if (!source && !target && whole) ({ source, target } = whole);
-        else if (!source && target) source = [0, 0, width, height];
-        else if (source && !target) target = [0, 0, canvas.width, canvas.height];
-        else throw new Error('This reference has other proportions than the canvas: give source (the reference area) and target (where it sits on the canvas), same aspect ratio.');
-      }
-      if (!full && !(source[2] > 0 && source[3] > 0 && source[0] + source[2] <= width && source[1] + source[3] <= height)) throw new Error('Source crop must fit the reference.');
-      if (!full && Math.abs(source[2] / source[3] / (target[2] / target[3]) - 1) > 0.02) throw new Error('Source and target must have matching aspect ratios; crop instead of stretching.');
-      let scale = target[2] / source[2];
-      let map = (x: number, y: number): Point => [target![0] + (x - source![0]) * scale, target![1] + (y - source![1]) * scale];
-      // The area on the canvas, and the part of the reference under it.
-      let bounds: number[] = target, limit: { selection?: string; inside_shape?: { mask_path: string; bounds: number[] } } = {}, mask: { data: Uint8Array; width: number; bounds: number[] } | null = null;
-      const area = args.area ?? 'whole', scoped = args.area === undefined ? runtime.paintOnlyArea?.() ?? null : null;
-      if (scoped) {
-        // Paint only here: the artist's area is the default, its pixels as the plugin's limit (an element shape's file).
-        const plane = await loadAreaMask(scoped, runtime.study.directory);
-        bounds = plane.bounds; mask = { data: plane.data, width: plane.width, bounds: plane.bounds };
-        limit = { inside_shape: { mask_path: scoped.mask_path, bounds: plane.bounds } };
-      } else if (typeof area === 'object' && 'box' in area) bounds = area.box;
-      else if (typeof area === 'object' && 'selection' in area) {
-        const found = await runtime.callNative('select', { name: 'Accents area', steps: [/[+&-]/.test(area.selection) ? { feature: area.selection } : { saved: area.selection }] }).catch(() =>
-          runtime.callNative('select', { name: 'Accents area', steps: [{ feature: area.selection }] }));
-        bounds = found.bounds; limit = { selection: area.selection };
-      } else if (typeof area === 'object' && 'shape' in area) {
-        const shape = await canvasShape(runtime, area.shape);
-        const plane = decodePlane(await readFile(shape.mask_path));
-        bounds = shape.bounds; mask = { data: plane.data, width: plane.width, bounds: shape.bounds };
-        limit = { inside_shape: { mask_path: shape.mask_path, bounds: shape.bounds } };
-      }
-      const left = Math.max(bounds[0]!, target[0]), top = Math.max(bounds[1]!, target[1]);
-      const right = Math.min(bounds[0]! + bounds[2]!, target[0] + target[2]), bottom = Math.min(bounds[1]! + bounds[3]!, target[1] + target[3]);
-      if (right <= left || bottom <= top) throw new Error('That area lies outside where the reference sits on the canvas.');
-      const kinds = [...(args.kinds ?? ACCENT_KINDS)] as AccentKind[], count = args.count ?? DEFAULT_COUNT;
-      let reply: FindReply, fullSize: { rect: Rect; scale: number } | null = null;
-      if (full) {
-        const rect: Rect = [Math.max(0, Math.floor(left)), Math.max(0, Math.floor(top)), 0, 0];
-        rect[2] = Math.min(canvas.width, Math.ceil(right)) - rect[0]; rect[3] = Math.min(canvas.height, Math.ceil(bottom)) - rect[1];
-        const answer = await dependencies.findArea!({ goal: await goalSpec(full), rect, kinds, strength: args.strength ?? 'medium', max_accents: Math.min(1000, 3 * count + 20) });
-        reply = answer; fullSize = { rect: answer.rect ?? rect, scale: answer.scale };
-        scale = 1; map = (x: number, y: number): Point => [x, y];                    // canvas pixels as they are
-      } else {
-      const sx = Math.max(source[0], Math.floor(source[0] + (left - target[0]) / scale)), sy = Math.max(source[1], Math.floor(source[1] + (top - target[1]) / scale));
-      const crop: Rect = [sx, sy, Math.min(source[0] + source[2], Math.ceil(source[0] + (right - target[0]) / scale)) - sx,
-        Math.min(source[1] + source[3], Math.ceil(source[1] + (bottom - target[1]) / scale)) - sy];
-      // The canvas view (the look just taken), which the plugin compares with the reference: where the crop sits in it.
-      const path = seen.unguided_path ?? seen.image_path;
-      const vw = Number(seen.image_width), vh = Number(seen.image_height);
-      if (!(typeof path === 'string' && vw > 0 && vh > 0 && !seen.region))
-        throw new Error('Accents go only where the canvas lacks them, so they need a view of the whole canvas, which the plugin did not return: look at the canvas, then try again.');
-      const file = await readFile(path), k = vw / canvas.width;
-      const [cx, cy] = map(crop[0], crop[1]), [ex, ey] = map(crop[0] + crop[2], crop[1] + crop[3]);
-      const tx = clamp(Math.floor(cx * k), 0, vw - 1), ty = clamp(Math.floor(cy * k), 0, vh - 1);
-      const view: FindRequest['canvas'] = { image_base64: file.toString('base64'), sha256: createHash('sha256').update(file).digest('hex'),
-        target: [tx, ty, Math.max(1, Math.min(vw - tx, Math.round(ex * k) - tx)), Math.max(1, Math.min(vh - ty, Math.round(ey * k) - ty))] };
-      reply = await dependencies.findAccents({ reference_id: args.reference_id, source: crop, size: [width, height], kinds,
-        strength: args.strength ?? 'medium', max_accents: Math.min(1000, 3 * count + 20), canvas: view });
-      }
-      signal?.throwIfAborted();
-      // Skipped: outside the area, where the canvas changed, in a protected area.
-      const skipped = { outside: 0, small: 0, protected: 0 };
-      const speck = fullSize ? speckSize(Math.max(fullSize.rect[2], fullSize.rect[3]) * fullSize.scale, 1 / fullSize.scale)
-        : speckSize(Math.max(Number(seen.image_width), Number(seen.image_height)), canvas.width / Number(seen.image_width));
-      const protectedAreas = seen.protected_areas ?? [];
-      const kept = reply.accents.filter(accent => {
-        const [x, y] = map(accent.x, accent.y);
-        if (!inside(x, y, bounds) || (mask && !(mask.data[Math.floor(y - mask.bounds[1]!) * mask.width + Math.floor(x - mask.bounds[0]!)]! > 127))) { skipped.outside++; return false; }
-        if (accent.kind === 'darks' && accent.size * scale < speck && accent.strength < STRONG_SPECK) { skipped.small++; return false; }
-        if (protectedAreas.some(p => inside(x, y, p.bounds))) { skipped.protected++; return false; }
-        return true;
-      });
-      const chosen = chooseAccents(kept, kinds, count);
-      const painted: Record<string, number> = {};
-      for (const accent of chosen) painted[accent.kind] = (painted[accent.kind] ?? 0) + 1;
-      const report = { painted: chosen.length, kinds: painted, skipped, found: reply.found, find_ms: reply.ms, ...(fullSize ? { full_size: fullSize } : {}) };
-      if (!chosen.length) return { content: [json({ ...report, message: 'The canvas already has the accents of those kinds that the reference shows there (or every one was skipped): nothing changed.' })], details: report };
-      // Many accents at once: the artist decides first. The host asks an actual question; only the artist's yes for this
-      // move, for at most that many, lets confirmed through, and only once.
-      const key = runtime.accentsKey?.() ?? 'chat';
-      if (chosen.length > ASK_ABOVE) {
-        if (!args.confirmed) {
-          const question = `Make the painting crisper at ${chosen.length} accents at once (lights, darks and fine detail adjusted in its own paint)?`;
-          runtime.askAccents?.({ question, options: [`Yes, all ${chosen.length}`, `No, fewer`], key, count: chosen.length });
-          const message = `This would adjust ${chosen.length} accents at once (over ${ASK_ABOVE}): I asked the artist. Stop now and wait for their answer; after a yes call again with confirmed: true, or use a smaller count.`;
-          return { content: [json({ ...report, painted: 0, would_paint: chosen.length, asked: true, message })], details: { ...report, painted: 0, would_paint: chosen.length, asked: true } };
-        }
-        const answer = runtime.takeAccentsAnswer?.(key);
-        if (!answer || !answer.yes || answer.key !== key || chosen.length > answer.count)
-          throw new Error(`More than ${ASK_ABOVE} accents need the artist\u2019s yes to this move\u2019s question, for at most the count they were asked about: call without confirmed to ask, and wait for their answer.`);
-      }
-      // One reversible pass: the plugin's Accents group of baked layers from the canvas's own pixels, in the move's group.
-      signal?.throwIfAborted();
-      const result = await dependencies.adjust(id, { name: 'Accents', accents: accentAdjustments(chosen, map, scale, canvas), ...limit }, signal);
-      const ms = Date.now() - started;
-      runtime.emit({ type: 'action', seconds: Math.round(ms / 100) / 10, message: `Adjusted ${chosen.length} accents (${Object.entries(painted).map(([k, n]) => `${n} ${k}`).join(', ')})`
-        + (skipped.protected ? `; skipped ${skipped.protected} in protected areas.` : '.') });
-      const details = result.details as { layer_id?: string; adjustments?: unknown } | undefined;
-      const done = { ...report, layer_id: details?.layer_id ?? null, adjustments: details?.adjustments ?? null, ms,
-        ...(skipped.protected ? { message: `Skipped ${skipped.protected} in protected areas.` } : {}) };
-      return { content: [...(result.content ?? []), json(done)], details: { ...(details as object ?? {}), accents: done } };
-    },
+    // The painter's call: its own arguments only, and the artist's question over ASK_ABOVE.
+    execute: (id: string, args: AccentsArgs, signal?: AbortSignal): Promise<Result> => runAccents(runtime, dependencies, id, args, {}, signal),
   }];
+}
+
+/** One paint_accents pass: the tool's work, and the host's direct runner (`options`). */
+export async function runAccents(runtime: AccentsRuntime, dependencies: AccentsDependencies, id: string, args: AccentsArgs,
+  options: AccentsOptions = {}, signal?: AbortSignal): Promise<Result> {
+  signal?.throwIfAborted();
+  const started = Date.now();
+  const reference = runtime.study.references?.find(item => item.id === args.reference_id);
+  if (!reference) throw new Error('Unknown reference ID. Use the attachment list in the study context.');
+  const width = reference.width ?? 0, height = reference.height ?? 0;
+  if (args.area && typeof args.area === 'object' && 'shape' in args.area && !(await shapesAllowed(runtime)))
+    throw new Error('Accents inside an element’s shape need the shapes model, which is not allowed in this chat: give a box or a selection around it instead.');
+  // The canvas as it is now: its size, its protected areas, and the view the likeness is measured on.
+  const seen = await runtime.callNative('observe', {}) as Observation & { width: number; height: number };
+  runtime.decisionObservation = seen;
+  const canvas = { width: Number(seen.width), height: Number(seen.height) };
+  if (!(canvas.width > 0 && canvas.height > 0)) throw new Error('Open the painting first: there is no canvas to paint accents on.');
+  let source = args.source as Rect | undefined, target = args.target as Rect | undefined;
+  // In an area, from the placed goal: the full-size comparison (goal 7). Its placement is the goal's on the canvas.
+  const scopedArea = args.area === undefined ? !!runtime.paintOnlyArea?.() : args.area !== 'whole';
+  const given = !!source && !!target, path = (reference as { path?: unknown }).path;
+  const placed = dependencies.findArea && ((scopedArea && !source && !target) || given) ? await dependencies.goal?.(canvas) ?? null : null;
+  // Local target: another picture than the goal, given where its crop sits, compared at full size from its own file.
+  const local = given && dependencies.findArea && typeof path === 'string' && placed?.reference.id !== args.reference_id
+    ? { reference: { ...reference, path }, source: source!, target: target! } : null;
+  const full = local ?? (!given && placed && placed.reference.id === args.reference_id ? placed : null);
+  if (full && !local) { source = full.source.map(Math.round) as Rect; target = full.target.map(Math.round) as Rect; }
+  if (!source || !target) {
+    const whole = wholeMapping(width, height, canvas);
+    if (!source && !target && whole) ({ source, target } = whole);
+    else if (!source && target) source = [0, 0, width, height];
+    else if (source && !target) target = [0, 0, canvas.width, canvas.height];
+    else throw new Error('This reference has other proportions than the canvas: give source (the reference area) and target (where it sits on the canvas), same aspect ratio.');
+  }
+  if ((!full || local) && !(source[2] > 0 && source[3] > 0 && source[0] + source[2] <= width && source[1] + source[3] <= height)) throw new Error('Source crop must fit the reference.');
+  if ((!full || local) && Math.abs(source[2] / source[3] / (target[2] / target[3]) - 1) > 0.02) throw new Error('Source and target must have matching aspect ratios; crop instead of stretching.');
+  let scale = target[2] / source[2];
+  let map = (x: number, y: number): Point => [target![0] + (x - source![0]) * scale, target![1] + (y - source![1]) * scale];
+  // The area on the canvas, and the part of the reference under it.
+  let bounds: number[] = target, limit: { selection?: string; inside_shape?: { mask_path: string; bounds: number[] } } = {}, mask: { data: Uint8Array; width: number; bounds: number[] } | null = null;
+  const area = args.area ?? 'whole', scoped = args.area === undefined ? runtime.paintOnlyArea?.() ?? null : null;
+  if (scoped) {
+    // Paint only here: the artist's area is the default, its pixels as the plugin's limit (an element shape's file).
+    const plane = await loadAreaMask(scoped, runtime.study.directory);
+    bounds = plane.bounds; mask = { data: plane.data, width: plane.width, bounds: plane.bounds };
+    limit = { inside_shape: { mask_path: scoped.mask_path, bounds: plane.bounds } };
+  } else if (typeof area === 'object' && 'box' in area) bounds = area.box;
+  else if (typeof area === 'object' && 'selection' in area) {
+    const found = await runtime.callNative('select', { name: 'Accents area', steps: [/[+&-]/.test(area.selection) ? { feature: area.selection } : { saved: area.selection }] }).catch(() =>
+      runtime.callNative('select', { name: 'Accents area', steps: [{ feature: area.selection }] }));
+    bounds = found.bounds; limit = { selection: area.selection };
+  } else if (typeof area === 'object' && 'shape' in area) {
+    const shape = await canvasShape(runtime, area.shape);
+    const plane = decodePlane(await readFile(shape.mask_path));
+    bounds = shape.bounds; mask = { data: plane.data, width: plane.width, bounds: shape.bounds };
+    limit = { inside_shape: { mask_path: shape.mask_path, bounds: shape.bounds } };
+  }
+  const left = Math.max(bounds[0]!, target[0]), top = Math.max(bounds[1]!, target[1]);
+  const right = Math.min(bounds[0]! + bounds[2]!, target[0] + target[2]), bottom = Math.min(bounds[1]! + bounds[3]!, target[1] + target[3]);
+  if (right <= left || bottom <= top) throw new Error('That area lies outside where the reference sits on the canvas.');
+  const kinds = [...(args.kinds ?? ACCENT_KINDS)] as AccentKind[], count = Math.min(MOST, args.count ?? DEFAULT_COUNT);
+  let reply: FindReply, fullSize: { rect: Rect; scale: number } | null = null;
+  if (full) {
+    const rect: Rect = [Math.max(0, Math.floor(left)), Math.max(0, Math.floor(top)), 0, 0];
+    rect[2] = Math.min(canvas.width, Math.ceil(right)) - rect[0]; rect[3] = Math.min(canvas.height, Math.ceil(bottom)) - rect[1];
+    const answer = await dependencies.findArea!({ goal: await goalSpec(full), rect, kinds, strength: args.strength ?? 'medium', max_accents: Math.min(1000, 3 * count + 20) });
+    reply = answer; fullSize = { rect: answer.rect ?? rect, scale: answer.scale };
+    scale = 1; map = (x: number, y: number): Point => [x, y];                    // canvas pixels as they are
+  } else {
+  const sx = Math.max(source[0], Math.floor(source[0] + (left - target[0]) / scale)), sy = Math.max(source[1], Math.floor(source[1] + (top - target[1]) / scale));
+  const crop: Rect = [sx, sy, Math.min(source[0] + source[2], Math.ceil(source[0] + (right - target[0]) / scale)) - sx,
+    Math.min(source[1] + source[3], Math.ceil(source[1] + (bottom - target[1]) / scale)) - sy];
+  // The canvas view (the look just taken), which the plugin compares with the reference: where the crop sits in it.
+  const path = seen.unguided_path ?? seen.image_path;
+  const vw = Number(seen.image_width), vh = Number(seen.image_height);
+  if (!(typeof path === 'string' && vw > 0 && vh > 0 && !seen.region))
+    throw new Error('Accents go only where the canvas lacks them, so they need a view of the whole canvas, which the plugin did not return: look at the canvas, then try again.');
+  const file = await readFile(path), k = vw / canvas.width;
+  const [cx, cy] = map(crop[0], crop[1]), [ex, ey] = map(crop[0] + crop[2], crop[1] + crop[3]);
+  const tx = clamp(Math.floor(cx * k), 0, vw - 1), ty = clamp(Math.floor(cy * k), 0, vh - 1);
+  const view: FindRequest['canvas'] = { image_base64: file.toString('base64'), sha256: createHash('sha256').update(file).digest('hex'),
+    target: [tx, ty, Math.max(1, Math.min(vw - tx, Math.round(ex * k) - tx)), Math.max(1, Math.min(vh - ty, Math.round(ey * k) - ty))] };
+  reply = await dependencies.findAccents({ reference_id: args.reference_id, source: crop, size: [width, height], kinds,
+    strength: args.strength ?? 'medium', max_accents: Math.min(1000, 3 * count + 20), canvas: view });
+  }
+  signal?.throwIfAborted();
+  // Skipped: outside the area, where the canvas changed, in a protected area.
+  const skipped = { outside: 0, small: 0, protected: 0 };
+  const speck = fullSize ? speckSize(Math.max(fullSize.rect[2], fullSize.rect[3]) * fullSize.scale, 1 / fullSize.scale)
+    : speckSize(Math.max(Number(seen.image_width), Number(seen.image_height)), canvas.width / Number(seen.image_width));
+  const protectedAreas = seen.protected_areas ?? [];
+  const kept = reply.accents.filter(accent => {
+    const [x, y] = map(accent.x, accent.y);
+    if (!inside(x, y, bounds) || (mask && !(mask.data[Math.floor(y - mask.bounds[1]!) * mask.width + Math.floor(x - mask.bounds[0]!)]! > 127))) { skipped.outside++; return false; }
+    if (accent.kind === 'darks' && accent.size * scale < speck && accent.strength < STRONG_SPECK) { skipped.small++; return false; }
+    if (protectedAreas.some(p => inside(x, y, p.bounds))) { skipped.protected++; return false; }
+    return true;
+  });
+  const chosen = chooseAccents(kept, kinds, count);
+  const painted: Record<string, number> = {};
+  for (const accent of chosen) painted[accent.kind] = (painted[accent.kind] ?? 0) + 1;
+  const report = { painted: chosen.length, kinds: painted, skipped, found: reply.found, find_ms: reply.ms, ...(fullSize ? { full_size: fullSize } : {}) };
+  if (!chosen.length) return { content: [json({ ...report, message: 'The canvas already has the accents of those kinds that the reference shows there (or every one was skipped): nothing changed.' })], details: report };
+  // Many accents at once: the artist decides first. The host asks an actual question; only the artist's yes for this
+  // move, for at most that many, lets confirmed through, and only once.
+  const key = runtime.accentsKey?.() ?? 'chat';
+  if (chosen.length > ASK_ABOVE && !options.skipConfirm) {
+    if (!args.confirmed) {
+      const question = `Make the painting crisper at ${chosen.length} accents at once (lights, darks and fine detail adjusted in its own paint)?`;
+      runtime.askAccents?.({ question, options: [`Yes, all ${chosen.length}`, `No, fewer`], key, count: chosen.length });
+      const message = `This would adjust ${chosen.length} accents at once (over ${ASK_ABOVE}): I asked the artist. Stop now and wait for their answer; after a yes call again with confirmed: true, or use a smaller count.`;
+      return { content: [json({ ...report, painted: 0, would_paint: chosen.length, asked: true, message })], details: { ...report, painted: 0, would_paint: chosen.length, asked: true } };
+    }
+    const answer = runtime.takeAccentsAnswer?.(key);
+    if (!answer || !answer.yes || answer.key !== key || chosen.length > answer.count)
+      throw new Error(`More than ${ASK_ABOVE} accents need the artist\u2019s yes to this move\u2019s question, for at most the count they were asked about: call without confirmed to ask, and wait for their answer.`);
+  }
+  // One reversible pass: the plugin's Accents group of baked layers from the canvas's own pixels, in the move's group.
+  signal?.throwIfAborted();
+  const result = await dependencies.adjust(id, { name: 'Accents', accents: accentAdjustments(chosen, map, scale, canvas), ...limit }, signal);
+  const ms = Date.now() - started;
+  runtime.emit({ type: 'action', seconds: Math.round(ms / 100) / 10, message: `Adjusted ${chosen.length} accents (${Object.entries(painted).map(([k, n]) => `${n} ${k}`).join(', ')})`
+    + (skipped.protected ? `; skipped ${skipped.protected} in protected areas.` : '.') });
+  const details = result.details as { layer_id?: string; adjustments?: unknown } | undefined;
+  const done = { ...report, layer_id: details?.layer_id ?? null, adjustments: details?.adjustments ?? null, ms,
+    ...(skipped.protected ? { message: `Skipped ${skipped.protected} in protected areas.` } : {}) };
+  return { content: [...(result.content ?? []), json(done)], details: { ...(details as object ?? {}), accents: done } };
 }

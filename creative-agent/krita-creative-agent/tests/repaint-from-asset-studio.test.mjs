@@ -190,3 +190,33 @@ test('a refused repaint lets the move end without painting, and nothing else pai
     assert.match(toolTexts(chat.painted[2]), /Noted: nothing was painted, because the repaint was refused/);
   } finally { await h.close(); }
 });
+
+// Follow-up play (unified asset painting, 2026-12-09; repaint-kept.ts goals): the chat's goal pictures are the single goal
+// image and what kept whole transfers painted from; on any doubt none are named, so nothing passes on a reference.
+test('the chat’s goal pictures for the repaint protection: the goal and the whole transfers’ references; none on doubt', async () => {
+  const studio = Object.create(StudioRuntime.prototype);
+  studio.singleGoal = () => ({ id: 'goal-1' });
+  studio.wholeTransfers = async () => [{ recipe: { reference_id: 'goal-1' } }, { recipe: { reference_id: 'old-goal' } }, { recipe: {} }];
+  studio.goalPlacement = async () => ({ mapping: { reference_id: 'placed-goal' }, reference: { id: 'placed-goal' } });
+  assert.deepEqual(await studio.goalReferenceIds({ width: 6000, height: 4500 }), ['goal-1', 'old-goal', 'placed-goal']);
+  // Review finding (task 5, round 1): the canvas reference painted toward while its area is set is a goal too, under its
+  // placement id and its attached picture's; other canvas references are local edits.
+  studio.goal = { paint_only_here: { canvas_reference: 'r7' }, canvas_references: { r7: { id: 'r7', asset_id: 'reference-r7' }, r8: { id: 'r8', asset_id: 'reference-r8' } } };
+  assert.deepEqual(await studio.goalReferenceIds({ width: 6000, height: 4500 }), ['goal-1', 'old-goal', 'placed-goal', 'canvas-reference-r7', 'reference-r7']);
+  studio.wholeTransfers = async () => { throw new Error('unreadable'); };
+  assert.equal(await studio.goalReferenceIds({ width: 6000, height: 4500 }), undefined);
+});
+
+test('an unreadable transfer folder: the goal pictures are unknown (fail closed), while the whole transfers still read as none', async () => {
+  const studio = Object.create(StudioRuntime.prototype);
+  const directory = await mkdtemp(join(tmpdir(), 'goal-ids-'));
+  try {
+    await writeFile(join(directory, 'reference-paintings'), 'a file where the job folder should be');
+    studio.study = { directory, references: [] };
+    studio.goal = { moves: [] };
+    studio.undoneReferenceJobs = () => new Set();
+    studio.singleGoal = () => null;
+    assert.deepEqual(await studio.wholeTransfers({ width: 6000, height: 4500 }), []);
+    assert.equal(await studio.goalReferenceIds({ width: 6000, height: 4500 }), undefined);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

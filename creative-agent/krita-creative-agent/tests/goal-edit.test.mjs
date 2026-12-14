@@ -76,3 +76,62 @@ test('a sharpened goal: the edit gets its own small view for the painter and Fin
   originalGoal(plain);
   assert.equal(plain.sharpened, undefined, 'never sharpened before the edit: not sharpened after going back');
 });
+
+// Local-crop compositing (unified asset painting, review focus 5): an AI edit of one crop of the canvas is pasted into the
+// goal where that crop sits; the goal outside the feathered crop stays byte for byte, and /original-goal goes back exactly.
+test('a local crop: the reference covers only the crop; inside the area and the crop the goal takes it, outside the crop nothing changes, and the original comes back exactly', () => {
+  const W = 400, H = 400, placement = { source: [0, 0, W, H], target: [0, 0, W, H] };
+  const goal = { width: W, height: H, data: new Uint8Array(W * H * 4) };
+  for (let i = 0; i < W * H; i++) goal.data.set([i % 251, (i * 7) % 253, (i * 13) % 255, 255], i * 4);
+  const before = Uint8Array.from(goal.data);
+  // The edit is a 50 x 50 picture of the crop [100, 100, 200, 200]: each of its pixels covers 4 x 4 canvas pixels.
+  // Its left 10 columns are green, the rest blue: through the crop, canvas columns 100-139 are green.
+  const GREEN = [0, 255, 0, 255], crop = [100, 100, 200, 200], edit = flat(50, 50, BLUE);
+  for (let j = 0; j < 50; j++) for (let i = 0; i < 10; i++) edit.data.set(GREEN, (j * 50 + i) * 4);
+  const sharp = blendIntoGoal(goal, edit, area([100, 150, 200, 100]), [W, H], placement, 0, crop);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const inArea = x >= 100 && x < 300 && y >= 150 && y < 250;
+    if (!inArea) assert.deepEqual(pixel(sharp, x, y), [...before.subarray((y * W + x) * 4, (y * W + x) * 4 + 4)], `${x},${y} outside the area`);
+    else if (x < 136) assert.deepEqual(pixel(sharp, x, y), GREEN, `${x},${y}: the crop's left columns`);
+    else if (x >= 144) assert.deepEqual(pixel(sharp, x, y), BLUE, `${x},${y}: the rest of the crop`);
+  }
+  // Feathered, and an area reaching past the crop: nothing outside the crop changes, even under the soft edge.
+  const soft = blendIntoGoal(goal, edit, area([90, 90, 220, 220]), [W, H], placement, 12, crop);
+  let changedInside = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const o = (y * W + x) * 4, same = soft.data.slice(o, o + 4).every((v, c) => v === before[o + c]);
+    const inCrop = x >= 100 && x < 300 && y >= 100 && y < 300;
+    if (!inCrop) assert.ok(same, `${x},${y} outside the crop is byte-identical`);
+    else if (!same) changedInside++;
+  }
+  assert.ok(changedInside > 30000, 'the crop took the edit');
+  assert.deepEqual(pixel(soft, 200, 200), BLUE, 'the middle of the crop is the edit');
+  assert.deepEqual([...goal.data], [...before], 'the goal itself is not changed');
+  // Without a crop the reference still covers the whole canvas, as before.
+  const whole = blendIntoGoal(goal, flat(4, 4, BLUE), area([0, 0, 4, 4]), [W, H], placement, 0);
+  assert.deepEqual(pixel(whole, 1, 1), BLUE);
+  // Adopted as the goal, then /original-goal: the goal record goes back to exactly what it was.
+  const record = { id: 'g1', path: '/chat/goal.png', width: W, height: H, mimeType: 'image/png' };
+  const snapshot = structuredClone(record);
+  adoptEditedGoal(record, '/chat/goal-edits/local-1.png', 'local-1', '2026-12-09T10:00:00.000Z');
+  assert.notDeepEqual(record, snapshot);
+  assert.equal(originalGoal(record), true);
+  assert.deepEqual(record, snapshot, 'restored exactly as it was before the edit');
+});
+
+// Review finding (task 5, round 1): an area reaching the crop's edge left a hard step there (the soft edge was cut by the
+// crop). With a crop the area is kept a feather inside it, so the change fades out before the crop's border.
+test('a local crop: the soft edge fades out inside the crop, no hard step at its border', () => {
+  const W = 400, H = 400, feather = 12, crop = [100, 100, 200, 200];
+  const out = blendIntoGoal(flat(W, H, RED), flat(50, 50, BLUE), area([60, 60, 280, 280]), [W, H], { source: [0, 0, W, H], target: [0, 0, W, H] }, feather, crop);
+  const gradient = Math.ceil(255 / (2 * feather + 1)) + 1;
+  for (let i = 100; i < 300; i += 7) {
+    // Across each border of the crop: inside pixel, outside pixel; and along the inward run, steps no larger than the gradient.
+    for (const [ix, iy, ox, oy] of [[100, i, 99, i], [299, i, 300, i], [i, 100, i, 99], [i, 299, i, 300]]) {
+      assert.deepEqual(pixel(out, ox, oy), RED, `${ox},${oy} outside`);
+      assert.ok(pixel(out, ix, iy)[2] <= gradient, `${ix},${iy} at the border: blue ${pixel(out, ix, iy)[2]}`);
+    }
+    for (let x = 100; x < 140; x++) assert.ok(Math.abs(pixel(out, x + 1, 200)[2] - pixel(out, x, 200)[2]) <= gradient, `step at ${x}`);
+  }
+  assert.deepEqual(pixel(out, 200, 200), BLUE, 'the middle of the crop is the edit');
+});

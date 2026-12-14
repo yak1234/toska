@@ -59,32 +59,52 @@ function soften({ bounds, plane }: Area, radius: number): { x: number; y: number
   return { x: bounds[0] - radius, y: bounds[1] - radius, width, height, data };
 }
 
+/** The part of the area inside `rect` (canvas pixels), or null when none is. */
+function within({ bounds, plane }: Area, [rx, ry, rw, rh]: Rect): Area | null {
+  const x0 = Math.max(bounds[0], Math.ceil(rx)), y0 = Math.max(bounds[1], Math.ceil(ry));
+  const x1 = Math.min(bounds[0] + plane.width, Math.floor(rx + rw)), y1 = Math.min(bounds[1] + plane.height, Math.floor(ry + rh));
+  if (x1 <= x0 || y1 <= y0) return null;
+  const width = x1 - x0, height = y1 - y0, data = new Uint8Array(width * height);
+  for (let j = 0; j < height; j++) {
+    const from = (y0 - bounds[1] + j) * plane.width + (x0 - bounds[0]);
+    data.set(plane.data.subarray(from, from + width), j * width);
+  }
+  return { bounds: [x0, y0, width, height], plane: { ...plane, width, height, data } };
+}
+
 /** The goal with the reference pasted inside the area (softened at its edge), or with no area wherever the goal is placed on
  * the canvas: a new picture of the goal's size (the goal is not changed). The reference covers the whole canvas
- * (canvas-reference.ts: the image model's picture of the canvas, any size). */
+ * (canvas-reference.ts: the image model's picture of the canvas, any size), or with `crop` only that canvas rect (a local
+ * AI edit of one part, unified asset painting 2026-12-09): goal pixels whose canvas point lies outside the crop are left
+ * byte for byte, the soft edge included. */
 export function blendIntoGoal(goal: Rgba, reference: Rgba, area: Area | null, [cw, ch]: [number, number], { source, target }: Placement,
-  feather = Math.max(1, Math.round(FEATHER_SHARE * Math.max(cw, ch)))): Rgba {
+  feather = Math.max(1, Math.round(FEATHER_SHARE * Math.max(cw, ch))), crop?: Rect): Rgba {
   const out = { width: goal.width, height: goal.height, data: Uint8Array.from(goal.data) };
   const [sx, sy, sw, sh] = source, [tx, ty, tw, th] = target;
-  if (!(sw > 0 && sh > 0 && tw > 0 && th > 0)) return out;
-  const soft = area ? soften(area, Math.max(0, Math.round(feather)))
+  const [rx0, ry0, rwC, rhC] = crop ?? [0, 0, cw, ch];
+  if (!(sw > 0 && sh > 0 && tw > 0 && th > 0 && rwC > 0 && rhC > 0)) return out;
+  const radius = Math.max(0, Math.round(feather));
+  // With a crop, the area is kept a feather inside it, so the soft edge has faded to nothing at the crop's border.
+  const kept = area && crop ? within(area, [rx0 + radius, ry0 + radius, rwC - 2 * radius, rhC - 2 * radius]) : area;
+  if (area && !kept) return out;
+  const soft = kept ? soften(kept, radius)
     : { x: tx, y: ty, width: Math.ceil(tw), height: Math.ceil(th), data: new Float32Array([255]) };   // everywhere: one value, read as 255
   // Only the goal pixels under the softened area, and on the goal's placed part.
   const toGoalX = (cx: number) => sx + (cx - tx) * sw / tw, toGoalY = (cy: number) => sy + (cy - ty) * sh / th;
   const gx0 = Math.max(0, Math.floor(sx), Math.floor(toGoalX(soft.x))), gx1 = Math.min(goal.width, Math.ceil(sx + sw), Math.ceil(toGoalX(soft.x + soft.width)));
   const gy0 = Math.max(0, Math.floor(sy), Math.floor(toGoalY(soft.y))), gy1 = Math.min(goal.height, Math.ceil(sy + sh), Math.ceil(toGoalY(soft.y + soft.height)));
-  const rx = reference.width / cw, ry = reference.height / ch, rw = reference.width, rh = reference.height, ref = reference.data;
+  const rx = reference.width / rwC, ry = reference.height / rhC, rw = reference.width, rh = reference.height, ref = reference.data;
   for (let gy = gy0; gy < gy1; gy++) {
     const cy = ty + (gy + 0.5 - sy) * th / sh, my = Math.floor(cy - soft.y);
-    if (my < 0 || my >= soft.height) continue;
-    // The reference, bilinear at the canvas point.
-    const fy = Math.min(rh - 1, Math.max(0, cy * ry - 0.5)), y0 = Math.floor(fy), y1 = Math.min(rh - 1, y0 + 1), wy = fy - y0;
+    if (my < 0 || my >= soft.height || cy < ry0 || cy >= ry0 + rhC) continue;
+    // The reference, bilinear at the canvas point (in the crop's own pixels).
+    const fy = Math.min(rh - 1, Math.max(0, (cy - ry0) * ry - 0.5)), y0 = Math.floor(fy), y1 = Math.min(rh - 1, y0 + 1), wy = fy - y0;
     for (let gx = gx0; gx < gx1; gx++) {
       const cx = tx + (gx + 0.5 - sx) * tw / sw, mx = Math.floor(cx - soft.x);
-      if (mx < 0 || mx >= soft.width) continue;
-      const a = (area ? soft.data[my * soft.width + mx]! : 255) / 255;
+      if (mx < 0 || mx >= soft.width || cx < rx0 || cx >= rx0 + rwC) continue;
+      const a = (kept ? soft.data[my * soft.width + mx]! : 255) / 255;
       if (a <= 0) continue;
-      const fx = Math.min(rw - 1, Math.max(0, cx * rx - 0.5)), x0 = Math.floor(fx), x1 = Math.min(rw - 1, x0 + 1), wx = fx - x0;
+      const fx = Math.min(rw - 1, Math.max(0, (cx - rx0) * rx - 0.5)), x0 = Math.floor(fx), x1 = Math.min(rw - 1, x0 + 1), wx = fx - x0;
       const p00 = (y0 * rw + x0) * 4, p01 = (y0 * rw + x1) * 4, p10 = (y1 * rw + x0) * 4, p11 = (y1 * rw + x1) * 4, o = (gy * goal.width + gx) * 4;
       for (let c = 0; c < 4; c++) {
         const r = (ref[p00 + c]! * (1 - wx) + ref[p01 + c]! * wx) * (1 - wy) + (ref[p10 + c]! * (1 - wx) + ref[p11 + c]! * wx) * wy;

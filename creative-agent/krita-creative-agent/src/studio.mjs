@@ -1158,9 +1158,11 @@ export class StudioRuntime extends PaintingRuntime {
     return {...found[0], at:stamp(), ...(this.currentMove ? {move:this.currentMove.number} : {})};
   }
   /** The chat's painted transfers over most of the canvas, in any plan revision, without those the artist undid. */
-  async wholeTransfers(canvas) {
+  async wholeTransfers(canvas, {strict = false} = {}) {
     const undone = this.undoneReferenceJobs();
-    const jobs = await paintedTransfers(this.study.directory, {anyRevision:true}).catch(() => []);
+    // strict: an unreadable job folder throws (goalReferenceIds fails closed) instead of reading as no transfers.
+    const read = paintedTransfers(this.study.directory, {anyRevision:true});
+    const jobs = strict ? await read : await read.catch(() => []);
     // A transfer inside the artist's Paint only here area (paint-only-here.ts) paints that area, not the whole picture.
     return jobs.filter(job => !undone.has(job.id) && !job.inside && Array.isArray(job.recipe?.target)
       && job.recipe.target[2] * job.recipe.target[3] >= WHOLE_CANVAS_SHARE * canvas.width * canvas.height);
@@ -2313,6 +2315,20 @@ export class StudioRuntime extends PaintingRuntime {
   }
   /** A repaint was refused in this move: nothing else paints the part, and the move may end without painting. */
   noteRepaintRefused(why) { if (this.currentMove) this.currentMove.repaint_refused = String(why ?? 'it does not fit').slice(0, 200); }
+  /** The chat's goal pictures (repaint-kept.ts goals): the single goal image, every reference a kept whole-canvas transfer
+   * painted from, the placed goal (goalPlacement), and the canvas reference painted toward while its Paint only here area
+   * is set (likenessPlacement: under its placement id and its attached picture's). Other canvas references are local edits,
+   * which may paint over a kept part. Undefined on any doubt (an unreadable job folder included), so nothing passes the
+   * protection on a reference. */
+  async goalReferenceIds(canvas) {
+    try {
+      const transfers = await this.wholeTransfers(canvas, {strict:true});
+      const placed = await this.goalPlacement(canvas, transfers);
+      const used = this.goal?.paint_only_here?.canvas_reference, record = used ? this.goal?.canvas_references?.[used] : null;
+      return [...new Set([this.singleGoal()?.id, ...transfers.map(job => job.recipe?.reference_id), placed?.mapping?.reference_id, placed?.reference?.id,
+        used ? 'canvas-reference-' + used : null, record?.asset_id].filter(id => typeof id === 'string'))];
+    } catch { return undefined; }
+  }
   /** The repainted areas still on the painting: those of an undone move are gone. */
   repaintedAreas() {
     const undone = new Set((this.goal?.moves ?? []).filter(m => m.status === 'undone').map(m => m.number));
@@ -2571,7 +2587,9 @@ export class StudioRuntime extends PaintingRuntime {
       tool.execute = async (id, args, ...rest) => {
         const seen = this.decisionObservation ?? this.lastObservation ?? this.canvasContext?.canvas, repainted = this.repaintedAreas();
         const fitted = this.study?.references?.find(r => r.id === args?.reference_id)?.purpose === 'fitted';   // another element's own fitted picture: its area keeps it off the rest
-        const why = !fitted && repainted.length && seen?.width > 0 ? repaintKept({tool:tool.name, args:args ?? {}, repainted, canvas:[seen.width, seen.height], area:this.goal?.paint_only_here?.bounds ?? null}) : null;
+        // A local picture (a local edit's own, not a goal) on part of the canvas goes through: the goals are named only when a reference is.
+        const goals = !fitted && repainted.length && seen?.width > 0 && typeof args?.reference_id === 'string' ? await this.goalReferenceIds(seen) : undefined;
+        const why = !fitted && repainted.length && seen?.width > 0 ? repaintKept({tool:tool.name, args:args ?? {}, repainted, canvas:[seen.width, seen.height], area:this.goal?.paint_only_here?.bounds ?? null, goals}) : null;
         if (!fitted && this.currentMove?.repaint_refused) throw new Error(`Nothing was painted: the repaint of this part from the artist's image was refused (${this.currentMove.repaint_refused}). Do not paint it another way: call finish_move and tell the artist why.`);
         // A move that repaints from a named picture paints through repaint_from_asset alone: the host fits the picture to the
         // area and gives it the canvas's light (live 2026-11-23, test-13: the painter transferred the sky asset itself).

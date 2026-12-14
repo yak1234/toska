@@ -51,3 +51,23 @@ test('several repainted areas: each one the pass would cover is named', () => {
   const why = refuse('paint_finish', {}, null, [TOWER, car]);
   assert.match(why!, /the tower/); assert.match(why!, /the car/);
 });
+
+// Follow-up play (unified asset painting, 2026-12-09): a local AI edit of one crop is painted from its own picture, often over
+// a part painted earlier from an asset. A pass naming a local reference (not the chat's goal) inside a bounded target goes
+// through; a whole-canvas pass, a pass reading the goal, or one whose goal is unknown keeps the protection.
+test('a local reference inside a bounded target goes through; whole-canvas passes and the goal stay turned away', () => {
+  const local = (tool: string, args: Record<string, unknown>, goals: string[] | undefined = ['goal-1'], area: number[] | null = null) =>
+    repaintKept({ tool, args, repainted: [TOWER], canvas: CANVAS, area, goals });
+  const over = { reference_id: 'local-edit-2', source: [0, 0, 800, 800], target: [1000, 100, 1200, 1200] };
+  assert.equal(local('paint_finish', { ...over, area: { box: [1100, 200, 1000, 1000] }, detail: 'fine' }), null, 'a local Finish on top of the tower');
+  assert.equal(local('paint_accents', over), null, 'local accents');
+  assert.equal(local('paint_from_reference', over), null, 'a new overlapping asset edit’s coarse base');
+  assert.ok(local('paint_finish', { area: 'whole' }), 'a whole-canvas Finish without a reference is still turned away');
+  assert.ok(local('paint_finish', {}), 'nor with no area at all');
+  assert.ok(local('paint_from_reference', { reference_id: 'goal-1', source: [0, 0, 800, 800], target: [1000, 100, 1200, 1200] }), 'the goal itself, even bounded');
+  assert.ok(local('paint_accents', { reference_id: 'local-edit-2' }), 'a local reference over the whole canvas');
+  assert.ok(local('paint_from_reference', { reference_id: 'local-edit-2', target: [0, 0, 6000, 4500] }), 'a local reference with a whole-canvas target');
+  assert.ok(refuse('paint_from_reference', over), 'without the chat’s goals named, any reference could be the goal: protected');
+  // Bounded by the artist's Paint only here area counts as bounded.
+  assert.equal(local('paint_accents', { reference_id: 'local-edit-2' }, ['goal-1'], [1000, 100, 1200, 1200]), null);
+});

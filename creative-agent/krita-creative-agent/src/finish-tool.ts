@@ -21,6 +21,11 @@
 // - detail fine (goal 6, the artist 2026-10-24: "yess we need both"): on New Moscow the whole-picture Finish's 5-9 px strokes
 //   were blobby beside the church's 2-4 px windows; fine paints 2-4 px strokes for one part (the plugin refuses it on more
 //   than 15% of the canvas: finish_pass.py FINE_SHARE). The refine step after the whole-picture Finish: fine, then accents.
+// - Local target (unified asset painting, 2026-12-09): with reference_id, source and target naming an attached picture other
+//   than the chat's goal (a local AI edit of one crop), Finish paints from that picture where its crop sits, with no
+//   whole-picture goal or underpainting needed and no Sharpen offer (the host sharpens a local edit itself); the area
+//   defaults to its target. Fine detail inside a shape may cover up to 35% of the canvas there (finish_pass.py
+//   LOCAL_FINE_SHARE). The chat's own goal named this way keeps the whole-picture rules.
 // - Measured by goal likeness, never undone by it (goal-likeness.ts exemption 'finish'); the Now card shows the tile.
 // The studio's native calls come in as dependencies, so this module imports no .mjs.
 import { Type, type Static } from 'typebox';
@@ -39,16 +44,22 @@ const finishSchema = Type.Object({
     Type.Object({ shape: shapeSchema('canvas') }, { additionalProperties: false }),
   ], { description: 'Where: whole (the default), a box, a named selection, or one element’s shape (only when the shapes model is already allowed).' })),
   detail: Type.Optional(Type.Union([Type.Literal('normal'), Type.Literal('fine')], { description: 'normal (default): the whole-picture '
-    + 'finish. fine: strokes about half as wide, for refining one part (an area of at most 15% of the canvas) to the goal’s real detail size.' })),
+    + 'finish. fine: strokes about half as wide, for refining one part (an area of at most 15% of the canvas, 35% inside an element’s shape) to the goal’s real detail size.' })),
+  reference_id: Type.Optional(Type.String({ minLength: 1, description: 'Only to finish a local edit from its own attached picture (not the goal): '
+    + 'that reference. Give source and target with it.' })),
+  source: Type.Optional(rect('With reference_id: [x,y,w,h] of that picture which lies on target.')),
+  target: Type.Optional(rect('With reference_id: [x,y,w,h] of the canvas where source sits, same proportions.')),
 }, { additionalProperties: false });
 export type FinishArgs = Static<typeof finishSchema>;
 
 type Result = AgentToolResult<unknown>;
 export type FinishGoal = PlacedGoal;
+/** A local edit's own picture where its crop sits (local target mode). */
+export type LocalFinishGoal = Omit<PlacedGoal, 'from'> & { from: 'local' };
 export type FinishParams = { name: string; goal: { path: string; sha256: string; size: [number, number]; source: number[]; target: number[] };
   box?: number[]; selection?: string; inside_shape?: { mask_path: string; bounds: number[] }; detail?: 'fine' };
 export type FinishRuntime = CanvasHost & {
-  study: { directory: string; shapes_declined?: boolean };
+  study: { directory: string; shapes_declined?: boolean; references?: { id: string; path: string; width?: number; height?: number; name?: string; sharpened?: unknown }[] };
   decisionObservation?: unknown;
   emit(event: Record<string, unknown>): void;
   /** The artist's Paint only here area (paint-only-here.ts), the default area while it is set. */
@@ -75,6 +86,23 @@ export const sharpenFirstMessage = (enlargement: number) => `Nothing was painted
 export const NO_GOAL = 'Nothing was painted: Finish repaints from the goal image, and this chat has none placed on the canvas. Attach the goal '
   + 'image (with the canvas’s proportions) or underpaint the whole picture from it first.';
 
+export const LOCAL_ARGS = 'Finishing from a local picture needs reference_id, source and target together.';
+
+/** A local edit's picture where its crop sits (local target mode), checked: attached, the crop inside it, the same
+ * proportions on the canvas (2%, as the plugin's check_goal), and on the canvas. */
+export function localFinishGoal(references: NonNullable<FinishRuntime['study']['references']>, args: FinishArgs, canvas: { width: number; height: number }): LocalFinishGoal {
+  const reference = references.find(item => item.id === args.reference_id);
+  if (!reference) throw new Error('Unknown reference ID: use an attached reference from the study context.');
+  const source = args.source!, target = args.target!, width = Number(reference.width), height = Number(reference.height);
+  if (!(source[2]! > 0 && source[3]! > 0 && source[0]! + source[2]! <= width && source[1]! + source[3]! <= height))
+    throw new Error('Nothing was painted: the source crop must fit the reference.');
+  if (!(target[2]! > 0 && target[3]! > 0) || Math.abs(source[2]! / source[3]! / (target[2]! / target[3]!) - 1) > 0.02)
+    throw new Error('Nothing was painted: source and target must have the same proportions.');
+  if (!(target[0]! < canvas.width && target[1]! < canvas.height && target[0]! + target[2]! > 0 && target[1]! + target[3]! > 0))
+    throw new Error('Nothing was painted: the target does not lie on the canvas.');
+  return { reference, source: [...source], target: [...target], from: 'local' };
+}
+
 /** How many times larger the goal's crop is drawn onto the canvas. */
 export const goalEnlargement = (goal: Pick<FinishGoal, 'source' | 'target'>): number =>
   (goal.source[2] ?? 0) > 0 ? (goal.target[2] ?? 0) / (goal.source[2] ?? 1) : 0;
@@ -93,48 +121,78 @@ export function finishTools(runtime: FinishRuntime, dependencies: FinishDependen
       + 'area, after the underpainting and before paint_accents; never before an underpainting. To refine, sharpen or add detail to one '
       + 'part after the whole-picture finish (Paint only here, Find it, an element step): detail fine in that area, then paint_accents there '
       + '(a few seconds for a building).',
-    execute: async (id: string, args: FinishArgs, signal?: AbortSignal): Promise<Result> => {
-      signal?.throwIfAborted();
-      const started = Date.now();
-      if (args.area && typeof args.area === 'object' && 'shape' in args.area && !(await shapesAllowed(runtime)))
-        throw new Error('Finishing inside an element’s shape needs the shapes model, which is not allowed in this chat: give a box or a selection around it instead.');
-      const seen = await runtime.callNative('observe', {}) as { width: number; height: number; [key: string]: unknown };
-      runtime.decisionObservation = seen;
-      const canvas = { ...seen, width: Number(seen.width), height: Number(seen.height) };
-      if (!(canvas.width > 0 && canvas.height > 0)) throw new Error('Open the painting first: there is no canvas to finish.');
-      const { goal, underpainted } = await dependencies.goal(canvas);
-      if (!underpainted) throw new Error(NOT_UNDERPAINTED);
-      if (!goal) throw new Error(NO_GOAL);
-      const first = await dependencies.sharpenFirst?.(goal);
-      if (first) throw new Error(first);
-      const reference = goal.reference;
-      // The area: the plugin reads a selection or a shape's file itself; the box goes as it is.
-      let limit: Pick<FinishParams, 'box' | 'selection' | 'inside_shape'> = {};
-      const scoped = args.area === undefined ? runtime.paintOnlyArea?.() ?? null : null;
-      if (scoped) {
-        const plane = await loadAreaMask(scoped, runtime.study.directory);
-        limit = { inside_shape: { mask_path: scoped.mask_path, bounds: plane.bounds } };
-      } else if (args.area && typeof args.area === 'object' && 'box' in args.area) limit = { box: args.area.box };
-      else if (args.area && typeof args.area === 'object' && 'selection' in args.area) limit = { selection: args.area.selection };
-      else if (args.area && typeof args.area === 'object' && 'shape' in args.area) {
-        const shape = await canvasShape(runtime, args.area.shape);
-        limit = { inside_shape: { mask_path: shape.mask_path, bounds: shape.bounds } };
-      }
-      signal?.throwIfAborted();
-      const params: FinishParams = { name: 'Finish', goal: await goalSpec(goal), ...limit,
-        ...(args.detail === 'fine' ? { detail: 'fine' as const } : {}) };
-      runtime.emit({ type: 'status', phase: 'painting', message: args.detail === 'fine' ? 'Finish (fine): restroking the forms at the goal’s detail size…'
-        : 'Finish: blending the soft areas and restroking the forms…' });
-      const result = await dependencies.finish(id, params, signal);
-      const details = (result.details ?? {}) as { layer_id?: string; finish?: { detail?: string; tiles?: number; of_tiles?: number; strokes?: number; soft_share?: number; ms?: number }; stopped?: string };
-      const ms = Date.now() - started, done = details.finish ?? {};
-      if (!details.stopped) runtime.finishDone?.({ whole: !Object.keys(limit).length && args.detail !== 'fine' });
-      runtime.emit({ type: 'action', seconds: Math.round(ms / 100) / 10, message: details.stopped ? `Finish stopped: ${done.tiles ?? 0} of ${done.of_tiles ?? 0} squares done.`
-        : `Finished ${done.of_tiles ?? 0} squares${done.detail === 'fine' ? ' in fine detail' : ''}: soft areas blended (${Math.round((done.soft_share ?? 0) * 100)}% of the area), ${(done.strokes ?? 0).toLocaleString('en-US')} form strokes from the goal.` });
-      const report = { layer_id: details.layer_id ?? null, goal: { id: reference.id, sharpened: !!reference.sharpened, placed_by: goal.from,
-        enlargement: Math.round(goalEnlargement(goal) * 100) / 100 }, ...done, ms,
-        next: 'Look at the canvas; then paint_accents for the lights, glints, darks and lines.' };
-      return { content: [...(result.content ?? []), json(report)], details: { ...(details as object), finish_report: report } };
-    },
+    // The painter's call: its own arguments only (no mask of a local edit: runFinish's option is the host's).
+    execute: (id: string, args: FinishArgs, signal?: AbortSignal): Promise<Result> => runFinish(runtime, dependencies, id, args, {}, signal),
   }];
+}
+
+/** The host's options for a direct call (not the painter's). insideShape: the local edit's own mask {mask_path, bounds} (a
+ * file in the chat folder's .shapes), sent as the plugin's inside_shape, for a local reference call only. It is the route
+ * the Hybrid Crisp pass takes for fine detail on a local subject: inside a shape the plugin allows fine up to 35% of the
+ * canvas (finish_pass.py LOCAL_FINE_SHARE), while a box or a selection keeps 15% (FINE_SHARE). A local call with a box, or
+ * none (its target), over 15% at fine is refused by the plugin as it is; the caller steps down to normal. */
+export type FinishOptions = { insideShape?: { mask_path: string; bounds: number[] } };
+
+/** One paint_finish pass: the tool's work, and the host's direct runner (`options`). */
+export async function runFinish(runtime: FinishRuntime, dependencies: FinishDependencies, id: string, args: FinishArgs,
+  options: FinishOptions = {}, signal?: AbortSignal): Promise<Result> {
+  signal?.throwIfAborted();
+  const started = Date.now();
+  if (args.area && typeof args.area === 'object' && 'shape' in args.area && !(await shapesAllowed(runtime)))
+    throw new Error('Finishing inside an element’s shape needs the shapes model, which is not allowed in this chat: give a box or a selection around it instead.');
+  const seen = await runtime.callNative('observe', {}) as { width: number; height: number; [key: string]: unknown };
+  runtime.decisionObservation = seen;
+  const canvas = { ...seen, width: Number(seen.width), height: Number(seen.height) };
+  if (!(canvas.width > 0 && canvas.height > 0)) throw new Error('Open the painting first: there is no canvas to finish.');
+  const named = [args.reference_id, args.source, args.target].filter(v => v !== undefined).length;
+  if (named && named < 3) throw new Error(LOCAL_ARGS);
+  const chat = await dependencies.goal(canvas);
+  // Local target mode: an attached picture other than the chat's goal, where its crop sits.
+  const local = named && args.reference_id !== chat.goal?.reference.id ? localFinishGoal(runtime.study.references ?? [], args, canvas) : null;
+  if (options.insideShape && !local) throw new Error('A local edit\u2019s mask goes with a local reference only (reference_id, source and target of a picture other than the goal).');
+  let goal: FinishGoal | LocalFinishGoal;
+  if (local) goal = local;
+  else {
+    if (!chat.underpainted) throw new Error(NOT_UNDERPAINTED);
+    if (!chat.goal) throw new Error(NO_GOAL);
+    // The goal named as the reference: placed where the call says.
+    const placed: FinishGoal = named ? { ...chat.goal, source: [...args.source!], target: [...args.target!] } : chat.goal;
+    const first = await dependencies.sharpenFirst?.(placed);
+    if (first) throw new Error(first);
+    goal = placed;
+  }
+  const reference = goal.reference;
+  if (options.insideShape && args.area !== undefined) throw new Error('Limit the finish with one area: the local edit\u2019s mask or an area, not both.');
+  // The area: the plugin reads a selection or a shape's file itself; the box goes as it is.
+  let limit: Pick<FinishParams, 'box' | 'selection' | 'inside_shape'> = {};
+  const scoped = args.area === undefined && !options.insideShape ? runtime.paintOnlyArea?.() ?? null : null;
+  if (options.insideShape) limit = { inside_shape: { mask_path: options.insideShape.mask_path, bounds: [...options.insideShape.bounds] } };
+  else if (scoped) {
+    const plane = await loadAreaMask(scoped, runtime.study.directory);
+    limit = { inside_shape: { mask_path: scoped.mask_path, bounds: plane.bounds } };
+  } else if (args.area && typeof args.area === 'object' && 'box' in args.area) limit = { box: args.area.box };
+  else if (args.area && typeof args.area === 'object' && 'selection' in args.area) limit = { selection: args.area.selection };
+  else if (args.area && typeof args.area === 'object' && 'shape' in args.area) {
+    const shape = await canvasShape(runtime, args.area.shape);
+    limit = { inside_shape: { mask_path: shape.mask_path, bounds: shape.bounds } };
+  } else if (local && args.area === undefined) {
+    // The local picture's own target, on the canvas (the plugin takes a box inside it).
+    const [x, y, w, h] = local.target.map(Math.round) as [number, number, number, number], x0 = Math.max(0, x), y0 = Math.max(0, y);
+    limit = { box: [x0, y0, Math.min(canvas.width, x + w) - x0, Math.min(canvas.height, y + h) - y0] };
+  }
+  signal?.throwIfAborted();
+  const params: FinishParams = { name: 'Finish', goal: await goalSpec(goal), ...limit,
+    ...(args.detail === 'fine' ? { detail: 'fine' as const } : {}) };
+  runtime.emit({ type: 'status', phase: 'painting', message: args.detail === 'fine' ? 'Finish (fine): restroking the forms at the goal’s detail size…'
+    : 'Finish: blending the soft areas and restroking the forms…' });
+  const result = await dependencies.finish(id, params, signal);
+  const details = (result.details ?? {}) as { layer_id?: string; finish?: { detail?: string; tiles?: number; of_tiles?: number; strokes?: number; soft_share?: number; ms?: number }; stopped?: string };
+  const ms = Date.now() - started, done = details.finish ?? {};
+  if (!details.stopped) runtime.finishDone?.({ whole: !local && !Object.keys(limit).length && args.detail !== 'fine' });
+  runtime.emit({ type: 'action', seconds: Math.round(ms / 100) / 10, message: details.stopped ? `Finish stopped: ${done.tiles ?? 0} of ${done.of_tiles ?? 0} squares done.`
+    : `Finished ${done.of_tiles ?? 0} squares${done.detail === 'fine' ? ' in fine detail' : ''}: soft areas blended (${Math.round((done.soft_share ?? 0) * 100)}% of the area), ${(done.strokes ?? 0).toLocaleString('en-US')} form strokes from the goal.` });
+  const report = { layer_id: details.layer_id ?? null, goal: { id: reference.id, sharpened: !!reference.sharpened, placed_by: goal.from,
+    enlargement: Math.round(goalEnlargement(goal) * 100) / 100 }, ...done, ms,
+    next: 'Look at the canvas; then paint_accents for the lights, glints, darks and lines.' };
+  return { content: [...(result.content ?? []), json(report)], details: { ...(details as object), finish_report: report } };
 }

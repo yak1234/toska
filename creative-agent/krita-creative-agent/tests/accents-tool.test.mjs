@@ -286,3 +286,52 @@ test('at full size a 2-4 px dark survives the speck rule; a one-pixel one does n
   assert.equal(speckSize(1568, 6000 / 1568).toFixed(1), '9.0', 'the whole picture keeps its 9 px on 6000');
   assert.equal(speckSize(750, 1), 1.5);
 });
+
+// Local target (unified asset painting, 2026-12-09): the Hybrid Crisp pass adds accents to a local AI edit from its own
+// picture where its crop sits: compared at full size there, and, as a deterministic host call, without the artist's question
+// (still at most MOST). The painter's own tool keeps the question.
+async function localEdit(t, accents) {
+  const s = await placedGoal(t, accents);
+  const path = join(s.runtime.study.directory, 'local-edit-2.png');
+  await writeFile(path, encodePlane({ width: 4, height: 4, data: new Uint8Array(16) }));
+  s.runtime.study.references.push({ id: 'local-edit-2', role: 'reference', name: 'local-edit-2.png', path, width: 500, height: 500 });
+  return s;
+}
+const localArgs = { reference_id: 'local-edit-2', source: [0, 0, 500, 500], target: [1000, 1000, 1000, 1000] };
+
+test('a local reference with source and target: compared with the canvas at full size where its crop sits, from its own picture', async t => {
+  const { tool, calls, passes, runtime } = await localEdit(t, [light(1500, 1500, 0.9), light(2500, 2500, 0.8)]);
+  await tool.execute('a1', { ...localArgs, kinds: ['lights'] });
+  const asked = calls.find(c => c.operation === 'area_accents');
+  assert.ok(asked, 'the full-size comparison');
+  assert.equal(calls.filter(c => c.operation === 'find_accents').length, 0);
+  assert.deepEqual(asked.params.rect, [1000, 1000, 1000, 1000], 'its target on the canvas');
+  assert.equal(asked.params.goal.path, join(runtime.study.directory, 'local-edit-2.png'));
+  assert.deepEqual([asked.params.goal.size, asked.params.goal.source, asked.params.goal.target], [[500, 500], [0, 0, 500, 500], [1000, 1000, 1000, 1000]]);
+  assert.deepEqual(passes().map(p => [p.x, p.y]), [[1500, 1500]], 'outside its target skipped');
+  // A box inside it: the box's part.
+  await tool.execute('a2', { ...localArgs, kinds: ['lights'], area: { box: [1200, 1200, 300, 300] } });
+  assert.deepEqual(calls.filter(c => c.operation === 'area_accents')[1].params.rect, [1200, 1200, 300, 300]);
+  await assert.rejects(tool.execute('a3', { ...localArgs, source: [0, 0, 600, 500] }), /fit the reference/);
+  await assert.rejects(tool.execute('a4', { ...localArgs, target: [1000, 1000, 1000, 500] }), /aspect/);
+});
+
+test('a host call may skip the artist’s question (skipConfirm), still at most MOST; the painter’s tool never can', async t => {
+  const many = Array.from({ length: 450 }, (_, i) => light(1010 + (i % 30) * 30, 1010 + Math.floor(i / 30) * 30, 0.9 - i / 10000));
+  const s = await localEdit(t, many);
+  const { runAccents, MOST } = await import('../src/accents-tool.ts');
+  const dependencies = {
+    goal: async canvas => (await s.runtime.finishGoal(canvas)).goal,
+    findArea: request => s.runtime.callNative('area_accents', request),
+    findAccents: () => { throw new Error('not the reduced comparison'); },
+    adjust: async (id, params) => ({ content: [], details: await s.runtime.callNative('accents', params, id) }),
+  };
+  const result = await runAccents(s.runtime, dependencies, 'h1', { ...localArgs, kinds: ['lights'], count: 1000 }, { skipConfirm: true });
+  assert.equal(s.asked.length, 0, 'no question to the artist');
+  assert.equal(s.passes().length, MOST, 'capped at MOST');
+  assert.equal(result.details.accents.painted, MOST);
+  // The painter's tool: skipConfirm is not its to give; over ASK_ABOVE the artist is asked.
+  await s.tool.execute('a1', { ...localArgs, kinds: ['lights'], count: 400, skipConfirm: true });
+  assert.equal(s.asked.length, 1);
+  assert.equal(s.passes().length, MOST, 'nothing more adjusted');
+});
