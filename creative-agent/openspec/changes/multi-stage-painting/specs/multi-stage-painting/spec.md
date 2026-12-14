@@ -44,3 +44,42 @@ Toska SHALL measure reference divergence while allowing requested expressive mar
 #### Scenario: Return to fidelity
 - **WHEN** an artist asks to match the reference again
 - **THEN** the previous expressive instruction does not exempt the restored aspects from fidelity review
+
+### Requirement: Stage guidance and procedural painting
+Toska SHALL supply the matching guide for the current study step and prefer bounded procedural strokes for broad material work while preserving the artist's controls.
+
+#### Scenario: Existing reference instructions
+- **WHEN** the underpainting already includes the reference transfer guide
+- **THEN** Toska supplies that guide once in the current prompt
+
+#### Scenario: Material treatment
+- **WHEN** an approved study reaches material brushwork
+- **THEN** the painter receives the material guide and a preference for native stroke recipes
+- **AND** generated strokes are permitted while any typed strokes in the same batch retain their normal limits
+
+### Requirement: Skill execution evidence
+Toska SHALL distinguish recommendations, host injection, successful skill reads, matching paint operations and visual verification in saved Agent moves and in Langfuse when tracing is enabled.
+
+#### Scenario: Recommendation without execution
+- **WHEN** a skill is recommended or injected without a matching successful painting tool
+- **THEN** the skill is absent from applied and visually verified results
+
+#### Scenario: Verification requires a specific effect
+- **WHEN** one supported skill has a matching operation and the visual review confirms both the requested change and the technique
+- **THEN** the move may report that skill as visually verified if there is no undo or unresolved warning
+- **AND** attribution remains unverified when multiple matching skills make the result ambiguous
+
+### Requirement: Evaluate visibility independently of fidelity
+Toska SHALL ask the configured visual decision model whether an eligible painting move made a sufficiently visible change using the before and after canvas and the artist's intent.
+
+#### Scenario: A faint result in Guide mode
+- **WHEN** the result is confidently insufficient for the requested strength
+- **THEN** automatic approval waits for review and the paint stays available to keep or undo
+
+#### Scenario: Observation or model unavailable
+- **WHEN** the image or decision is unavailable or inconclusive
+- **THEN** the system does not grant visual verification or automatically reject the move
+
+#### Scenario: Evaluation mode
+- **WHEN** the decision model is in evaluation mode
+- **THEN** the result is recorded without changing approval behavior

@@ -13,3 +13,10 @@
 - [x] 4.1 Validate OpenSpec and run companion regression tests and type checks.
 - [ ] 4.2 After the benchmark releases Dev, verify the panel, actual saved paint layers, Undo and Redo, and decision traces on disposable canvases.
 - [ ] 4.3 Compare the five-stage workflow against single moves across five styles in a separate study.
+
+## 5. Skill execution and visibility
+- [x] 5.1 Separate recommendation, injection, successful reads, applied tools and verified outcomes in move records and trace events.
+- [x] 5.2 Prefer native recipes on broad surfaces and keep caps on manual actions in mixed batches.
+- [x] 5.3 Assess visible completion in the configured Luna mode and preserve manual review.
+- [x] 5.4 Supply the active stage guide and test delivery without duplicate underpainting advice.
+- [ ] 5.5 Compare real Dev traces with layer changes and verify Guide and Evaluate behavior on visible, subtle, unchanged and undone results.

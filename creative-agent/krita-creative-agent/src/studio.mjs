@@ -39,7 +39,9 @@ import { EffectFailures, classifyEffect, effectAsked, effectMet, libraryEffectFo
 import { readPolicy } from './effects/policy.ts';
 import { effectBuilder, workerBrief, MOST_YAML } from './effects/build.ts';
 import { loadEffects, resetEffects } from './effects/library.ts';
-import { expandSkillCommand, skillsEvent, skillBody } from './skills.mjs';
+import { assessCompletion } from './painting-completion.ts';
+import { stageSkills, beginSkills, openedSkill, appliedTool, finishSkills, techniqueFor, surfaceDefault, recipeCapInput } from './skill-execution.ts';
+import { expandSkillCommand, skillsEvent, skillBody, listSkills } from './skills.mjs';
 import { containedFile, imageContent, imageInfo } from './files.mjs';
 import { CONSTRUCTION_REVIEW_INSTRUCTIONS, PAINTING_INSTRUCTIONS, TEACHER_INSTRUCTIONS, lessonFrom } from './prompt.mjs';
 import { ProjectStore } from './project-store.mjs';
@@ -1009,6 +1011,12 @@ export class StudioRuntime extends PaintingRuntime {
     // Agent mode: this painting call is the move; remember what it was for the move card.
     if (this.mode==='agent' && this.currentMove) {
       const move=this.currentMove;
+      if (move.skill_execution && response && !response.isError) {
+        const actions = call.tool==='paint_batch' ? call.args?.actions ?? [] : [call];
+        actions.forEach((action,index)=>{
+          if (actionSucceeded(response,index,call)) appliedTool(move.skill_execution,action.tool);
+        });
+      }
       move.actions=(move.actions ?? 0)+(call.args?.actions?.length ?? 1);
       move.strokes=(move.strokes ?? 0)+countStrokes(call);
       tallyEffort(move,call,response);                  // custom effects: a token effort is judged by these counts (failures.ts)
@@ -1371,7 +1379,10 @@ export class StudioRuntime extends PaintingRuntime {
     if (this.mode !== 'agent' || !this.currentMove || this.goal?.hand_painting) return;
     const canvas = this.decisionObservation ?? this.lastObservation;
     if (!canvas?.width || !canvas?.height) return;
-    const refusal = typedStrokeRefusal(call, canvas);
+    // The approved material pass authorizes generated recipes only. Typed marks in the same batch still count.
+    const capped = recipeCapInput(call, studyStageOf(this, this.currentMove) === 2 && this.singlePlanApproved());
+    if (!capped) return;
+    const refusal = typedStrokeRefusal(capped, canvas);
     if (!refusal || !(await this.wholeTransfers(canvas)).length) return;
     this.diagnostics?.record({type:'typed_strokes_refused', move:this.currentMove.number, tool:call.tool});
     throw new Error(refusal);
@@ -5160,6 +5171,33 @@ export class StudioRuntime extends PaintingRuntime {
   }
   // Collaborative Agent mode: one substantial move per message, then the artist keeps it,
   // undoes it, or types a correction (which is simply the next message).
+  async checkPaintingCompletion(move, before, stage) {
+    // A native tool may reuse its preview path. BEFORE is the image held in memory before painting.
+    if (!before || !move.actions || move.host_undos || move.review?.undone_batches || this.cancelRequested ||
+        this.runError || this.goal.question || this.lunaMode()==='off') return {status:'unknown'};
+    try {
+      const view = await this.observeJudged();
+      if (view.region || view.document_id !== this.study.target_document_id || this.cancelRequested) return {status:'unknown'};
+      const after = await imageContent(this.study.directory, view.unguided_path ?? view.image_path);
+      const result = await assessCompletion({client:await this.luna(), before, after:after.content,
+        intent:move.intent ?? move.request, stage, technique:techniqueFor(move.skill_execution), signal:this.lunaSignal()});
+      // A downsampled preview can miss a valid subtle edit. Never credit identical previews.
+      return result.status==='visible' && before.data===after.content.data ? {status:'unknown'} : result;
+    } catch { return {status:'unknown'}; }
+  }
+  recordSkillExecution(move, stage) {
+    const completion = move.completion ?? {status:'unknown'};
+    const blocked = !!(this.cancelRequested || this.runError || move.host_undos || move.review?.undone_batches ||
+      move.review?.findings?.length || move.luna_stopped || this.goal.question);
+    move.skill_execution = finishSkills(move.skill_execution,completion.status,blocked,completion.techniqueProbability);
+    const output = {move:move.number,stage:stageSkills[stage] ?? null,...move.skill_execution,completion,
+      prefer_recipe:!!move.prefer_recipe, mode:this.lunaMode()};
+    this.diagnostics?.record({type:'skill_execution',...output});
+    try {
+      this.tracing?.start(null,'skill-execution',{output},{asType:'event'},
+        {traceName:'skill-execution',sessionId:this.study.id,version:this.tracing.release,tags:['painter',...traceTags()]});
+    } catch { /* Telemetry cannot interrupt the painting. */ }
+  }
   async runMove(text, contextImages = [], command = {}) {
     if (this.bridgeCompatible === false) throw new Error('Reload the matching Creative Agent build in Krita before painting.');
     if (!this.models.getModel(this.study.provider,this.study.model)?.input.includes('image')) throw new Error('Painting requires a vision model. Switch to Ask or Plan for a text-only conversation.');
@@ -5197,9 +5235,14 @@ export class StudioRuntime extends PaintingRuntime {
     if (continued?.step_key && studyStageOf(this, continued) >= 0 && this.planSteps.keyAt(continued.step) === continued.step_key)
       Object.assign(move, this.folderStepOf(continued.step));
     const studyStage = studyStageOf(this, move);
+    const stageSkill = stageSkills[studyStage];
     const study = this.goal.single_plan?.study_steps ? this.goal.single_plan : null;
     const firstStudyMove = studyStage >= 0 && study.intent_revision !== this.goal.revision;
     if (studyStage >= 0) move.intent = firstStudyMove ? this.goal.brief.objective : study.intent;
+    if (continued?.intent) move.intent = continued.intent;
+    if (retried) move.intent = [retried.intent ?? retried.request,command.retry_note].filter(Boolean).join('\n').slice(-2000);
+    if (studyStage===2 || (studyStage<0 && !move.step_key && move.kind!=='guides' && surfaceDefault(move.intent ?? move.request)))
+      move.prefer_recipe = true;
     const element = this.folderElement(move.step);
     if (element) move.element = element.id;                  // a folder element step: judged against the goal once it is underpainted
     this.goal.status = 'active'; this.runError = undefined; this.goalStartedAt = Date.now(); this.passesThisCycle = 0; this.yieldRequested = false;
@@ -5240,6 +5283,29 @@ export class StudioRuntime extends PaintingRuntime {
       const referenceFirst = state ? referenceFirstContext(text, name => expandSkillCommand('/skill:' + name), {transfer:state.transfer, full}) : '';
       if (state && full) this.goal.reference_skills_shown = true;
       const folderMove = this.folderMoveInstructions(move);
+      const catalogue = listSkills();
+      const recommended = catalogue.filter(s=>s.description.startsWith('Recommended for this request (')).map(s=>s.name);
+      if (stageSkill) recommended.unshift(stageSkill);
+      if (state) recommended.push('reference-transfer');
+      const suggestRepaint = !stageSkill && !state && move.prefer_recipe && catalogue.some(s=>s.name==='repaint-area');
+      if (suggestRepaint) recommended.push('repaint-area');
+      const injected = [];
+      if (referenceFirst.includes('<skill name="reference-transfer"')) injected.push('reference-transfer');
+      if (text.startsWith('<skill name="') && text!==command.display_text) {
+        const manual = catalogue.find(s=>text.startsWith('<skill name="'+s.name+'" location="'+s.filePath+'">'));
+        if (manual) injected.push(manual.name);
+      }
+      let skillNote = '';
+      if (stageSkill && !injected.includes(stageSkill)) {
+        skillNote = '\n<skill name="' + stageSkill + '">\n' + skillBody(stageSkill) + '\n</skill>\n';
+        injected.push(stageSkill);
+      }
+      if (suggestRepaint) skillNote += '\nRecommended skill for the surface pass: repaint-area.\n';
+      if (move.prefer_recipe) skillNote += '\nPrefer paint_recipe for broad surfaces, one bounded recipe per material. Sample local colors, protect edges, and use typed strokes for small details. Follow the artist’s explicit method and all tool restrictions.\n';
+      move.skill_execution = beginSkills(recommended,injected);
+      const before = this.lunaMode()==='off' || guidesOnly || canvas.region ? null :
+        !contextImages?.length && !canvas.unguided_path ? images.at(-1) :
+          await imageContent(this.study.directory,canvas.unguided_path ?? canvas.image_path).then(x=>x.content).catch(()=>null);
       const underpaintingNote = state?.transfer && !folderMove ? '\n' + UNDERPAINTING_MOVE_NOTE + '\n' : '';
       const said = String(command.display_text ?? text ?? '');
       const routesNote = guidesOnly || studyStage > 0 ? '' : '\n' + await this.openRoutes(canvas, move, state).catch(() => '') + '\n';
@@ -5258,7 +5324,11 @@ export class StudioRuntime extends PaintingRuntime {
       // Refine after the whole-picture Finish (refine-goal.ts): the whole picture runs refine_to_goal, a part is asked for and refined fine.
       const refineNote = guidesOnly || command.move_kind || folderMove ? '' : refineToGoalNote({text:said, area:!!this.goal.paint_only_here,
         finished:this.wholeFinished(), reading:this.messageReading?.text === said ? this.messageReading.reading : null});
-      await super.runPrompt(this.context('agent') + agentMoveInstructions(this.executionSettings?.move_size, {referenceFirst:state, guidesOnly}) + referenceFirst + underpaintingNote + folderMove + continueNote + routesNote + detailNote + (move.repaint ? repaintNote : partNote) + (refineNote ? '\n' + refineNote + '\n' : '') + (move.ask_next ? askWhenDoneNote(move.ask_next.reason, this.layerNeed.area, move.ask_next.elements) : '') + this.canvasReferenceNote() + '\nArtist:\n' + text, images);
+      await super.runPrompt(this.context('agent') + agentMoveInstructions(this.executionSettings?.move_size, {referenceFirst:state, guidesOnly}) + referenceFirst + underpaintingNote + skillNote + folderMove + continueNote + routesNote + detailNote + (move.repaint ? repaintNote : partNote) + (refineNote ? '\n' + refineNote + '\n' : '') + (move.ask_next ? askWhenDoneNote(move.ask_next.reason, this.layerNeed.area, move.ask_next.elements) : '') + this.canvasReferenceNote() + '\nArtist:\n' + text, images);
+      if (before && move.actions) {
+        const step = studyStage>=0 ? this.goal.brief.steps[move.step] : null;
+        move.completion = await this.checkPaintingCompletion(move,before,step ? step.title+' — '+step.done_when : undefined);
+      }
     } finally {
       this.goal.used_ms += Date.now() - this.goalStartedAt; this.goalStartedAt = undefined;
       const guidesOnly = !move.actions && move.guides > 0;
@@ -5274,7 +5344,11 @@ export class StudioRuntime extends PaintingRuntime {
       // A move Luna stopped or undid whole, or a third placeholder running, waits for the artist: Auto-approve does not
       // keep it (move 6 of the Istanbul chat was auto-kept with "Luna undid 2 of 2 batches" and move 7 began).
       const needs=move.actions ? needsArtist(move, this.goal.moves ?? []) : null;
-      if (needs) move.needs_artist=needs; else delete move.needs_artist;
+      if (needs) move.needs_artist=needs;
+      else if (this.lunaMode()==='guide' && move.completion?.status==='insufficient')
+        move.needs_artist='Luna found the requested change insufficiently visible. Check the result before keeping it.';
+      else delete move.needs_artist;
+      if (move.skill_execution) this.recordSkillExecution(move,studyStage);
       this.emit({type:'move', move}); await this.persist(); this.publish();
       const askNext = move.ask_next ? ` Luna sees little left to add here. What should come next?${move.ask_next.elements.length ? ' ' + listOr(move.ask_next.elements) : ''}` : '';
       if (!this.runError && !this.cancelRequested)
@@ -5649,7 +5723,7 @@ export class StudioRuntime extends PaintingRuntime {
     const did = move.summary ?? (move.finished || move.title !== move.request ? move.title : null);
     const what = did ? ` (it ${String(did).replace(/^[A-Z]/, c => c.toLowerCase())})` : move.request ? ` (it worked on "${move.request.slice(0,160)}")` : '';
     return this.prompt(`I undid move ${move.number}${what}. Try a different way to do the same request: keep what already works in the painting, refine existing forms rather than repainting them, and do not repeat what that move did.${note ? ` What to change: ${note}` : ''}`,
-      {move_kind:move.guides_only ? 'guides' : 'retry', retry_of:move.number, ...(move.step_key ? {plan_step_key:move.step_key} : {})});
+      {move_kind:move.guides_only ? 'guides' : 'retry', retry_of:move.number, retry_note:note, ...(move.step_key ? {plan_step_key:move.step_key} : {})});
   }
   async runGoal() {
     if (this.bridgeCompatible === false) throw new Error('Reload the matching Creative Agent build in Krita before painting.');
@@ -5972,6 +6046,8 @@ export class StudioRuntime extends PaintingRuntime {
     super.onEvent(event); this.countUsage(event);
     // Where the Agent move works: the area its newest call names, for the close-ups (closeup-crops.ts).
     if (event.type === 'tool_execution_start' && this.mode === 'agent' && this.currentMove) { const area=callArea(this.preparedArgs(event.toolName, event.args)); if (area) this.currentMove.area=area; }
+    if (event.type==='tool_execution_end' && event.toolName==='read' && this.currentMove?.skill_execution)
+      openedSkill(this.currentMove.skill_execution,event);
     // Provenance of each painting call that ran (creative-direction D13): per move and for the chat, shown in reports.
     if (event.type === 'tool_execution_start') (this.provenancePending ??= new Map()).set(event.toolCallId, provenanceOf(event.toolName, this.preparedArgs(event.toolName, event.args)));
     if (event.type === 'tool_execution_end' && this.provenancePending?.has(event.toolCallId)) {

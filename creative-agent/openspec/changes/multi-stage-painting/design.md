@@ -21,3 +21,11 @@ Carry the artist request into visual review even when the panel sends a step tit
 ## Verification and rollout
 
 Test direct and staged requests, approval, progression, negative examples, tool availability and review findings offline. Keep the running study on its pinned build. A separate Dev run must verify actual saved results, changes outside protected regions, stage recovery and trace coverage before installation. Compare equal references and painter settings across styles. Count empty and failed turns separately.
+
+## Execution evidence and completion
+
+The stage guides are bundled with the companion. The four refinement guides stay out of the manual skill menu. The underpainting reuses reference-transfer. A large-area brushwork request favors paint_recipe. Only an approved material stage relaxes the post-transfer restriction for generated recipes. This does not change the clip, protected areas or typed-stroke allowance.
+
+The skill-execution event records the stage, mode, move number, recommended, injected, opened, applied, evidence and visually_verified arrays, recipe preference and completion verdict. The event contains no image bytes, file paths or artist prompt. The underlying decision uses the configured decision tracing path. Recommendations include promoted catalog descriptions. A read requires an explicit successful skill-file result. Application requires a supported operation after delivery. It is evidence of compatible behavior and cannot establish causality. Unmapped skills remain uncredited.
+
+Luna checks the before and after views once per eligible Agent move. A visibility probability of at least 0.8 supports completion. At most 0.2 indicates insufficient change. In Guide mode this pauses automatic approval. In Evaluate mode the finding is informational. For a single qualifying skill, the same decision asks a second question about its specific effect. Both answers must reach 0.8 to grant visual credit. An ambiguous, warned or undone result receives no credit. Live QA must inspect subtle edits at full resolution because small changes can disappear in a reduced preview.

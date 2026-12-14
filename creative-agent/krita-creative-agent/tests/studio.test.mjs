@@ -2277,6 +2277,7 @@ test('a continue move carries the request it continues: its title, the retry and
   await h.runtime.moveAction({action:'undo',move:2});
   const retry=h.requests.map(latestUserText).find(text=>/I undid move 2/.test(text));
   assert.match(retry,/I undid move 2 \(it worked on "Paint the whole city\."\)/);
+  assert.equal(h.runtime.goal.moves.at(-1).intent,"Paint the whole city.");
   assert.doesNotMatch(retry,/it kept\./i);
  } finally {await h.close();}
 });
@@ -2947,7 +2948,8 @@ test('the painter’s own observe still shows guides; a move with a guide: Keep 
   await h.runtime.setExecutionSettings({routing:'guide'}); await h.runtime.setMode('agent');
   await h.runtime.prompt('Paint the Kremlin towers.');
   const observes=h.calls.filter(c=>c.operation==='observe');
-  assert.ok(observes.length>=2 && observes.every(c=>!('guides' in c.params)),'the painter (and the move start) look with the guides showing');
+  assert.equal(observes.at(-1).params.guides,false,'the final visibility check sees the clean canvas');
+  assert.ok(observes.length>=3 && observes.slice(0,-1).every(c=>!('guides' in c.params)),'the painter (and the move start) look with the guides showing');
   const guide=h.calls.find(c=>c.operation==='draw_guide');
   assert.equal(guide.params.stage_id,'move-1','the guide belongs to the move: Undo of the move rejects it');
   assert.ok(guide.params.expected_revision);
@@ -4482,6 +4484,8 @@ test('Met keeps a finished step and goes on; Redo undoes it and retries with wha
   const retry=h.runtime.goal.moves[1];
   assert.equal(retry.step,0,'the retry paints the same step');
   assert.match(retry.request,/keep the sky darker/);
+  assert.match(retry.intent,/keep the sky darker/);
+  assert.doesNotMatch(retry.intent,/I undid/);
   await stepCommand(h,'met',0);
   assert.equal(h.runtime.goal.moves[1].status,'kept');
   // layer-plan goals 1 and 4: Met merges the move whole into one layer named after its step; the underpainting is locked.
@@ -5717,13 +5721,14 @@ test('five-stage painting waits for approval and keeps each later pass on existi
 });
 
 test('five-stage painting advances on Keep, preserves intent and offers transfer only for the ground',{timeout:60000},async()=>{
- const turns=new Set(), offered=[];
+ const turns=new Set(), offered=[], prompts=[];
  const request='Paint this reference in five stages with expressive brushwork.';
  const h=await harness(req=>{
   const move=h.runtime.currentMove;
   if(!move || move.finished) return {content:'Done.'};
   if(turns.has(move.number)) return call('finish_move',{summary:'Painted'});
   turns.add(move.number);
+  prompts.push(latestUserText(req));
   offered.push(req.tools.map(t=>t.function.name));
   return call('paint_batch',{summary:'Step',actions:[{tool:'paint_pass',arguments:{...pass,name:'Step '+move.number}}]});
  },async(op,_params,_study,id)=>op==='paint_pass' ? paintResult(h,id) : undefined);
@@ -5737,6 +5742,14 @@ test('five-stage painting advances on Keep, preserves intent and offers transfer
    assert.equal(offered[i].includes('paint_from_reference'),i===0);
    assert.equal(offered[i].includes('ask_for_selection'),false);
    assert.equal(offered[i].includes('make_asset'),false);
+   const skill=['reference-transfer','study-edges','study-brushwork','study-lighting','study-finish'][i];
+   assert.deepEqual(move.skill_execution.injected,[skill]);
+   assert.deepEqual(move.skill_execution.opened,[]);
+   assert.equal(prompts[i].split('<skill name="'+skill+'"').length,2);
+   if(i===2) {
+    assert.ok(offered[i].includes('paint_recipe'));
+    assert.match(prompts[i],/Prefer paint_recipe/);
+   }
    await h.runtime.moveAction({action:'keep',move:move.number});
   }
   assert.deepEqual(planStepsShown(h),Array(5).fill('met'));
@@ -5758,4 +5771,61 @@ test('five-stage painting retains intent when skipping the ground and honors a l
   assert.match(h.runtime.folderMoveInstructions({step:2}),/Match the reference again/);
   assert.doesNotMatch(h.runtime.folderMoveInstructions({step:2}),/expressive brushwork/);
  } finally {await h.close();}
+});
+
+test('a broad surface gets procedural guidance and Luna can flag a faint result without undoing it',{timeout:30000},async()=>{
+ let prompt;
+ const h=await harness(req=>{
+  if(!h.runtime.currentMove) return {content:'Hello'};
+  if(!prompt){prompt=latestUserText(req);return call('paint_pass',pass);}
+  return call('finish_move',{summary:'Finished'});
+ },async(op,_p,_s,id)=>op==='paint_pass'?paintResult(h,id):undefined);
+ try {
+  await h.start('ask','Hello');
+  h.runtime.lunaClient=fakeLuna(r=>r.purpose==='painting-completion'?{answers:{visible:{type:'noul',noul:.08}}}:{fallback:'refused'});
+  await h.runtime.setExecutionSettings({routing:'guide'});
+  await h.runtime.setMode('agent');
+  await h.runtime.prompt('Give the entire canvas broader brushwork.');
+  const move=h.runtime.goal.moves.at(-1);
+  assert.match(prompt,/Prefer paint_recipe/);
+  assert.equal(move.completion.status,'insufficient');
+  assert.match(move.needs_artist,/visible/);
+  assert.equal(move.status,'ready');
+  const event=h.runtime.tracing.recorded.observations.find(o=>o.name==='skill-execution');
+  assert.equal(event.trace.sessionId,h.runtime.study.id);
+  assert.equal(event.attributes.output.completion.status,'insufficient');
+  assert.deepEqual(event.attributes.output.visually_verified,[]);
+  assert.ok(!JSON.stringify(event.attributes).includes(h.output));
+ } finally {await h.close();}
+});
+
+test('actual skill reads, a successful recipe and a visible move produce separate execution evidence',{timeout:30000},async()=>{
+ let n=0,painted=false;
+ const h=await harness(()=>{
+  if(!h.runtime.currentMove)return {content:'Hello'};
+  if(++n===1)return call('read',{path:'repaint-area/SKILL.md'});
+  if(n===2)return call('paint_recipe',{name:'Broken wash',preset:'Test brush',region:[40,50,600,450],
+    palette:['#ef8d76','#ee8973'],stroke_count:120,size:[20,45],opacity:[.15,.3],direction:'horizontal',irregularity:.8,seed:42});
+  return call('finish_move',{summary:'Visible'});
+ },async(op,_p,_s,id)=>{
+  if(op==='paint_pass')painted=true;
+  if(painted && (op==='observe'||op==='paint_pass')){
+   const result=await paintResult(h,id);
+   await writeFile(result.image_path,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+   return result;
+  }
+ });
+ try {
+  await h.start('ask','Hello');
+  h.runtime.lunaClient=fakeLuna(r=>r.purpose==='painting-completion'?{answers:{visible:{type:'noul',noul:.92},technique:{type:'noul',noul:.94}}}:{fallback:'refused'});
+  await h.runtime.setExecutionSettings({routing:'evaluate'});
+  await h.runtime.setMode('agent');
+  await h.runtime.prompt('Give the entire canvas broader brushwork.');
+  const move=h.runtime.goal.moves.at(-1);
+  assert.deepEqual(move.skill_execution.opened,['repaint-area']);
+  assert.deepEqual(move.skill_execution.applied,['repaint-area']);
+  assert.deepEqual(move.skill_execution.evidence,[{skill:'repaint-area',tool:'paint_recipe'}]);
+  assert.deepEqual(move.skill_execution.visually_verified,['repaint-area']);
+  assert.equal(move.needs_artist,undefined);
+ }finally{await h.close();}
 });
