@@ -35,7 +35,7 @@ li,figcaption{{color:#abdace;line-height:1.8}}</style>
     tmp.replace(out / 'index.html')
 
 
-def run(candidate=None):
+def run(candidate=None, native_dock=False):
     os.umask(0o077)
     parent = ROOT / '_package/qa'
     parent.mkdir(parents=True, exist_ok=True)
@@ -77,11 +77,12 @@ def run(candidate=None):
         step('Conversation state tests', node, '--test', HERE / 'turn.test.mjs')
         step('Canvas regression tests', sys.executable, HERE / 'test_canvas.py')
         step('Qt 6 tabs and question controls (offscreen)', sys.executable, HERE / 'panel.py', out)
-        step('Live Creative Agent dock toggle and restore', 'swift', HERE / 'dock.swift', gate.dev_pid())
-        step('Dev hidden after dock test', 'swift', HERE / 'visibility.swift', gate.dev_pid(), 'check')
+        if not native_dock:
+            step('Live Creative Agent dock toggle and restore', 'swift', HERE / 'dock.swift', gate.dev_pid())
+            step('Dev hidden after dock test', 'swift', HERE / 'visibility.swift', gate.dev_pid(), 'check')
         step('Synthetic baseline', sys.executable, HERE / 'canvas.py', out, '0')
         step('Live Dev conversation and saved canvas checks', 'swift', HERE / 'visibility.swift',
-             gate.dev_pid(), 'watch', node, HERE / 'live.mjs', out, sys.executable)
+             gate.dev_pid(), 'watch', node, HERE / 'live.mjs', out, sys.executable, *(['--native-dock'] if native_dock else []))
         step('Dev hidden after painting', 'swift', HERE / 'visibility.swift', gate.dev_pid(), 'check')
         for n in (1, 2):
             step(f'Recheck saved move {n}', sys.executable, HERE / 'canvas.py', out, str(n))
@@ -102,4 +103,6 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('--candidate', type=Path)
-    run(parser.parse_args().candidate)
+    parser.add_argument('--native-dock', action='store_true', help='Use the Dev Qt action instead of macOS Accessibility')
+    args = parser.parse_args()
+    run(args.candidate, args.native_dock)

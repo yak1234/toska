@@ -32,7 +32,17 @@ Staging leaves both installed apps alone. The automatic job below performs its o
 
 ### Optional local Dev updater
 
-Use a trusted checkout that follows integrated source. The updater never pulls or resets it. Each poll needs a matching clean tracked tree, authenticated GitHub CLI, uv, Xcode command line tools, and a signed-in Toska Dev with accessibility access for QA. Live QA uses the Dev account and may consume model credits. The stable app and its Sparkle feed stay outside this job.
+Use a trusted checkout that follows integrated source. The updater never pulls or resets it. Each poll needs a matching clean tracked tree, authenticated GitHub CLI, uv, Xcode command line tools, and a signed-in Toska Dev. The automatic job uses `--native-dock` to test the real Qt dock on the first saved QA move without macOS Accessibility permission. Dev must have exactly one matching QA document and restore the dock to its initial state.
+
+If the main repository lives in Documents, launchd may be unable to read its Git metadata. Use a separate clone outside Documents. The publisher recognizes only the dedicated path below, requires explicit opt-in in the clone's local Git config, and refuses to overwrite local changes. After a successful public push it refreshes this clone from the same local public commit. To initialize it from an already published main branch, run
+
+```sh
+git clone --depth=1 https://github.com/yak1234/toska.git "$HOME/.local/share/toska-dev/qa-source"
+cd "$HOME/.local/share/toska-dev/qa-source"
+git config --local toska.managedDev true
+```
+
+Live QA uses the Dev account and may consume model credits. The stable app and its Sparkle feed stay outside this job.
 
 For one deployment run `/usr/bin/python3 -IB agent/dev_deploy.py --apply`. For automatic checks at login and every 15 minutes, generate the LaunchAgent from that checkout and register it in the logged-in macOS session.
 

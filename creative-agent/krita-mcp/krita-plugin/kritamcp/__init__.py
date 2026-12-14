@@ -37,7 +37,7 @@ from .script_steps import one_step
 from .creative_validation import command_error
 from .stamp_names import list_presets
 from .command_queue import CommandQueue, command_executing
-from . import bridge_move
+from . import bridge_move, dev_qa_dock
 from .bridge_config import bridge_port, output_dir
 
 BRIDGE_VERSION = "2.3.0"
@@ -100,6 +100,11 @@ class PaintRequestHandler(BaseHTTPRequestHandler):
             return True
         return self.headers.get('Authorization', '') == f'Bearer {AUTH_TOKEN}'
 
+    def _commands(self):
+        if dev_qa_dock.available(self.server.server_address[1]):
+            return ALL_COMMANDS + ['dev_qa_dock']
+        return ALL_COMMANDS
+
     def do_GET(self):
         """Handle GET requests - health and introspection."""
         parsed = urlparse(self.path)
@@ -117,7 +122,7 @@ class PaintRequestHandler(BaseHTTPRequestHandler):
             self.send_json_response({
                 "status": "ok",
                 "canvas_dir": CANVAS_OUTPUT_DIR,
-                "commands": ALL_COMMANDS,
+                "commands": self._commands(),
             })
         else:
             self.send_json_response({"error": "Unknown endpoint"}, 404)
@@ -153,9 +158,9 @@ class PaintRequestHandler(BaseHTTPRequestHandler):
             return
 
         action = command.get("action")
-        if action not in ALL_COMMANDS:
+        if action not in self._commands():
             self.send_json_response(
-                {"error": f"unknown action {action!r}", "commands": ALL_COMMANDS}, 400)
+                {"error": f"unknown action {action!r}", "commands": self._commands()}, 400)
             return
 
         # Find it's typed locator: a job on its own thread, answered here, never through the GUI thread's queue.
@@ -276,6 +281,9 @@ class KritaMCPExtension(CreativeTools, PrecisionTools, Extension):
         try:
             action = command.get("action")
             params = command.get("params", {})
+
+            if action == 'dev_qa_dock':
+                return dev_qa_dock.check_dock(self.server_thread.port, params)
 
             handlers = {
                 "creative": self.cmd_creative,

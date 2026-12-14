@@ -9,6 +9,7 @@
 #   agent/publish.sh --push --first  the first push: keeps the repository's current main as the branch `plugin-only`, then
 #                                    replaces main (a forced update guarded by --force-with-lease on the old main)
 #   --skip-ci                        do not run agent/ci.sh first (it runs by default; a push needs it green)
+#   --source HEAD                    publish the checked-out integration branch instead of krita-agent
 #   --remote NAME / --branch NAME    default `public` and `main`
 #
 # WHY A REPLAY: Krita's own history is about 10 GB on GitHub, too much to put in the public repository. The public history
@@ -28,6 +29,8 @@ remote=public; branch=main; push=0; first=0; ci=1; rev=krita-agent
 while [ $# -gt 0 ]; do
     case "$1" in
         --push) push=1 ;; --first) first=1 ;; --skip-ci) ci=0 ;;
+        --source) [ "$2" = HEAD ] || { echo "expected --source HEAD" >&2; exit 2; }
+                  rev=$(git rev-parse HEAD); shift ;;
         --remote) remote="$2"; shift ;; --branch) branch="$2"; shift ;;
         -h|--help) sed -n 2,22p "$0"; exit 0 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
@@ -107,3 +110,8 @@ else
     git push "$remote" "refs/publish/main:refs/heads/$branch"
 fi
 echo "published $(git rev-parse --short refs/publish/main) to $remote/$branch"
+# launchd cannot necessarily read a Git directory under Documents. Update
+# the opted-in independent clone only after a successful public main push.
+if [ "$remote" = public ] && [ "$branch" = main ] && [ -d "$HOME/.local/share/toska-dev/qa-source" ]; then
+    /usr/bin/python3 -IB agent/sync_dev_source.py "$tip"
+fi

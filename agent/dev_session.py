@@ -111,7 +111,7 @@ def test():
                    cwd=ROOT, check=True, timeout=90)
     # QA spawns Swift, Python and Node children. Don't leave them painting
     # during recovery if the runner exceeds its time budget.
-    runner = subprocess.Popen(['bash', 'agent/qa-dev.sh'], cwd=ROOT, start_new_session=True)
+    runner = subprocess.Popen(['bash', 'agent/qa-dev.sh', '--native-dock'], cwd=ROOT, start_new_session=True)
     try:
         result = runner.wait(timeout=1200)
     except BaseException:

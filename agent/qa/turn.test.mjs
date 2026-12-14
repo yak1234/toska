@@ -38,3 +38,14 @@ test('a late selection prevents the next prompt', async () => {
   const states = [ok,{...ok,question:{id:'pick',select_area:{},question:'Is this the crowd?'}}]
   await assert.rejects(finishTurn({waitIdle:async()=>states.shift()},1,prompt,()=>{}),/Needs a decision/)
 })
+
+test('the real dock must change and restore for the exact QA document', async () => {
+  const {checkDock} = await import('./turn.mjs')
+  await checkDock(async (action, params) => {
+    assert.equal(action, 'dev_qa_dock')
+    assert.deepEqual(params, {document_id:'my-qa-id'})
+    return {status:'ok',changed:true,restored:true}
+  }, 'my-qa-id')
+  for (const reply of [{status:'ok',changed:true}, {status:'ok',restored:true}, {error:'refused'}])
+    await assert.rejects(checkDock(async () => reply, 'my-qa-id'), /dock/)
+})

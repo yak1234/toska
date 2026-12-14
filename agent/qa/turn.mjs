@@ -43,3 +43,10 @@ export async function finishTurn(chat, previous, prompt, report, timeout = 18000
   }
   throw Error('Timed out waiting for move ' + (previous + 1))
 }
+
+export async function checkDock(bridge, documentId) {
+  if (!documentId) throw Error('No QA document for dock check')
+  const result = await bridge('dev_qa_dock', {document_id:documentId}, 10)
+  if (result?.status !== 'ok' || result.changed !== true || result.restored !== true)
+    throw Error('Dev Qt dock toggle or restore failed: ' + (result?.error ?? 'incomplete response'))
+}

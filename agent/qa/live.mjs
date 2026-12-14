@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { TestCompanion, httpBridge } from '../../creative-agent/krita-creative-agent/src/test-companion.ts'
-import { finishTurn, transition } from './turn.mjs'
+import { checkDock, finishTurn, transition } from './turn.mjs'
 import { readFileSync, mkdirSync, copyFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -47,6 +47,10 @@ try {
     const ctx = await bridge('creative',{operation:'context',params:{}})
     const docs = ctx.documents.filter(d=>d.filename?.startsWith(folder+sep) && d.filename.endsWith('.kra'))
     if (docs.length !== 1 || !existsSync(docs[0].filename)) throw Error('Missing saved test painting')
+    if (index === 0 && process.argv[4] === '--native-dock') {
+      await checkDock(bridge, docs[0].document_id)
+      report('verified', 'Live Qt dock toggled and restored')
+    }
     const step = String(index+1)
     copyFileSync(docs[0].filename,join(out,step+'.kra'))
     writeFileSync(join(out,step+'.json'),JSON.stringify(move,null,2))

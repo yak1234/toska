@@ -63,6 +63,80 @@ class Tabs(unittest.TestCase):
         self.window.addDockWidget(RIGHT, self.layers); self.window.addDockWidget(RIGHT, self.brushes)
         self.window.show(); self.panel.attach_dock_tabs(); settle()
 
+    def dev_dock(self, port=5680, params=None):
+        from panel_tabs_test.dev_qa_dock import check_dock
+        return check_dock(port, self.qa_params if params is None else params)
+
+    def prepare_dev(self):
+        from panel_tabs_test.creative_document_identity import document_id
+        self.addCleanup(app.setOrganizationName, app.organizationName())
+        app.setOrganizationName('ToskaDev')
+        self.panel.setObjectName('krita_creative_agent')
+        self.path = Path.home() / 'Library/Application Support/ToskaDev/paintings/benchmark-runs/202612140912-tool-choice/qa-123/Toska QA.kra'
+        self.doc = types.SimpleNamespace(fileName=lambda: str(self.path))
+        self.docs = [self.doc]
+        host = types.SimpleNamespace(activeDocument=lambda: self.doc, documents=lambda: self.docs,
+                                     activeWindow=lambda: types.SimpleNamespace(qwindow=lambda: self.window))
+        self.addCleanup(setattr, stub.Krita, 'instance', stub.Krita.instance)
+        stub.Krita.instance = lambda: host
+        self.qa_params = {'document_id': document_id(self.doc)}
+        return self.panel.toggleViewAction()
+
+    def test_dev_qa_restores_visible_and_hidden_states(self):
+        action = self.prepare_dev()
+        triggered = []
+        action.triggered.connect(triggered.append)
+        for visible in (True, False):
+            self.panel.setVisible(visible)
+            triggered.clear()
+            self.assertEqual(self.dev_dock(), {'status': 'ok', 'changed': True, 'restored': True})
+            self.assertEqual(triggered, [not visible, visible])
+            self.assertEqual((self.panel.isVisible(), action.isChecked()), (visible, visible))
+
+    def test_dev_qa_rejects_wrong_context_without_triggering(self):
+        action = self.prepare_dev()
+        triggered = []
+        action.triggered.connect(triggered.append)
+        for args in [dict(port=5679), dict(params={}), dict(params=dict(self.qa_params, action='other')),
+                     dict(params={'document_id': 'wrong'})]:
+            self.assertIn('error', self.dev_dock(**args))
+        app.setOrganizationName('KritaAgent')
+        self.assertIn('error', self.dev_dock())
+        app.setOrganizationName('ToskaDev')
+        doc = self.doc
+        self.doc = None
+        self.assertIn('error', self.dev_dock())
+        self.doc = doc
+        self.docs.append(object())
+        self.assertIn('error', self.dev_dock())
+        self.docs.pop()
+        action.setEnabled(False)
+        self.assertIn('error', self.dev_dock())
+        action.setEnabled(True)
+        self.panel.setObjectName('other')
+        self.assertIn('error', self.dev_dock())
+        self.panel.setObjectName('krita_creative_agent')
+        self.layers.setObjectName('krita_creative_agent')
+        self.assertIn('error', self.dev_dock())
+        self.layers.setObjectName('KisLayerBox')
+        self.path = self.path.parent.parent / 'other' / 'Toska QA.kra'
+        self.assertIn('error', self.dev_dock())
+        self.assertEqual(triggered, [])
+
+    def test_dev_qa_rejects_worker_thread(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.prepare_dev()
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            self.assertIn('error', worker.submit(self.dev_dock).result(timeout=2))
+
+    def test_dev_qa_detects_failed_toggle_and_restores(self):
+        action = self.prepare_dev()
+        self.panel.hide()
+        action.triggered.connect(lambda checked: self.panel.hide())
+        self.assertIn('error', self.dev_dock())
+        self.assertFalse(self.panel.isVisible())
+        self.assertFalse(action.isChecked())
+
     def open_tab(self, page):
         self.panel.tabs.setCurrentIndex(self.panel.tabs.indexOf(page)); settle()
 
