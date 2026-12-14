@@ -13,7 +13,8 @@
 #   2. agent/build-macos.sh             so the binaries are from the published commit
 #   3. agent/package-app.sh --notarize --dmg --feed <feed>     signed, notarized Toska-<version>.dmg in _package/release-<version>
 #   4. Sparkle's generate_appcast       appcast.xml, signed with the update key in the login keychain (account toska)
-#   5. gh release create v<version>     the disk image and the notes; then appcast.xml replaces the one on the `updates`
+#   5. Run the live Dev suite against the staged build identity. Any missing or failed check stops promotion.
+#   6. gh release create v<version>     the disk image and the notes; then appcast.xml replaces the one on the `updates`
 #                                       release, which is where every installed Toska looks
 # It needs: a clean tree, KRITA_AGENT_SIGN_IDENTITY (the Developer ID), the notary profile toska-notary, _sparkle
 # (agent/fetch-sparkle.sh), the update key, and gh signed in. No password or key is read, printed or passed by this script.
@@ -36,6 +37,11 @@ key="$($python -I -c 'import sys; sys.path.insert(0, "agent"); import package_ap
 out="$root/_package/release-$version"                # _package is ignored by git
 
 problems=()
+[ "$(git rev-parse HEAD)" = "$(git rev-parse --verify refs/heads/krita-agent 2>/dev/null)" ] \
+    || problems+=("HEAD must match the krita-agent branch used by the public source replay")
+"$python" -IB agent/check_dev_release.py --preflight || problems+=("rebuild and launch Toska Dev at the release commit")
+command -v uv >/dev/null || problems+=("uv is required for the live Dev suite")
+command -v swift >/dev/null || problems+=("Swift is required for the live Dev suite and update signature verification")
 [ -z "$(git status --porcelain --untracked-files=no)" ] || problems+=("tracked files have uncommitted changes")
 [ -s "$notes" ] || problems+=("no release notes: write $notes (for users, not a commit list)")
 [ -n "${KRITA_AGENT_SIGN_IDENTITY:-}" ] || problems+=("KRITA_AGENT_SIGN_IDENTITY is not set (the Developer ID Application identity)")
@@ -66,9 +72,9 @@ if [ "$push" = 0 ]; then
     exit 0
 fi
 
-echo "== 1/5 publish"
+echo "== 1/6 publish"
 bash agent/publish.sh --push
-echo "== 2/5 build"
+echo "== 2/6 build"
 # The build's commit stamp (kritagitversion.h) is written when CMake configures, and a build with nothing to compile does
 # not configure: the stamp stayed at the previous commit and the package step refused the build (first release,
 # 2026-11-14). A newer CMakeLists.txt makes the build's own ninja configure again; git does not see a touch.
@@ -77,11 +83,11 @@ nice -n 19 env CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-8}" zsh
     || { tail -40 "$root/_release-build.log" >&2; fail "the build failed (log: _release-build.log)"; }
 stamp="$(sed -n 's/^#define KRITA_GIT_SHA1_STRING "\(.*\)"$/\1/p' _build/libs/version/kritagitversion.h)"
 case "$(git rev-parse HEAD)" in "$stamp"*) ;; *) fail "the build is stamped $stamp, not HEAD $(git rev-parse --short HEAD)" ;; esac
-echo "== 3/5 package, notarize, disk image"
+echo "== 3/6 package, notarize, disk image"
 zsh agent/package-app.sh --out "$out" --notarize --dmg --feed "$feed"
 dmg="$out/Toska-$version.dmg"
 [ -f "$dmg" ] || fail "no $dmg after packaging"
-echo "== 4/5 update feed"
+echo "== 4/6 update feed"
 feed_folder="$out/feed"
 rm -rf "$feed_folder"; mkdir -p "$feed_folder"
 cp "$dmg" "$feed_folder/"
@@ -90,7 +96,12 @@ _sparkle/bin/generate_appcast --account toska --embed-release-notes \
     --download-url-prefix "https://github.com/$repo/releases/download/$tag/" \
     --link "https://github.com/$repo" -o "$feed_folder/appcast.xml" "$feed_folder"
 grep -q 'sparkle:edSignature=' "$feed_folder/appcast.xml" || fail "appcast.xml has no signature: the update key was not used"
-echo "== 5/5 GitHub release"
+echo "== 5/6 live Toska Dev QA"
+# Always run fresh. Neither a saved report nor a missing Dev install can authorize an update.
+bash agent/qa-dev.sh --candidate "$out/Toska.app" \
+    || fail "Toska Dev QA did not pass. No release assets or Sparkle feed were uploaded."
+"$python" -IB agent/sparkle_status.py --stage "$dmg" || fail "Sparkle verification failed before upload"
+echo "== 6/6 GitHub release"
 stage=()
 case "$version" in *-*) stage=(--prerelease) ;; esac            # 0.2.0-prealpha is a pre-release; 1.0.0 is not
 gh release create "$tag" "$dmg" -R "$repo" --title "Toska $version" --notes-file "$notes" ${stage[@]+"${stage[@]}"}

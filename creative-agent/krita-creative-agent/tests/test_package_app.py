@@ -1494,7 +1494,7 @@ class ReleaseScriptTests(unittest.TestCase):
         build = self.text.index('zsh agent/build-macos.sh')
         self.assertLess(self.text.index('touch libs/version/CMakeLists.txt'), build)      # makes the build configure again
         self.assertTrue((AGENT.parent / 'libs/version/CMakeLists.txt').is_file())
-        self.assertIn('kritagitversion.h', self.text[build:self.text.index('== 3/5')])    # and the stamp is checked after it
+        self.assertIn('kritagitversion.h', self.text[build:self.text.index('zsh agent/package-app.sh', build)])    # and the stamp is checked after it
 
     def test_the_feed_it_uploads_is_the_one_the_app_reads(self):
         tag = re.search(r'^feed_tag=(\S+)$', self.text, re.M).group(1)
