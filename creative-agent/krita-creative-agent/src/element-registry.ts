@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: 2026 Yakub Rabiutheen <yakub.rabiutheen@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Persistent Element Registry: which named elements (e.g. "vintage convertible") were painted into which layer group, and in
+// which move, so the agent can later find and repaint them by name. This module is the pure bookkeeping and nothing else:
+// no files, no database, no mutation of its inputs. Every function returns new arrays and new records.
+//
+//   let elements = registerElement(study.elements ?? [], { name, group_id, layer_ids, bounds, move });
+//   const hit = findElement(elements, 'the car');   // exact name, then alias, then a unique one-word match
+//   elements = removeElementsForMove(elements, undoneMove);
+
+export type ElementRecord = {
+  name: string;
+  aliases: string[];
+  group_id: string | null;
+  layer_ids: string[];
+  bounds: [number, number, number, number];
+  fitted_id?: string | null;
+  asset_name?: string | null;
+  move: number;
+  updated_at: string;
+};
+
+export type ElementEntry = Omit<ElementRecord, 'aliases' | 'updated_at'> & { aliases?: string[]; updated_at?: string };
+
+const ARTICLE = /^(?:the|a|an)\s+/;
+
+/** Lower case, punctuation as spaces, single spaces, and a leading article dropped: "The  Vintage convertible!" -> "vintage convertible". */
+export function normalizeElementName(name: string): string {
+  const spaced = name.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  return spaced.replace(ARTICLE, '');
+}
+
+/** Normalized, de-duplicated aliases in their first-seen order, without empties and without the element's own name. */
+function cleanAliases(aliases: readonly string[], ownKey: string): string[] {
+  const seen = new Set<string>([ownKey]);
+  const out: string[] = [];
+  for (const alias of aliases) {
+    const key = normalizeElementName(alias);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(alias.trim());
+  }
+  return out;
+}
+
+/**
+ * Records an element. An entry whose normalized name matches an existing record's normalized name, or one of its aliases, replaces
+ * that record's fields; the aliases are merged, and the previous display name is kept as an alias when it changed.
+ */
+export function registerElement(elements: readonly ElementRecord[], entry: ElementEntry): ElementRecord[] {
+  const key = normalizeElementName(entry.name);
+  const index = elements.findIndex(el => normalizeElementName(el.name) === key || el.aliases.some(a => normalizeElementName(a) === key));
+  const updated_at = entry.updated_at ?? new Date().toISOString();
+  const previous = index >= 0 ? elements[index] : undefined;
+  const carried = previous ? [...previous.aliases, ...(normalizeElementName(previous.name) === key ? [] : [previous.name])] : [];
+  const record: ElementRecord = {
+    name: entry.name,
+    aliases: cleanAliases([...carried, ...(entry.aliases ?? [])], key),
+    group_id: entry.group_id,
+    layer_ids: [...entry.layer_ids],
+    bounds: [...entry.bounds] as ElementRecord['bounds'],
+    move: entry.move,
+    updated_at,
+    ...(entry.fitted_id !== undefined ? { fitted_id: entry.fitted_id } : {}),
+    ...(entry.asset_name !== undefined ? { asset_name: entry.asset_name } : {}),
+  };
+  if (!previous) return [...elements, record];
+  return elements.map((el, i) => (i === index ? record : el));
+}
+
+/**
+ * Finds the element a name refers to: the normalized name, then a normalized alias, then, for a one-word query, the single record
+ * whose name or aliases contain that word. Several records containing the word is ambiguous, and gives null.
+ */
+export function findElement(elements: readonly ElementRecord[] | undefined, query: string): ElementRecord | null {
+  if (!elements) return null;
+  const key = normalizeElementName(query);
+  if (!key) return null;
+  const byName = elements.find(el => normalizeElementName(el.name) === key);
+  if (byName) return byName;
+  const byAlias = elements.find(el => el.aliases.some(a => normalizeElementName(a) === key));
+  if (byAlias) return byAlias;
+  if (key.includes(' ')) return null;
+  const containing = elements.filter(el => [el.name, ...el.aliases].some(text => normalizeElementName(text).split(' ').includes(key)));
+  return containing.length === 1 ? containing[0]! : null;
+}
+
+/** The elements that were not painted in `move` (for an undone move). Returns a new array; an absent list is an empty one. */
+export function removeElementsForMove(elements: readonly ElementRecord[] | undefined, move: number): ElementRecord[] {
+  return (elements ?? []).filter(el => el.move !== move);
+}
