@@ -79,10 +79,7 @@ export class PaintingRuntime {
       catch(error){if(error.code!=='ENOENT')throw new Error('Saved model connections need repair before reconnecting.');}
       for(const [provider,connection] of Object.entries(this.modelConnections ?? {}))this.models.registerProvider(provider,withPrices(connection));
       if(this.modelConnections)await this.models.refresh({allowNetwork:false,signal:AbortSignal.timeout(15000)});
-      // Pi's persisted catalog can lag newly released routes. Refresh only the
-      // connected OpenRouter provider; a network failure leaves cached models usable.
-      if (this.models.hasConfiguredAuth('openrouter') && process.env.PI_OFFLINE === undefined)
-        await this.refreshModels('openrouter',{silent:true}).catch(()=>{});
+      await this.refreshConnectedCatalogs();
     }
     await this.refreshKeyProviders();
     await this.bridge.connect();
@@ -183,7 +180,8 @@ export class PaintingRuntime {
           throw new Error(`${name} asks for more than a browser sign-in here: sign in in Pi (run pi, then /login).`);
         } });
       await this.refreshKeyProviders();
-      try { await this.models.refresh?.({ providers: [provider], allowNetwork: false, signal: AbortSignal.timeout(6000) }); } catch { /* the stored credential is enough */ }
+      // Online: the plan's newest models come from Pi's catalog; offline, the cached list and the credential are enough.
+      try { await this.models.refresh?.({ providers: [provider], allowNetwork: true, force: true, signal: AbortSignal.timeout(6000) }); } catch { /* the stored credential is enough */ }
       this.emitModels(this.study ? { provider: this.study.provider, id: this.study.model } : undefined);
       say('done', `Signed in with ${name}.`);
     } catch (error) {
@@ -216,6 +214,16 @@ export class PaintingRuntime {
       configured:this.models.hasConfiguredAuth(provider.id),model_count:this.models.getModels(provider.id).length}));
   }
   emitModels(selected) {this.emit({type:'models',models:this.listModels(),providers:this.listProviders(),...(selected?{selected}:{})});}
+  // Pi's persisted catalog lags newly released models (a new ChatGPT plan model, a new OpenRouter route).
+  // Refresh every connected provider Pi knows from Pi's online catalog; custom endpoints keep their saved list,
+  // and a network failure leaves the cached models usable.
+  async refreshConnectedCatalogs() {
+    if (process.env.PI_OFFLINE !== undefined) return;
+    const providers = (this.models.getProviders?.() ?? []).map(provider => provider.id)
+      .filter(id => this.models.hasConfiguredAuth(id) && !this.modelConnections?.[id]);
+    if (!providers.length) return;
+    try { await this.models.refresh({ providers, allowNetwork: true, force: true, signal: AbortSignal.timeout(6000) }); } catch { /* cached models stay */ }
+  }
   async refreshModels(provider='openrouter',{silent=false}={}) {
     if (!this.models.getProvider(provider)) throw new Error('Choose a registered model provider.');
     const result=await this.models.refresh({providers:[provider],allowNetwork:true,force:true,signal:AbortSignal.timeout(6000)});
@@ -340,7 +348,7 @@ export class PaintingRuntime {
       const { directory, id } = this.study;
       const settings = SettingsManager.inMemory({
         compaction: { enabled: true, reserveTokens: compactionReserve(model), keepRecentTokens: 12000, modelOverrides: { [model.provider + '/' + model.id]: { reserveTokens: compactionReserve(model) } } }, retry: { enabled: true, ...MODEL_RETRY, provider: { timeoutMs: 90000, maxRetries: 0 } },
-        packages: [], extensions: [], skills: [], enableAnalytics: false, enableInstallTelemetry: false,
+        packages: [], extensions: [], skills: [], enableAnalytics: false,
         images: { autoResize: true, blockImages: false },
       });
       // The loop guards' settings travel on this bus (studio.mjs applyExecutionSettings).

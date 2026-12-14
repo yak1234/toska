@@ -1829,8 +1829,9 @@ test('Sign in with ChatGPT runs Pi\'s browser login from the panel: the address 
   const said=()=>h.events.filter(e=>e.type==='sign_in');
   const provider=h.runtime.models.getProvider.bind(h.runtime.models);
   h.runtime.models.getProvider=id=>id==='openai-codex' ? {id, auth:{oauth:{name:'OpenAI (ChatGPT Plus/Pro)'}}} : provider(id);
-  let login;
+  let login;const refreshes=[];
   h.runtime.models.login=async(id,type,interaction)=>login(id,type,interaction);
+  h.runtime.models.refresh=async options=>{refreshes.push(options);return {errors:new Map()};};
   // The browser login: the method is chosen, the address is shown, the pasted-code fallback waits for the callback.
   let seen;
   login=async(id,type,interaction)=>{
@@ -1846,6 +1847,7 @@ test('Sign in with ChatGPT runs Pi\'s browser login from the panel: the address 
   assert.equal(said()[1].url,'https://auth.openai.com/oauth/authorize?x=1');
   assert.match(said().at(-1).message,/Signed in with ChatGPT/);
   assert.ok(h.events.some(e=>e.type==='models'),'the model list is sent again');
+  assert.ok(refreshes.some(r=>r.providers?.includes('openai-codex')&&r.allowNetwork===true),'the plan\'s models come from Pi\'s online catalog');
   assert.equal(h.runtime.authKind('openai-codex'),'oauth','ChatGPT is a sign-in provider before its first sign-in');
   // Cancel while it waits for the browser.
   h.events.length=0;

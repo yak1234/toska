@@ -47,6 +47,8 @@ test('real SDK initialization inherits official Pi routes, exposes text and batc
   const create=()=>new PaintingRuntime({root,config:{output,pi_agent_dir:pi},bridge,emit:e=>events.push(e)});
   const server=await modelServer({data:[{id:'first',name:'First',context_length:32000,top_provider:{max_completion_tokens:4000},architecture:{input_modalities:['text','image']}},
     {id:'second'},{id:'text-embedding',type:'embeddings'}]});
+  // Offline: startup would otherwise replace the stored test catalog with Pi's online one.
+  const offline=process.env.PI_OFFLINE;process.env.PI_OFFLINE='1';
   let runtime;
   try{
     await mkdir(pi);await mkdir(output);
@@ -74,7 +76,7 @@ test('real SDK initialization inherits official Pi routes, exposes text and batc
     assert.ok(runtime.models.getModel('custom-companion-custom','first'));assert.ok(runtime.models.getModel('custom-companion-custom','second'));
     assert.equal(runtime.models.getModel('custom-companion-custom','first').contextWindow,32000);
     assert.ok(runtime.models.getModel('deepseek','deepseek-flash'));assert.ok(runtime.models.hasConfiguredAuth('custom-companion-custom'));
-  }finally{await runtime?.releaseLock();await server.close();await rm(root,{recursive:true,force:true});}
+  }finally{if(offline===undefined)delete process.env.PI_OFFLINE;else process.env.PI_OFFLINE=offline;await runtime?.releaseLock();await server.close();await rm(root,{recursive:true,force:true});}
 });
 
 test('a provider Pi knows is connected with its key alone and keeps the limits of Pi\'s catalog',async()=>{
@@ -96,4 +98,23 @@ test('a provider Pi knows is connected with its key alone and keeps the limits o
     await assert.rejects(runtime.configureProvider({provider:'anthropic',api_key:''}),/API key/);
     await assert.rejects(runtime.configureProvider({provider:'no-such-provider',api_key:'k'}),/Choose a provider/);
   }finally{if(offline===undefined)delete process.env.PI_OFFLINE;else process.env.PI_OFFLINE=offline;await runtime?.releaseLock();await rm(root,{recursive:true,force:true});}
+});
+
+test('startup refreshes every connected provider Pi knows from Pi\'s online catalog, so a new plan model (GPT-6.3 Astra) appears without a Pi update',async()=>{
+  const calls=[];let fail=false;
+  const models={getProviders:()=>[{id:'openai-codex'},{id:'openrouter'},{id:'anthropic'},{id:'custom-mine'}],
+    hasConfiguredAuth:id=>id!=='anthropic',
+    async refresh(options){calls.push(options);if(fail)throw new Error('offline');return {errors:new Map()};}};
+  const runtime=new PaintingRuntime({root:tmpdir(),config:{output:tmpdir()},bridge:{},emit(){}});
+  runtime.models=models;runtime.modelConnections={'custom-mine':{}};
+  const offline=process.env.PI_OFFLINE;delete process.env.PI_OFFLINE;
+  try{
+    await runtime.refreshConnectedCatalogs();
+    assert.equal(calls.length,1);
+    assert.deepEqual(calls[0].providers,['openai-codex','openrouter'],'signed-in and key providers, not unconnected ones or custom endpoints');
+    assert.equal(calls[0].allowNetwork,true);assert.equal(calls[0].force,true);
+    fail=true;await runtime.refreshConnectedCatalogs();          // a network failure keeps the cached models
+    process.env.PI_OFFLINE='1';calls.length=0;await runtime.refreshConnectedCatalogs();
+    assert.equal(calls.length,0,'PI_OFFLINE stays offline');
+  }finally{if(offline===undefined)delete process.env.PI_OFFLINE;else process.env.PI_OFFLINE=offline;}
 });

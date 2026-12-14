@@ -170,7 +170,7 @@ export class ModelCapabilities {
     const run = async () => {
       const settings = SettingsManager.inMemory({ compaction: { enabled: false },
         retry: { enabled: false, provider: { timeoutMs: this.timeoutMs, maxRetries: 0 } },
-        packages: [], extensions: [], skills: [], enableAnalytics: false, enableInstallTelemetry: false });
+        packages: [], extensions: [], skills: [], enableAnalytics: false });
       const loader = new DefaultResourceLoader({ cwd: directory, agentDir: join(directory, 'agent'), settingsManager: settings,
         noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
         systemPromptOverride: () => 'You are testing an image-and-tool connection. Read the supplied image, report its four quadrant colors through the provided tool, then reply READY followed by the confirmation_code returned by that tool. Do no other work.' });
