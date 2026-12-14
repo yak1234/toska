@@ -62,6 +62,15 @@ class PanelFolder(unittest.TestCase):
         # firing, while the collector freed its Python side, and the script crashed at random at exit.
         module.QCoreApplication.sendPostedEvents(None, module.QEvent.Type.DeferredDelete)
 
+    def test_separate_paintings_are_explicit(self):
+        self.panel.handle_event({'type':'folder','index':INDEX,'references':{}})
+        self.panel.tabs.setCurrentIndex(self.panel.folder_tab)
+        self.assertEqual(self.panel.folder_mode.currentData(), 'combined')
+        self.assertTrue(self.panel.folder_run.isHidden())
+        self.panel.folder_mode.setCurrentIndex(1)
+        self.assertTrue(self.panel.folder_run.isVisible())
+        self.assertFalse(any(c.get('type') == 'folder_paintings' for c in self.commands))
+
     def test_the_attach_menu_has_open_project_folder(self):
         actions = [action.text() for action in self.panel.attach_menu.actions()]
         self.assertIn('Open project folder…', actions)

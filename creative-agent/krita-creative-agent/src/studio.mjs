@@ -4737,17 +4737,17 @@ export class StudioRuntime extends PaintingRuntime {
       await this.persist(); this.publish();
       this.busy = false;
       try {
-      await this.goalSharpen?.settle().catch(() => {});   // a sharpened goal approved while it painted; a goal the canvas now shows small
-      await this.planSteps.afterRun().catch(error => this.setActivity('error', this.redact(error.message)));   // a "good enough" move: kept, next step
-      const next = this.pendingText.splice(0);
-      if (next.length) await this.prompt(next.map(p => p.text).join('\n\n'), next.at(-1).command);
-      else if (automaticMove && generation === this.stops && this.canAdvanceStage(automaticMove)) {
-        automaticMove.automatic_stage = true;
-        await this.planSteps.met(automaticMove,true).catch(error => {
-          delete automaticMove.automatic_stage;
-          this.setActivity('error', this.redact(error.message));
-        });
-      }
+        await this.goalSharpen?.settle().catch(() => {});   // a sharpened goal approved while it painted; a goal the canvas now shows small
+        await this.planSteps.afterRun().catch(error => this.setActivity('error', this.redact(error.message)));   // a "good enough" move: kept, next step
+        const next = this.pendingText.splice(0);
+        if (next.length) await this.prompt(next.map(p => p.text).join('\n\n'), next.at(-1).command);
+        else if (automaticMove && generation === this.stops && this.canAdvanceStage(automaticMove)) {
+          automaticMove.automatic_stage = true;
+          await this.planSteps.met(automaticMove,true).catch(error => {
+            delete automaticMove.automatic_stage;
+            this.setActivity('error', this.redact(error.message));
+          });
+        }
       } finally { if (!this.busy) this.emit({type:'busy',busy:false}); }
     }
   }
@@ -5267,7 +5267,9 @@ export class StudioRuntime extends PaintingRuntime {
       !g.question && !g.pending_direction && !g.pending_requirement && !g.target_needs_review &&
       !move.needs_artist && !move.ask_next && !move.luna_stop && !move.host_undos && !move.review?.undone_batches &&
       move.status === 'ready' && move.actions > 0 && (move.finished || move.underpainting?.closed) &&
-      move.stage_history?.before_path && move.stage_history.after_path && move.completion?.status !== 'insufficient';
+      move.stage_history?.before_path && move.stage_history.after_path && !move.completion?.change?.outside_pixels &&
+      (this.lunaMode() === 'guide' ? move.completion?.status === 'visible' :
+        move.completion?.change?.changed_pixels > 0 || move.stage_history.before_path !== move.stage_history.after_path);
   }
 
   async stageSnapshot(canvas) {
@@ -5445,6 +5447,8 @@ export class StudioRuntime extends PaintingRuntime {
       if (needs) move.needs_artist=needs;
       else if (this.lunaMode()==='guide' && move.completion?.status==='insufficient')
         move.needs_artist='Luna found the requested change insufficiently visible. Check the result before keeping it.';
+      else if (move.stage_history && this.goal.run_stages && !this.canAdvanceStage(move))
+        move.needs_artist='Stage paused. Review the painting and any pending question before continuing.';
       else delete move.needs_artist;
       if (move.skill_execution) this.recordSkillExecution(move,studyStage);
       this.emit({type:'move', move}); await this.persist(); this.publish();

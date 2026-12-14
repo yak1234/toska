@@ -5871,6 +5871,30 @@ test('a reference painting starts once and records five independently kept stage
  }finally{await h.close();}
 });
 
+test('an invisible stage pauses the approved plan before the next move',{timeout:45000},async()=>{
+ const called=new Set();
+ const h=await harness(()=>{
+  const move=h.runtime.currentMove;
+  if(!move)return {content:'Hello'};
+  if(called.has(move.number))return call('finish_move',{summary:'Stage complete'});
+  called.add(move.number);
+  return call('paint_batch',{summary:'Stage',actions:[{tool:'paint_pass',arguments:{...pass,name:'Stage '+move.number}}]});
+ },async(op,_p,_s,id)=>op==='paint_pass'?paintResult(h,id):undefined);
+ try{
+  await singleGoalChat(h);await h.runtime.setMode('agent');
+  await h.runtime.prompt('Paint this reference.');
+  assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
+  assert.equal(called.size,0);
+  h.runtime.checkPaintingCompletion=async()=>({status:'insufficient'});
+  await h.runtime.prompt('',{start_plan:true});
+  const g=h.runtime.goal;
+  assert.equal(called.size,1);
+  assert.ok(g.moves[0].needs_artist);
+  assert.equal(g.moves[0].status,'ready');
+  assert.equal(h.calls.filter(c=>c.operation==='merge_passes').length,0);
+ }finally{await h.close();}
+});
+
 test('native close-ups reach painter and Luna, stale baselines never earn completion', {timeout:30000}, async()=>{
  let prompt,review,painted=false;
  const rect=[0,0,512,512], before=png.toString('base64'), after='bmV3';
