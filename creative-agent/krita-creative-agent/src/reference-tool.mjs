@@ -236,7 +236,7 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
  // from the studio's move record): the artist's rule is that an undone colour pass counts as not done, so the whole
  // underpainting may be retried after an Undo, and nothing is stretched against paint that is gone.
  async function paintedJobs(){const undone=runtime.undoneReferenceJobs?.()??new Set();return (await jobs()).filter(j=>sameScope(j,runtime)&&j.completed>0&&!undone.has(j.id));}
- async function response(job,result){let images=[];if(result?.image_path){const im=await imageContent(runtime.study.directory,result.image_path);images=[im.content];}return {content:[{type:'text',text:JSON.stringify(summary(job))},...images],details:{...summary(job),...(result?.image_path?{image_path:result.image_path}:{})}};}
+ async function response(job,result){let images=[];if(result?.image_path){const im=await imageContent(runtime.study.directory,result.image_path);images=[im.content];}return {content:[{type:'text',text:JSON.stringify(summary(job))},...images],details:{...summary(job),...(job.layer_ids?.length?{layer_ids:[...job.layer_ids]}:{}),...(job.group_id?{group_id:job.group_id}:{}),...(result?.image_path?{image_path:result.image_path}:{})}};}
  // image_path lets Guide pacing check progress after a reference job (a traced finishing run had one pace check in 20 minutes).
  // The stroke plan is never stored: it follows from the recipe, the reference pixels and the canvas
  // size, so a resume rebuilds it and checks it against plan_hash. Stored plans were 25-37 MB a job.
@@ -310,6 +310,10 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
   const sharpenFirst=async check=>{
    const refusal=check();
    if(!refusal||refusal!==stretchRefusal(recipe,{established:true}))return refusal;
+   // A local asset edit's coarse base (studio-asset-edit.ts Stage 4) runs inside one open Krita move, which Krita lands after
+   // 120 s without work: nothing is sharpened there (the host sharpened, or tried, before the move opened), and the stretch
+   // is allowed, since the artist approved the preview of exactly this picture.
+   if(runtime.assetEditTransfer)return null;
    const ref=runtime.study.references.find(r=>r.id===recipe.reference_id);
    if(ref?.sharpened)return `${refusal} ${sharpenedNote(ref)} It is already sharpened, so it has no more detail to give at this size.`;
    if(!ref||!runtime.sharpenReference)return refusal;
@@ -411,7 +415,9 @@ export function referenceTools(runtime,executePass,fillRegion,mixing={catalog:()
   const uncertain=result=>{const why=typeof result?.error==='string'&&result.error ? result.error : result?.status==='partial' ? 'the pass was left partly painted'
     : !result?.revision ? 'the pass returned no canvas revision' : !result?.layer_id ? 'the pass returned no layer' : '';
    return 'This chunk has an uncertain outcome'+(why ? ' ('+String(why).slice(0,300).replace(/[.\s]+$/,'')+')' : '')+'. Inspect and recover it; do not repeat its strokes.';};
-  const accept=(result,pending)=>{if(!result||result.error||result.status==='partial'||!result.revision||!result.layer_id)throw new Error(uncertain(result));job.layer_id=result.layer_id;job.last_revision=result.revision;job.offset+=pending.count;job.completed+=pending.count;job.pending=null;};
+  const accept=(result,pending)=>{if(!result||result.error||result.status==='partial'||!result.revision||!result.layer_id)throw new Error(uncertain(result));job.layer_id=result.layer_id;
+   // Every layer the job painted (one per pass) and the stage group they are in, for the host (a local edit's registry entry).
+   job.layer_ids=[...new Set([...(job.layer_ids??[]),result.layer_id])];if(typeof result.group_id==='string')job.group_id=result.group_id;job.last_revision=result.revision;job.offset+=pending.count;job.completed+=pending.count;job.pending=null;};
   // Query the native journal before considering a dispatched-but-unacknowledged chunk.
   if(job.pending){const receipt=await runtime.callNative('operation_status',{id:job.pending.id});
    if(receipt.found){accept(receipt.result,job.pending);runtime.applyNativeRecovery?.(receipt);await save();}

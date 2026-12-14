@@ -56,6 +56,9 @@ async function handle(command) {
       case 'folder_study': await runtime.folderStudyCommand(command); break;   // the Folder tab's study menu and choice card
       case 'goal_sharpen': await runtime.goalSharpen.answer(command); break;   // Sharpen / Use as is, Use sharpened / Keep original, cancel
       case 'canvas_reference': await runtime.canvasReference.answer(command); break;   // the canvas reference card: use, retry, discard
+      // The unified asset edit (studio-asset-edit.ts): Repaint from this, the Enable AI images card, the viewer's answers.
+      case 'repaint_from_element': case 'enable_ai_images': case 'asset_edit_generate': case 'asset_edit_mask':
+      case 'asset_edit_paint': case 'asset_edit_adjust_region': case 'asset_edit_discard': await runtime.assetEditCommand(command); break;
       case 'effect_build': await runtime.effectBuild.answer(command); break;   // the custom effect card: keep, retry, discard, remove (auto: Auto-approve)
       case 'reset_effects': await runtime.resetEffects(); break;   // Settings' Reset custom effects…, after the panel asked
       case 'inspect_result': await runtime.inspectResult(); break;

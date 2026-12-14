@@ -63,6 +63,8 @@ export interface LocalAssetEditHost {
   /** Krita's active selection's bounds (canvas pixels), or null. */
   activeSelection(): Promise<Rect | null>;
   lookupElement(part: string): ElementRecord | null;
+  /** A box to propose in the region viewer when the registry has none (the artist's pinned area), or null. */
+  proposedBox?(): Rect | null;
   /** The Finder's box for the part or spot (hierarchicalBoxLocator), canvas pixels, or null. */
   locateBox(part: string, signal?: AbortSignal): Promise<Rect | null>;
   /** The canvas over `crop`, at any size with the crop's proportions. */
@@ -160,8 +162,11 @@ async function region(host: LocalAssetEditHost, state: LocalAssetEditState, sign
   if (part.trim()) {
     let element: ElementRecord | null = null;
     try { element = host.lookupElement(part); } catch { element = null; }          // an unreadable registry: the Finder looks
-    roughBox = element ? [...element.bounds] as Rect : await host.locateBox(part, signal).catch(() => { signal?.throwIfAborted(); return null; });
+    if (element) roughBox = [...element.bounds] as Rect;
   }
+  // The registry wins; then a box the host proposes (the artist's pinned area: shown, never used unseen); then the Finder.
+  if (!roughBox) { try { roughBox = host.proposedBox?.() ?? null; } catch { roughBox = null; } }
+  if (!roughBox && part.trim()) roughBox = await host.locateBox(part, signal).catch(() => { signal?.throwIfAborted(); return null; });
   const next: LocalAssetEditState = { ...state, stage: 'region', roughBox };
   await host.openViewerStage1(next);
   return next;

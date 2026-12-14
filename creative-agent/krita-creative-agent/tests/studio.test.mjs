@@ -5036,7 +5036,7 @@ test('after the whole-picture Finish a folder element step with its area set ref
   const text=latestUserText(painters[0].req);
   assert.match(text,/inside the Paint only here area \(Painting only inside your selection: Kremlin towers\)\. The whole picture is finished: refine the element[^]*1\. paint_finish with detail "fine"[^]*2\. paint_accents from the goal image/);
   assert.doesNotMatch(text,/1\. paint_from_reference/);
-  assert.match(text,/more than 15% of the canvas[^\n]*refine_to_goal/);
+  assert.match(text,/more than 35% of the canvas[^\n]*refine_to_goal/);
   const refused=JSON.stringify(painters[1].req.messages);
   assert.match(refused,/Nothing was painted: split_by_color is not used in an element step \(Kremlin towers\)[^]*paint_finish with detail \\"fine\\"/);
   assert.equal(h.calls.filter(c=>c.operation==='split_by_color').length,0,'refused before the bridge');

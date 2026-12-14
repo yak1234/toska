@@ -231,10 +231,13 @@ test('AI images off (the default): repaint_from_asset asks no area question, sho
     const card = h.events.find(e => e.type === 'asset_edit_allowance');
     assert.ok(card, 'the allowance event');
     assert.equal(card.part, 'the buildings');
-    assert.equal(card.retry.tool, 'repaint_from_asset');
+    assert.equal(card.action, 'enable_ai_images', 'the one-click card answers with enable_ai_images and its id (the unified edit continues after it)');
+    assert.ok(card.id && h.runtime.assetEdits.open(card.id)?.stage === 'allowance');
+    assert.ok(!h.events.some(e => e.type === 'asset_edit_region'), 'no viewer before AI images are on');
     assert.equal(h.runtime.goal.question ?? null, null, 'no area question');
     assert.ok(!h.events.some(e => e.type === 'question'), 'no area card');
-    assert.match(toolTexts(chat.painted[1]), /Nothing was painted.*Enable AI images/);
+    assert.equal(chat.painted.length, 1, 'the turn ended: the card waits for the artist');
+    assert.match(JSON.stringify(h.runtime.session.messages.filter(m => m.role === 'toolResult')), /Nothing was painted.*Enable AI images/);
     assert.equal(h.runtime.goal.ai_images_used ?? 0, 0);
   } finally { await h.close(); }
 });

@@ -677,3 +677,16 @@ test('the coarse base budget follows the crop\u2019s area and is clamped at both
  assert.equal(coarseBaseBudget([0,1599,6000,2901]),COARSE_BASE_MAX,'a quarter of a 6000 x 4500 canvas and more: the ceiling');
  assert.ok(coarseBaseBudget([0,0,1800,2000])<coarseBaseBudget([0,0,2000,2200]),'a larger crop gets more strokes');
 });
+
+// Unified asset painting (studio-asset-edit.ts): the host registers every layer a transfer painted (one per pass, the
+// chunks of a pass continuing its layer) and the stage group the plugin put them in.
+test('a transfer\'s details name every layer it painted and their group', async () => {
+ const h = await harness(); try {
+  const done = await h.tools[0].execute('layers', recipe);
+  assert.equal(done.details.status, 'complete');
+  const painted = [...new Set(h.calls.map(c => c.args.continue_layer_id).filter(Boolean))];
+  assert.ok(done.details.layer_ids.length >= 2, 'one layer per pass: ' + done.details.layer_ids);
+  assert.ok(painted.every(id => done.details.layer_ids.includes(id)));
+  assert.equal(done.details.group_id, undefined, 'no group in this fake reply');
+ } finally { await h.close(); }
+});

@@ -39,7 +39,9 @@ type Result = AgentToolResult<unknown>;
 export type Recipe = { name: string; reference_id: string; preset: string; source: number[]; target: number[] };
 /** The unified flow as the studio offers it: `start` is startLocalAssetEdit over the studio's LocalAssetEditHost, the
  * state kept by the studio for the viewer's answers. */
-export type LocalEditSeam = { start(request: LocalAssetEditRequest, signal?: AbortSignal): Promise<LocalAssetEditState> };
+export type LocalEditOutcome = LocalAssetEditState | { id: string; stage: 'painted'; result: { sharpened?: boolean } } | { id: string; stage: 'failed'; message: string };
+/** `painted`: Autopilot ran the edit unattended to its paint (studio-asset-edit.ts autoRun); `failed`: it could not. */
+export type LocalEditSeam = { start(request: LocalAssetEditRequest, signal?: AbortSignal): Promise<LocalEditOutcome> };
 
 export type RepaintHost = {
   /** An attached reference or asset of the chat, or null. */
@@ -101,8 +103,11 @@ async function handOver(seam: LocalEditSeam, asset: AssetRef, part: string, area
   const state = await seam.start({ part, instruction: `Repaint ${part} from ${label}.`, assetIds: [asset.id], entry: 'chat',
     existingSelection: area ? area.bounds.slice(0, 4) as Rect : null }, signal);
   const details = { local_edit: { id: state.id, stage: state.stage, part, asset: asset.id } };
+  if (state.stage === 'painted') return reply(`Repainted ${part} from ${label} inside its area (coarse dabs, Finish and Accents${state.result.sharpened ? ', from a sharpened picture' : ''}). `
+    + 'The repainted area is finished: call finish_move.', details);
+  if (state.stage === 'failed') return reply(`Nothing was painted: ${state.message} Tell the artist plainly and call finish_move. ${NO_IMAGE}`, details);
   if (state.stage === 'allowance') return reply(`Nothing was painted yet: repainting ${part} from ${label} asks the image model for a local picture, and AI images are off for this chat. `
-    + `The artist was asked to enable AI images for this chat. ${STOP} ${NO_IMAGE}`, details);
+    + `The artist was shown Enable AI images for this chat. ${STOP} ${NO_IMAGE}`, details);
   if (state.stage === 'region') return reply(`The region viewer is open for ${part}${state.roughBox ? ', with a proposed box' : ': no box was found, so the artist drags one'}. `
     + `The artist confirms the region, then sees a preview of ${part} from ${label}. ${STOP} ${NO_IMAGE}`, details);
   return reply(`A preview of ${part} from ${label} is open in the viewer, made inside its area${state.driftWarning ? ` (warning: ${state.driftWarning})` : ''}. ${STOP} ${NO_IMAGE}`, details);

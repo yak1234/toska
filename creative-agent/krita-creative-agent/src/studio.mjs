@@ -34,7 +34,7 @@ import { Type } from 'typebox';
 import { Value } from 'typebox/value';
 import { PaintingRuntime, signInMessage } from './runtime.mjs';
 import { stopAfterTurn } from './turn-control.mjs';
-import { paintingTools, resultContent, batchPrefix, nativeExecute, selectionHostFor, effectFolders, EFFECTS_DIR } from './tools.mjs';
+import { paintingTools, resultContent, batchPrefix, nativeExecute, selectionHostFor, effectFolders, EFFECTS_DIR, localPassRunners } from './tools.mjs';
 import { EffectFailures, classifyEffect, effectAsked, effectMet, libraryEffectFor, redoOf, tokenEffort } from './effects/failures.ts';
 import { readPolicy } from './effects/policy.ts';
 import { effectBuilder, workerBrief, MOST_YAML } from './effects/build.ts';
@@ -79,15 +79,17 @@ import { viewPixels } from './shapes/use.ts';
 import { checkArea, checkedArea, LIKE_PIXELS } from './area-check.ts';
 import { chooseMask } from './choose-mask.ts';
 import { ChatFolderStudy } from './folder-study-chat.ts';
-import { piReader, studyModelRoute, STUDY_MODEL } from './folder-study.ts';
+import { piReader, studyModelRoute, STUDY_MODEL, elementStepIndex } from './folder-study.ts';
+import { studioAssetEdits, saysSelection, ENABLE_AI_IMAGES } from './studio-asset-edit.ts';
+import { matchingElement, registerElement, restoreElementsForMove } from './element-registry.ts';
 import { withholdImages, sentImage } from './folder-study-chat.ts';
 import { constants as fsConstants, realpathSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
 import { canvasReferencer, canvasReferenceRequest, referenceMoveNote, referencePlacement, typedAnswer } from './canvas-reference.ts';
-import { assertAiImageAllowed, assetBackend, attachAsset, pngFromImage, readImage, requestAssetImage } from './assets.mjs';
+import { assertAiImageAllowed, assetBackend, assetCheck, attachAsset, pngFromImage, readImage, requestAssetImage } from './assets.mjs';
 import { decodeRgba } from './png-rgba.ts';
 import { blendIntoGoal, adoptEditedGoal, originalGoal, goalView } from './goal-edit.ts';
-import { encodeRgba } from './shapes/png.ts';
+import { decodePlane, encodeRgba } from './shapes/png.ts';
 
 /** A Find it failure for the diagnostics: the message as the panel showed it, and the FindError's code. */
 function findFailure(type, part, error, redact) {
@@ -365,6 +367,8 @@ export class StudioRuntime extends PaintingRuntime {
     // imageFetch is the image backend's fetch (tests fake it); referenceHeld a plan step that waits for its preview.
     this.imageFetch = options.imageFetch; this.referenceHeld = null;
     this.canvasReference = canvasReferencer(this.canvasReferenceHost());
+    // The unified local-crop asset edit (studio-asset-edit.ts): paint_with_asset, Repaint from this, /canvas-edit-ref.
+    this.assetEdits = studioAssetEdits(this.assetEditDeps());
     // Custom effects (effects/build.ts): a build's candidates, previews, Luna's blind choice and the card beside the chat.
     this.effectBuild = effectBuilder(this.effectBuildHost());
   }
@@ -411,20 +415,35 @@ export class StudioRuntime extends PaintingRuntime {
   /** Use as the new goal (goal-edit.ts): the whole reference (the canvas with the change) into the goal picture through the
    * goal's placement on this canvas, written in the chat's folder (never over the artist's file), and the goal swapped. */
   async makeGoalFromReference(record, area) {
-    const canvas = {width:record.canvas[0], height:record.canvas[1]}, goal = pictureGoal(this.study.references, canvas);
+    await this.blendGoalPicture({id:record.id, referencePath:record.reference_path, canvas:record.canvas, area:null});
+    this.emit({type:'action', seconds:0, message:'The goal is now the canvas with this change, so later moves keep both. Type /original-goal to go back.'});
+  }
+  /** Use as the new goal of a local edit (studio-asset-edit.ts): its picture over `crop`, inside its feathered mask, into the
+   * goal picture and its sharpened view (goal-edit.ts blendIntoGoal with the crop); /original-goal goes back. */
+  async makeGoalFromLocalEdit({id, editPath, crop, mask}) {
+    const [x, y, w, h] = mask.bounds, plane = decodePlane(await readFile(mask.path), {width:w, height:h});
+    const seen = this.decisionObservation ?? this.lastObservation ?? this.canvasContext?.canvas;
+    await this.blendGoalPicture({id, referencePath:editPath, canvas:[Number(seen?.width), Number(seen?.height)], area:{bounds:[x, y, w, h], plane}, crop});
+    this.emit({type:'action', seconds:0, message:'The goal now has this change, so later moves keep it. Type /original-goal to go back.'});
+  }
+  /** The goal picture with a reference blended in (the whole canvas, or `crop` of it under `area`), written in the chat's
+   * folder (never over the artist's file), the sharpened view too, and the goal swapped. */
+  async blendGoalPicture({id, referencePath, canvas: [cw, ch], area, crop}) {
+    const canvas = {width:cw, height:ch}, goal = pictureGoal(this.study.references, canvas);
     const placed = goal && await this.goalPlacement(canvas);
     if (!goal || placed?.reference.id !== goal.id) throw new Error('This chat has no goal picture to change.');
+    const record = {id, canvas:[cw, ch]};
     const read = async path => {
       const data = await readFile(path);
       return decodeRgba(data) ?? await this.callNative('decode_reference', {image_base64:data.toString('base64'), sha256:createHash('sha256').update(data).digest('hex')})
         .then(d => ({width:d.width, height:d.height, data:Buffer.from(d.rgba_base64, 'base64')})).catch(() => null);
     };
-    const pixels = await read(goal.path), reference = await this.decodeImage(await readFile(record.reference_path));
+    const pixels = await read(goal.path), reference = await this.decodeImage(await readFile(referencePath));
     if (!pixels || !reference) throw new Error('The goal picture could not be read.');
     if (pixels.width !== goal.width || pixels.height !== goal.height) throw new Error('The goal picture is not the size the chat knows.');
     const folder = join(this.study.directory, 'goal-edits'), file = join(folder, record.id + '.png');
     await mkdir(folder, {recursive:true});
-    await writeFile(file, encodeRgba(blendIntoGoal(pixels, reference, null, record.canvas, placed.mapping)));
+    await writeFile(file, encodeRgba(blendIntoGoal(pixels, reference, area, record.canvas, placed.mapping, undefined, crop)));
     // A sharpened goal is shown to the painter as the picture it was (goal-edit.ts goalView): the edit goes into that one
     // too, through the same placement at its size, or the painter would be shown the goal without it.
     let view;
@@ -434,11 +453,10 @@ export class StudioRuntime extends PaintingRuntime {
       if (!small) throw new Error('The goal picture could not be read.');
       const k = small.width / goal.width, source = placed.mapping.source.map(v => v * k);
       view = join(folder, record.id + '.view.png');
-      await writeFile(view, encodeRgba(blendIntoGoal(small, reference, null, record.canvas, {source, target:placed.mapping.target})));
+      await writeFile(view, encodeRgba(blendIntoGoal(small, reference, area, record.canvas, {source, target:placed.mapping.target}, undefined, crop)));
     }
     adoptEditedGoal(goal, file, record.id, stamp(), view);
     await this.goalPictureChanged();
-    this.emit({type:'action', seconds:0, message:'The goal is now the canvas with this change, so later moves keep both. Type /original-goal to go back.'});
   }
   /** /original-goal: the goal picture the chat started from (or its sharpened copy), after Use as the new goal. */
   async restoreOriginalGoal() {
@@ -452,6 +470,238 @@ export class StudioRuntime extends PaintingRuntime {
     this.goalSharpen.goalChanged();                     // a sharpening of the picture before stops; nothing of it lands on this one
     this.likenessGoal = null; this.startMassMaps(); this.emitFolder();
     await this.persist(); this.publish();
+  }
+  /** What the unified local-crop asset edit needs of the studio (studio-asset-edit.ts StudioAssetEditDeps). */
+  assetEditDeps() {
+    const dir = () => this.study.directory, doc = () => this.study?.bound ? {document_id:this.study.target_document_id} : {};
+    const peek = async region => {
+      const seen = await this.bridge.call('peek', {output_dir:dir(), guides:false, ...(region ? {region} : {}), ...doc()}, this.study.id);
+      if (!seen?.image_path) throw new Error('Open your painting first: the edit looks at the painting.');
+      return {seen, path:resolve(dir(), seen.unguided_path ?? seen.image_path)};
+    };
+    return {
+      directory: dir,
+      mode: () => this.mode,
+      canvasSize: () => this.assetEditCanvas(),
+      // As assertAiImageAllowed reads the allowance: none set is 0 (off), null is no limit.
+      allowance: () => {
+        const limits = this.goal?.limits ?? {}, allowed = 'ai_images' in limits ? limits.ai_images : 0;
+        return allowed === null ? Infinity : Math.max(0, allowed - (this.goal?.ai_images_used ?? 0));
+      },
+      enableAiImages: () => this.enableAiImages(),
+      pinnedArea: () => { const area = this.goal?.paint_only_here; return area && !area.auto ? area : null; },
+      elements: () => this.study?.elements ?? [],
+      locate: (part, signal) => this.locateOnCanvas(part, signal),
+      canvasView: async () => { const {seen, path} = await peek(null); return {path, width:Number(seen.width), height:Number(seen.height)}; },
+      observeCrop: async (crop, signal) => { signal?.throwIfAborted(); const {path} = await peek(crop.slice(0, 4)); return {path, data:await readFile(path)}; },
+      decode: data => this.decodeImage(data),
+      readPicture: async path => readImage(await containedFile(this.study.directory, path)),
+      makeImage: ({prompt, inputs, aspect, signal}) => {
+        this.emit({type:'status', phase:'asset', message:'Asking the image model for the local picture…'});
+        return requestAssetImage(this, {mode:'edit', prompt, inputs, aspect, fetchImpl:this.imageFetch, signal});
+      },
+      countAiImage: async () => { if (this.goal) { this.goal.ai_images_used = (this.goal.ai_images_used ?? 0) + 1; await this.persist(); } },   // the image exists: it counts
+      reference: id => { const r = this.study?.references?.find(item => item.id === id); return r && r.width > 0 && r.height > 0 ? r : null; },
+      keepReference: async reference => {
+        this.study.references = [...this.study.references.filter(r => r.id !== reference.id), {...reference, source_path:reference.path, mimeType:'image/png'}];
+        await this.persist(); this.publish();
+      },
+      driftCheck: async (before, after, signal) => {
+        if (this.lunaMode() === 'off') return null;
+        try {
+          const client = await this.luna(), picture = data => ({type:'image', mimeType:'image/png', data:data.toString('base64')});
+          const read = await assetCheck({client, before:picture(before), asset:picture(after), kind:'edit', signal:signal ?? this.lunaSignal()});
+          return read.fallback ? null : read.findings.includes('edit_drift');
+        } catch (error) { if (signal?.aborted) throw error; return null; }
+      },
+      sharpen: async (reference, signal) => {
+        if (!this.sharpenReference || this.sharpenReference.refusal?.(reference)) return null;
+        await this.sharpenReference(reference, {signal, onProgress:(at, total, message) => this.emit({type:'status', phase:'painting',
+          message:message ?? `Sharpening the local picture 4x: ${Math.floor(at / Math.max(1, total) * 100)}%…`})});
+        return this.study.references.find(r => r.id === reference.id) ?? null;
+      },
+      setArea: mask => this.setAssetEditArea(mask),
+      clearArea: () => this.clearAssetEditArea(),
+      beginMove: name => this.bridge.beginMove ? this.bridge.beginMove(name, this.study.id) : this.bridge.call('begin_move', {name}, this.study.id),
+      endMove: () => this.bridge.endMove ? this.bridge.endMove(this.study.id)
+        : this.bridge.call('end_move', {}, this.study.id).catch(error => ({status:'error', error:String(error?.message ?? error)})),
+      transfer: (recipe, budget, signal) => this.assetPasses().transfer('asset-edit-base-' + randomUUID(), recipe, budget, signal),
+      finish: (args, insideShape, signal) => this.assetPasses().finish('asset-edit-finish-' + randomUUID(), args, insideShape, signal),
+      accents: (args, signal) => this.assetPasses().accents('asset-edit-accents-' + randomUUID(), args, signal),
+      blendGoal: update => this.makeGoalFromLocalEdit(update),
+      hasGoal: () => !!pictureGoal(this.study?.references, this.decisionObservation ?? this.lastObservation ?? this.canvasContext?.canvas),
+      registerElement: entry => this.registerAssetEditElement(entry),
+      paintMove: (info, paint) => this.paintAssetEditMove(info, paint),
+      emit: event => this.emit(event),
+    };
+  }
+  /** The Hybrid Crisp pass's runners (tools.mjs localPassRunners); tests give their own. */
+  assetPasses() { return localPassRunners(this); }
+  assetEditCanvas() {
+    const seen = this.decisionObservation ?? this.lastObservation ?? this.canvasContext?.canvas;
+    return seen?.width > 0 && seen?.height > 0 ? [Number(seen.width), Number(seen.height)] : null;
+  }
+  /** The chat's pictures as the viewer's chips (not the goal, not a picture an edit made): `attached` start selected. */
+  assetChips(attached = []) {
+    const goal = pictureGoal(this.study?.references, this.assetEditCanvas() ? {width:this.assetEditCanvas()[0], height:this.assetEditCanvas()[1]} : null);
+    return (this.study?.references ?? []).filter(r => r.width > 0 && r.height > 0 && r.purpose !== 'fitted' && r.id !== goal?.id)
+      .map(r => ({id:r.id, name:String(r.name ?? r.id), path:r.path, attached:attached.includes(r.id)}));
+  }
+  /** The painter's paint_with_asset and repaint_from_asset (Entry A): the viewer opens and the turn ends; Autopilot paints
+   * the edit unattended. An edit started in a folder element step's move keeps that step for its own move. */
+  async startAssetEdit(request, signal) {
+    if (this.mode === 'autopilot') return this.assetEdits.autoRun(request, signal);
+    const move = this.mode === 'agent' ? this.currentMove : null;
+    // The artist's own pinned area is used unseen only when they said so; otherwise the viewer proposes it (an area pinned
+    // for another part never makes a picture of the wrong place). An area found for this step (auto) is the step's own.
+    const pinned = this.goal?.paint_only_here && !this.goal.paint_only_here.auto;
+    if (request.existingSelection && pinned && !saysSelection(`${request.instruction} ${move?.request ?? ''}`)) request = {...request, existingSelection:null};
+    const step = move && Number.isInteger(move.step) ? {step:move.step, step_key:move.step_key ?? null, plan_revision:move.plan_revision, ...(move.element ? {element:move.element} : {})} : null;
+    const state = await this.assetEdits.start(request, {chips:this.assetChips(request.assetIds), step}, signal);
+    if (move) move.asset_edit_waiting = {id:state.id, part:request.part, stage:state.stage};
+    if (this.mode === 'agent') this.yieldRequested = true;           // the turn ends: the viewer waits for the artist
+    return state;
+  }
+  /** The panel's edit commands (main.mjs): Repaint from this, the viewer's answers, the allowance card. Making a picture
+   * and painting hold the chat (busy), as a message does; the others answer at once. */
+  async assetEditCommand(command) {
+    if (!this.study || !this.goal) throw new Error('Start a conversation first.');
+    if (command.type === 'repaint_from_element') return this.repaintFromElement(command);
+    if (['asset_edit_generate', 'asset_edit_paint', 'enable_ai_images'].includes(command.type) && (command.type !== 'enable_ai_images' || command.id)) {
+      await this.assetEditWork(signal => this.assetEdits.command(command, signal));
+      return;
+    }
+    await this.assetEdits.command(command);
+  }
+  /** Repaint from this on a folder element row (Entry B): the unified edit from that element's picture, tied to its plan step. */
+  async repaintFromElement({reference_id, part}) {
+    if (this.mode === 'autopilot') throw new Error('Autopilot paints its edits itself: switch to Agent to repaint one element.');
+    const reference = this.study.references.find(r => r.id === reference_id && r.width > 0 && r.height > 0);
+    if (!reference) throw new Error('This element’s picture is not attached to the chat.');
+    const name = String(part ?? '').trim().slice(0, 80) || layerName(String(reference.name ?? reference.id)).replace(/\.(png|jpe?g|gif|webp)$/i, '');
+    const steps = this.goal.brief?.steps ?? [], index = reference.folder_name ? elementStepIndex(steps, reference.folder_name, this.goal.done_steps ?? []) : -1;
+    const step = index >= 0 ? {...this.folderStepOf(index), element:reference.id} : null;
+    const label = String(reference.name ?? reference.id);
+    const state = await this.assetEditWork(signal => this.assetEdits.start({part:name, instruction:`Repaint ${name} from ${label}.`, assetIds:[reference.id], entry:'folder'},
+      {chips:this.assetChips([reference.id]), step}, signal));
+    this.setActivity('awaiting_user', state.stage === 'allowance' ? 'AI images are off for this chat: enable them to repaint it.' : `Check the area for ${name} in the viewer.`);
+    return state;
+  }
+  /** Panel work on an edit: the chat is held (busy) and Stop ends it; a message typed meanwhile is read after it. */
+  async assetEditWork(work) {
+    if (this.transition) throw new Error('Wait for the conversation to finish ' + this.transition.kind + '.');
+    if (this.busy) throw new Error('Wait for the current action to finish, or press Stop, first.');
+    this.busy = true; this.cancelRequested = false; this.runError = undefined; this.emit({type:'busy', busy:true});
+    const abort = this.assetEditAbort = new AbortController();
+    try { return await work(abort.signal); }
+    finally {
+      if (this.assetEditAbort === abort) this.assetEditAbort = null;
+      await this.persist(); this.publish();
+      this.busy = false; this.emit({type:'busy', busy:false});
+      const next = this.pendingText.splice(0);
+      if (next.length) await this.prompt(next.map(p => p.text).join('\n\n'), next.at(-1).command);
+    }
+  }
+  /** The one-click Enable AI images card: this chat may make ENABLE_AI_IMAGES more AI images than it has (a higher or no
+   * limit stays). Each picture is still the artist's own click (Generate preview). */
+  async enableAiImages() {
+    if (!this.goal) return;
+    const used = this.goal.ai_images_used ?? 0, now = this.goal.limits && 'ai_images' in this.goal.limits ? this.goal.limits.ai_images : 0;
+    if (now === null || now - used >= 1) return;
+    this.goal.limits = {minutes:0, passes:0, ...(this.goal.limits ?? {}), ai_images:used + ENABLE_AI_IMAGES};
+    await this.persist(); this.publish();
+    this.emit({type:'action', seconds:0, message:`AI images are on for this chat: up to ${ENABLE_AI_IMAGES} more. Each preview uses one.`});
+  }
+  /** Stage 4 as one host move (Agent mode): the move record, the passes (counted as its actions), then move_ready with the
+   * Keep / Undo card. preserve_layers: Keep leaves the coarse base, Finish and Accents layers as they are. */
+  async paintAssetEditMove(info, paint) {
+    if (this.mode !== 'agent') throw new Error(this.mode === 'autopilot' ? 'Autopilot paints its edits by itself: switch to Agent to paint this one.'
+      : 'Painting is disabled in Ask and Plan: switch to Agent to paint the edit.');
+    if (this.bridgeCompatible === false) throw new Error('Reload the matching Creative Agent build in Krita before painting.');
+    await this.recoverOnResume('move');
+    if (this.faulted) throw new Error('The last brush operation needs inspection before painting can continue.');
+    if (this.goal.question) throw new Error('Answer the question in the chat first.');
+    const move = {number:(this.goal.moves?.length ?? 0) + 1, request:String(info.instruction).slice(0, 500), status:'painting', actions:0, strokes:0, started_at:stamp(),
+      kind:'asset_edit', preserve_layers:true, intent:String(info.instruction).slice(0, 300), asset_edit:{id:info.id, part:info.part, assets:info.assets}, ...(info.step ?? {})};
+    this.goal.moves = [...(this.goal.moves ?? []), move]; this.currentMove = move;
+    this.goal.status = 'active'; this.goalStartedAt = Date.now(); this.passesThisCycle = 0; this.yieldRequested = false;
+    this.setActivity('painting', `Move ${move.number} · painting ${info.part || 'the edit'} from ${info.assets.join(', ') || 'the preview'}…`);
+    try {
+      await this.bindCanvas();
+      if (this.session) this.selectTools('agent'); else this.executionPhase = 'agent';
+      const canvas = await this.callNative('observe');
+      this.decisionObservation = canvas; this.lastObservation = canvas;
+      const result = await paint(this.assetEditAbort?.signal, () => { move.actions += 1; });
+      Object.assign(move, {title:result.moveName, summary:`painted ${info.part || 'the edit'} from ${info.assets.join(', ') || 'its preview'}`, finished:true,
+        request_done:!Number.isInteger(move.step), ...(result.split ? {split:result.split} : {})});
+      return result;
+    } catch (cause) {
+      // Stop: what was painted before it stays in the move, to keep or undo.
+      const error = this.cancelRequested ? new Error('Stopped: what was painted before Stop is in the move, to keep or undo.') : cause;
+      this.runError = error;
+      this.setActivity('error', this.redact(error.message));
+      throw error;
+    } finally {
+      this.goal.used_ms += Date.now() - (this.goalStartedAt ?? Date.now()); this.goalStartedAt = undefined;
+      move.status = move.actions ? 'ready' : 'empty'; move.finished_at = stamp();
+      this.currentMove = undefined;
+      if (this.goal.status === 'active') this.goal.status = move.status === 'ready' ? 'move_ready' : 'paused';
+      await this.flushCheckpoint().catch(() => {});
+      this.emit({type:'move', move}); await this.persist(); this.publish();
+      if (!this.runError && !this.cancelRequested) this.setActivity('idle', move.status === 'ready'
+        ? `Move ${move.number} painted ${info.part || 'the edit'}: keep it, undo it, or type a correction.` : 'Nothing was painted.');
+    }
+  }
+  /** Stage 4's transient Paint only here area: the edit's mask, protected on the painting; the artist's own area is kept to
+   * be put back. `auto`, so a crash leaves nothing behind (the next message's clearAutoArea). */
+  async setAssetEditArea({path, bounds, name}) {
+    const canvas = this.assetEditCanvas();
+    if (!canvas) throw new Error('Open the painting first: the edit works on the canvas.');
+    const previous = this.goal.paint_only_here ?? null;
+    if (previous && !previous.asset_edit) this.assetEditPinned = previous;
+    const area = await adoptArea(this.study.directory, {action:'set', mask_path:path, bounds, canvas, name});
+    await this.bridge.call('paint_only_here', {action:'set', bounds:area.bounds, mask_path:area.mask_path, name:area.name, ...(this.study.bound ? {document_id:this.study.target_document_id} : {})}, this.study.id);
+    this.goal.paint_only_here = {...area, auto:'asset-edit', asset_edit:true};
+    await this.persist();
+  }
+  /** The transient area goes; an area the artist had pinned comes back. */
+  async clearAssetEditArea() {
+    const pinned = this.assetEditPinned ?? null, document = this.study?.bound ? {document_id:this.study.target_document_id} : {};
+    this.assetEditPinned = null;
+    if (!this.goal?.paint_only_here?.asset_edit) return;
+    if (pinned) {
+      await this.bridge.call('paint_only_here', {action:'set', bounds:pinned.bounds, mask_path:pinned.mask_path, name:pinned.name, ...document}, this.study.id);
+      this.goal.paint_only_here = pinned;
+    } else {
+      await this.bridge.call('paint_only_here', {action:'clear', ...document}, this.study.id);
+      this.goal.paint_only_here = null;
+    }
+    await this.persist(); this.publish();
+  }
+  /** The Finder's box for a part or spot on the painting as it is now (canvas pixels), or null. */
+  async locateOnCanvas(part, signal) {
+    try {
+      const seen = await this.bridge.call('peek', {output_dir:this.study.directory, guides:false, ...(this.study.bound ? {document_id:this.study.target_document_id} : {})}, this.study.id);
+      const view = seen?.image_path ? await this.decodeImage(await readFile(resolve(this.study.directory, seen.unguided_path ?? seen.image_path))) : null;
+      if (!view?.width) return null;
+      const found = await this.boxFinder()(part, view, null, signal);
+      if (!found) return null;
+      const [l, t, r, b] = found.box, width = Number(seen.width), height = Number(seen.height);
+      return [Math.round(l * width), Math.round(t * height), Math.max(1, Math.round((r - l) * width)), Math.max(1, Math.round((b - t) * height))];
+    } catch (error) { if (signal?.aborted) throw error; return null; }
+  }
+  /** A local edit painted an element (element-registry.ts): registered with the move, the record it replaces kept on the
+   * move so its Undo puts it back (an element first painted earlier is still on the canvas); the area is kept from passes
+   * that read the goal (repaint-kept.ts). */
+  async registerAssetEditElement(entry) {
+    const move = this.currentMove ?? null, previous = matchingElement(this.study.elements, entry.name);
+    if (move) move.replaced_elements = [...(move.replaced_elements ?? []), previous ? structuredClone(previous) : null];
+    this.study.elements = registerElement(this.study.elements ?? [], {...entry, move:move?.number ?? 0});
+    if (entry.fitted_id) {
+      const fitted = this.study.references.find(r => r.id === entry.fitted_id);
+      if (fitted) this.noteRepainted({part:entry.name, asset:entry.asset_name ?? fitted.name ?? fitted.id, fitted, bounds:entry.bounds});
+    }
+    await this.persist();
   }
   /** Use as the target (canvas-reference.ts): the reference becomes a reference asset, the difference area the move's Paint
    * only here area (protected on the painting, `auto` so it ends with the move), and a move paints toward it there: the
@@ -1203,12 +1453,12 @@ export class StudioRuntime extends PaintingRuntime {
       review: async ({before,after,features,scope}) => {
         const study=scope ?? this.study;
         const [b,a]=await Promise.all([before,after].map(path=>imageContent(study.directory,path)));
-        const client=await this.luna(), signal=this.lunaSignal();
+        const client=await this.luna(), signal=this.lunaSignal(), intent=this.checkIntent();
         // Blank-canvas review (blank-canvas.ts): what the batch painted on empty canvas is measured first, and that
         // part is judged by what it reads as, not as a change to a painting. No measure, the review of before.
         const map=await this.changeMap(b.content,a.content);
         return reviewBatch({map,
-          over: facts => moveCheck({client,before:b.content,after:a.content,features,signal,...(facts ? {facts} : {})}),
+          over: facts => moveCheck({client,before:b.content,after:a.content,features,signal,intent,...(facts ? {facts} : {})}),
           ground: async facts => {
             // The new ground read from the document, with parts at actual pixels (full-detail-review-crops); else cut from the view.
             const detailed=await this.newGroundDetail(map);
@@ -1755,6 +2005,13 @@ export class StudioRuntime extends PaintingRuntime {
     // Done in the top two, or unsure: the move ends after one call and the painter asks the artist (ask-when-done.ts).
     if (check?.need) this.layerNeed={area:label,need:check.need,hint:check.hint,...(mayBeDone(check) ? {may_be_done:mayBeDone(check)} : {})};
   }
+  /** The artist's requested change for Luna's pass and move checks (visual-checks.ts intent: a requested removal or change is
+   * not flagged as damage): the move's own (a local edit's instruction), else its request, else the latest typed message. */
+  checkIntent() {
+    const move=this.currentMove;
+    const text=move?.intent ?? move?.request ?? this.goal?.messages?.findLast?.(m=>m.role==='user')?.text ?? '';
+    return String(text).trim().slice(0,300) || undefined;
+  }
   // Did this pass introduce a recorded failure type? Evaluate records only and
   // never delays the painter; Guide returns findings with the pass result.
   async visualPassCheck(result,operationId) {
@@ -1774,7 +2031,7 @@ export class StudioRuntime extends PaintingRuntime {
       try {
         const [before,after]=await Promise.all([entry.before_path,entry.after_path].map(path=>imageContent(study.directory,path)));
         // Reference chunks (stitched bands) are the only passes that can make a hard join or duplicated band.
-        check=await passCheck({client:await this.luna(),before:before.content,after:after.content,signal,reference:String(operationId).startsWith('reference-')});
+        check=await passCheck({client:await this.luna(),before:before.content,after:after.content,signal,reference:String(operationId).startsWith('reference-'),intent:this.checkIntent()});
       } catch { check={fallback:'service_or_response_error'}; }
       if (this.study!==study || signal.aborted) return null;
       this.diagnostics?.record({type:'visual_check',mode,pass_id:operationId,elapsed_ms:check.elapsed_ms,
@@ -1936,7 +2193,7 @@ export class StudioRuntime extends PaintingRuntime {
     // Skills (read opens skill files only) and image assets, while planning and painting.
     if (vision && (phase === 'plan' || phase === 'agent')) names.push('read','make_asset','run_skill_script');
     if (phase === 'plan' && this.mode === 'autopilot' && this.goal?.brief) names.push('start_painting');
-    if (phase === 'agent') names.push('ask_for_selection','repaint_from_asset','propose_protection','paint_from_reference','continue_reference_painting','paint_reference_edges','paint_reference_surface','paint_finish','refine_to_goal','texture_architecture','paint_accents','paint_snow','paint_effect','make_brush','list_brushes','mix_colors','paint_batch','paint_pass','paint_recipe','paint_contours','adjust_layer',...CRAFT_TOOLS,...GUIDE_TOOLS,'letter','finish_move','painting_toolbox','painting_tool_help','ask_question','record_progress','request_review');
+    if (phase === 'agent') names.push('ask_for_selection','repaint_from_asset','paint_with_asset','propose_protection','paint_from_reference','continue_reference_painting','paint_reference_edges','paint_reference_surface','paint_finish','refine_to_goal','texture_architecture','paint_accents','paint_snow','paint_effect','make_brush','list_brushes','mix_colors','paint_batch','paint_pass','paint_recipe','paint_contours','adjust_layer',...CRAFT_TOOLS,...GUIDE_TOOLS,'letter','finish_move','painting_toolbox','painting_tool_help','ask_question','record_progress','request_review');
     // Agent (collaborative) paints one move per turn: no review or progress bookkeeping tools.
     // With Luna pacing, Autopilot's host tracks plan steps; request_review stays as a backstop.
     const hidden = phase !== 'agent' ? [] : this.mode === 'agent' ? ['record_progress','request_review','ask_question',...(this.executionSettings?.move_size === 'quick' ? ['finish_move'] : [])]
@@ -1948,9 +2205,10 @@ export class StudioRuntime extends PaintingRuntime {
   /** Merge each stage's kept work into one layer, once the artist no longer needs per-pass undo: its group whole (Finish and
    * accents groups, craft layers, hidden leftovers; layer-plan goal 4), else runs of plain strokes; `lock` locks the merged
    * layer (the kept underpainting, goal 1); `force` merges even with Merge kept work off (a plan step's Met). Returns layers saved. */
-  async mergeKept(stageIds, label, {lock = false, force = false} = {}) {
+  async mergeKept(stageIds, label, {lock = false, force = false, preserve = false} = {}) {
     if (!this.study?.bound || this.faulted) return 0;
-    const merge = force || this.executionSettings?.merge_kept !== false;   // merging changes the layers; the artist may keep them apart
+    // merging changes the layers; the artist may keep them apart. preserve (a local asset edit): never merged, only tidied.
+    const merge = !preserve && (force || this.executionSettings?.merge_kept !== false);
     let saved = 0;
     for (const stage of stageIds) {
       for (let round = 0; merge && round < 50; round++) {
@@ -2534,7 +2792,7 @@ export class StudioRuntime extends PaintingRuntime {
   toolOffered(name) {
     if (this.currentMove?.kind === 'guides' && !GUIDE_MOVE_TOOLS.includes(name)) return false;
     if (name === 'letter') return !!this.goal?.comic;
-    if (name === 'repaint_from_asset') return (this.study?.references ?? []).some(r => r.width > 0 && r.height > 0 && r.purpose !== 'fitted');   // a picture to repaint from
+    if (name === 'repaint_from_asset' || name === 'paint_with_asset') return (this.study?.references ?? []).some(r => r.width > 0 && r.height > 0 && r.purpose !== 'fitted');   // a picture to repaint from
     if (name === 'paint_effect') return this.executionSettings?.custom_effects === true;   // Custom effects: off by default (openspec custom-effects)
     if (name === 'make_brush') return (this.executionSettings?.painting_skills === true || skillsForced()) && this.forkTools === true;   // Painting skills: off by default; swatches are stroke jobs (our Krita)
     if (GUIDE_TOOLS.includes(name)) return this.forkTools === true && this.executionSettings?.guides !== false;   // our Krita only, and the setting (guidesAvailable)
@@ -2824,7 +3082,8 @@ export class StudioRuntime extends PaintingRuntime {
         // Met: the move's work becomes one layer named after its step; the underpainting's is locked (kept-layers.ts).
         // Always, whatever Merge kept work says (the artist, 2026-10-25: option 2).
         const index=move.step_key ? this.planSteps.indexOf(move.step_key) : move.step, kept=keptLayer(this.goal.brief?.steps?.[index],move);
-        await this.mergeKept(['move-'+move.number],()=>kept.name,{lock:kept.lock,force:true});
+        // A local asset edit's coarse base, Finish and Accents stay editable layers (preserve_layers: unified asset painting).
+        await this.mergeKept(['move-'+move.number],()=>kept.name,{lock:kept.lock,force:true,preserve:!!move.preserve_layers});
       },
       // An architectural refine step is met only with its texture pass (extensions/architecture-texture.ts).
       // Asked once: Met (Keep) pressed again keeps the move without it, never a loop.
@@ -3486,10 +3745,10 @@ export class StudioRuntime extends PaintingRuntime {
     if (this.layoutFolder()) {
       const part = String(this.folderGuessOf({name:file, guess:name}) || name), set = this.goal.paint_only_here;
       move.repaint = {reference_id:element.id, name:basename(file)};
-      return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}". This folder has an underpainting, not a finished goal: repaint this element from its own image. One call: repaint_from_asset with reference_id ${element.id} (${file}) and part "${part}"${set ? `; its area is set (${chipLine(set)})` : '; the host asks the artist for its area first, so stop after the question and call it again once they answer'}. The host has the image model make a local picture of the area from the element\u2019s image (it needs the artist\u2019s AI image allowance) and paints only there; the underpainting\u2019s outline is kept. If the repaint is refused (AI images off, or the redraw failed), tell the artist what it said and call finish_move: do not paint the element another way and do not make an image. Once it has painted, call finish_move: no paint_finish, surface, edge, accent or refine passes.\n`;
+      return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}". This folder has an underpainting, not a finished goal: repaint this element from its own image. One call: repaint_from_asset with reference_id ${element.id} (${file}) and part "${part}"${set ? `; its area is set (${chipLine(set)})` : ''}. The host opens the viewer: the artist confirms the element\u2019s area (proposed from the registry or found), sees a local picture made by the image model from the element\u2019s image (it needs the artist\u2019s AI image allowance) and presses Paint it; the host then paints it inside its area only, as its own move. When it says the viewer is open, stop and end your turn. If it says nothing was painted (AI images off, or the picture failed), tell the artist what it said and call finish_move: do not paint the element another way and do not make an image. Once it has painted, call finish_move: no paint_finish, surface, edge, accent or refine passes.\n`;
     }
     const area = this.goal.paint_only_here, refused = 'No split_by_color, colour selections (magic wand, colour ranges), materials or typed strokes: the host refuses them in an element step unless the artist asks for them.';
-    if (area && this.wholeFinished()) return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}", the element the artist asked for, inside the Paint only here area (${chipLine(area)}). The whole picture is finished: refine the element to the goal's real detail size, never underpaint it again: 1. paint_finish with detail "fine" (2-4 px strokes from ${goalText}), which works in the area by default (an area of more than 15% of the canvas: refine_to_goal, which works in it by default); 2. paint_accents from ${goalText}, which works in the area by default. ${refused} Its look also comes from the element reference ${element.id} (${file}). Then finish_move.\n`;
+    if (area && this.wholeFinished()) return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}", the element the artist asked for, inside the Paint only here area (${chipLine(area)}). The whole picture is finished: refine the element to the goal's real detail size, never underpaint it again: 1. paint_finish with detail "fine" (2-4 px strokes from ${goalText}), which works in the area by default (an area of more than 35% of the canvas: refine_to_goal, which works in it by default; fine works inside the area up to 35%); 2. paint_accents from ${goalText}, which works in the area by default. ${refused} Its look also comes from the element reference ${element.id} (${file}). Then finish_move.\n`;
     if (area) return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}", the element the artist asked for, inside the Paint only here area (${chipLine(area)}). The default sequence: 1. paint_from_reference of ${goalText}, the whole goal over the whole canvas with its default steps: the underpainting engine at full strength, and only the dabs inside the area are painted; 2. paint_finish, which works in the area by default (its soft parts blended, its forms restroked from the goal); 3. paint_accents from ${goalText}, which works in the area by default. ${refused} Its look also comes from the element reference ${element.id} (${file}). Then finish_move.\n`;
     return `\nPROJECT FOLDER MOVE: paint only step ${move.step + 1} of the approved plan, "${name}", the element the artist asked for, on a layer named "${name}". Its look comes from the element reference ${element.id} (${file}); ${goalText} decides where it sits. The artist chose to paint it without an area: refine it where the underpainting already has it with paint_accents on its area from ${goalText} (or the element's aligned close-up), Krita's layers and filters for its light and colour${guides ? `; over its guide (draw_guide with element "${name}") first` : '; draw a guide only when the artist asks for one'}. ${refused} Then finish_move. When it reads as finished you may propose protecting it (propose_protection).\n`;
   }
@@ -4005,10 +4264,18 @@ export class StudioRuntime extends PaintingRuntime {
       // /canvas-edit-ref (canvas-reference.ts): the studio's own command; the card waits for the artist, nothing paints.
       if (skillCommand(text)?.action === 'original_goal') { await this.restoreOriginalGoal(); this.setActivity('idle', 'Ready for your next message.'); return; }
       if (skillCommand(text)?.action === 'new_effect') { this.newEffectCommand(skillCommand(text).rest); this.setActivity('idle', 'Ready for your next message.'); return; }
+      // /canvas-edit-ref <words> (Entry C of the unified asset edit, studio-asset-edit.ts): only the pictures attached with
+      // this message start selected; the chat's other pictures are the viewer's chips, opted in one by one (review focus #3).
       const referenceAsk = canvasReferenceRequest(text);
       if (referenceAsk) {
-        const made = await this.canvasReference.start(referenceAsk);
-        this.setActivity(made ? 'awaiting_user' : 'idle', made ? REFERENCE_WAITING : 'Say what the canvas reference should change.');
+        if (this.mode === 'autopilot') { this.setActivity('idle', 'Autopilot paints its edits itself: switch to Agent to use /canvas-edit-ref.'); return; }
+        if (!referenceAsk.instruction) { this.setActivity('idle', 'Say what the edit should change: /canvas-edit-ref <the change>.'); return; }
+        const attached = (command.references ?? []).map(item => this.study.references.find(r => r.source_path === item.path || r.path === item.path || r.id === item.id)?.id)
+          .filter(id => typeof id === 'string' && this.study.references.some(r => r.id === id && r.width > 0 && r.purpose !== 'fitted')).slice(0, 4);
+        const state = await this.assetEdits.start({part:referenceAsk.part ?? '', instruction:referenceAsk.instruction, assetIds:attached, entry:'command'},
+          {chips:this.assetChips(attached)});
+        this.setActivity('awaiting_user', state.stage === 'allowance' ? 'AI images are off for this chat: enable them for the edit.'
+          : state.stage === 'preview' ? 'Check the preview in the viewer: Paint it, Try again or Discard.' : 'Check the area in the viewer, then Generate preview.');
         return;
       }
       // "use 05-modern-skyline.png as the goal": the goal picker, typed. It changes the goal and paints nothing.
@@ -4453,7 +4720,7 @@ export class StudioRuntime extends PaintingRuntime {
     if (this.lunaMode()!=='off' && before?.image_path && current.image_path) {
       try {
         const [b,a] = await Promise.all([judgedImage(before),judgedImage(current)].map(path=>imageContent(this.study.directory,path)));
-        check = await passCheck({client:await this.luna(),before:b.content,after:a.content,signal:this.lunaSignal()});
+        check = await passCheck({client:await this.luna(),before:b.content,after:a.content,signal:this.lunaSignal(),intent:this.checkIntent()});
       } catch { check = {fallback:'service_or_response_error'}; }
     }
     const message = this.redact(error.message);
@@ -4647,7 +4914,7 @@ export class StudioRuntime extends PaintingRuntime {
         const named = await this.repaintAssetNamed(String(move.request ?? said)).catch(() => null);
         if (named) move.repaint = {reference_id:named.id, name:String(named.name ?? named.id)};
       }
-      const repaintNote = move.repaint && !guidesOnly ? `\nTHE ARTIST NAMED AN ATTACHED IMAGE for this: "${move.repaint.name}" (reference_id ${move.repaint.reference_id}). Repaint the part from it with repaint_from_asset, the part named as the artist named it: the host asks for the part\u2019s area itself, has the image model make a local picture of that area from the image (it needs the artist\u2019s AI image allowance) and paints only there, keeping the canvas\u2019s outline. Do not call make_asset or ask_for_selection for it. If the repaint is refused, tell the artist what it said and stop. Once it has painted, the area is finished: call finish_move; do not run paint_finish, surface, edge or refine passes over it.\n` : '';
+      const repaintNote = move.repaint && !guidesOnly ? `\nTHE ARTIST NAMED AN ATTACHED IMAGE for this: "${move.repaint.name}" (reference_id ${move.repaint.reference_id}). Repaint the part from it with repaint_from_asset, the part named as the artist named it (to paint it from several attached pictures, paint_with_asset): the host opens the viewer, where the artist confirms the part\u2019s area and a local picture the image model made from the image (it needs the artist\u2019s AI image allowance), and paints only there after Paint it, keeping the canvas\u2019s outline. Do not call make_asset or ask_for_selection for it. When it says the viewer is open, stop and end your turn. If it says nothing was painted, tell the artist what it said and stop. Once it has painted, the area is finished: call finish_move; do not run paint_finish, surface, edge or refine passes over it.\n` : '';
       // Refine after the whole-picture Finish (refine-goal.ts): the whole picture runs refine_to_goal, a part is asked for and refined fine.
       const refineNote = guidesOnly || command.move_kind || folderMove ? '' : refineToGoalNote({text:said, area:!!this.goal.paint_only_here,
         finished:this.wholeFinished(), reading:this.messageReading?.text === said ? this.messageReading.reading : null});
@@ -4673,6 +4940,8 @@ export class StudioRuntime extends PaintingRuntime {
       if (!this.runError && !this.cancelRequested)
         this.setActivity('idle', (guidesOnly ? `Move ${move.number} drew guides: keep them, undo them, or type a correction.`
           : doneAlready ? `Move ${move.number}: your request was already painted, nothing more to add. Describe what to paint next.`
+          : !move.actions && move.asset_edit_waiting ? (move.asset_edit_waiting.stage === 'allowance' ? 'AI images are off for this chat: enable them for the edit.'
+            : move.asset_edit_waiting.stage === 'preview' ? 'Check the preview in the viewer: Paint it, Try again or Discard.' : `Check the area for ${move.asset_edit_waiting.part || 'the edit'} in the viewer, then Generate preview.`)
           : !move.actions ? 'No painting this turn. Describe the move you want.'
           : move.luna_stopped ? `Move ${move.number} stopped: ${move.luna_stopped} Keep it, undo it, or type a correction.`
           : (move.underpainting?.closed ? `Move ${move.number} underpainted the whole picture and ended with the transfer: keep it, undo it, or type a correction.`
@@ -4972,7 +5241,7 @@ export class StudioRuntime extends PaintingRuntime {
     if (['keep','undo'].includes(action) && this.planSteps.stepped(move)) return action === 'keep' ? this.planSteps.met(move) : this.planSteps.redo(move, note);
     if (action === 'keep') {
       move.status = 'kept'; await this.persist();
-      await this.mergeKept(['move-'+move.number], () => keptLayer(undefined, move).name);
+      await this.mergeKept(['move-'+move.number], () => keptLayer(undefined, move).name, {preserve:!!move.preserve_layers});
       // Kept guides are for the artist to see: a guides-only request leaves them showing, and nothing paints until asked.
       if (move.guides_only && (!move.request_done || Number.isInteger(move.step))) {
         this.goal.status = 'paused'; await this.persist(); this.publish();
@@ -5013,6 +5282,8 @@ export class StudioRuntime extends PaintingRuntime {
     this.stopsAtUndo = this.stops ?? 0;                 // a Stop during the undo means no retry (retryMove)
     await this.reviewPass({action:'reject', pass_id:'stage:move-'+move.number});
     move.status = 'undone';
+    // Its elements go; one it repainted that an earlier move painted first comes back as it was (element-registry.ts).
+    if (this.study.elements?.length) this.study.elements = restoreElementsForMove(this.study.elements, move.number, move.replaced_elements ?? []);
     // An undone colour pass is not done: the reference-first skills go in again in full (reference-first.ts).
     if (Object.values(this.goal.reference_jobs ?? {}).some(numbers => numbers.includes(move.number))) delete this.goal.reference_skills_shown;
     await this.persist();
@@ -5024,6 +5295,11 @@ export class StudioRuntime extends PaintingRuntime {
     // LIVE (2026-10-24): Stop pressed while Redo undid the move was cleared when the retry started, and the retry painted.
     if ((this.stops ?? 0) !== this.stopsAtUndo) {
       this.setActivity('idle', `Move ${move.number} undone. Stopped, so it is not painted again.`);
+      return Promise.resolve();
+    }
+    // A local asset edit is the artist's own preview: undone, it is not painted another way (they can start it again).
+    if (move.kind === 'asset_edit') {
+      this.setActivity('idle', `Move ${move.number} undone: ${move.asset_edit?.part || 'the edit'} is as it was. Start the edit again to try another preview.`);
       return Promise.resolve();
     }
     // An unfinished move's title is its request (runMove): say so, not "it paint the whole city".
@@ -5367,7 +5643,7 @@ export class StudioRuntime extends PaintingRuntime {
     this.shapes?.stop?.();                             // a pending shape-model question or download is cancelled
     if (this.transition) this.transition.cancelled=true;
     if (clearQueued) this.pendingText = [];
-    this.routingAbort?.abort(); this.routingDecision=null; this.routingStageKey=null; this.visualAbort?.abort();
+    this.routingAbort?.abort(); this.routingDecision=null; this.routingStageKey=null; this.visualAbort?.abort(); this.assetEditAbort?.abort();
     super.stop(); this.reviewer?.stop(); for (const worker of this.parallelWorkers ?? []) worker.stop(); this.capabilityAbort?.abort();
     if (this.goal && ['active','reviewing'].includes(this.goal.status)) this.goal.status = 'paused';
     this.publish();

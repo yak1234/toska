@@ -15,6 +15,7 @@ import { StudioRuntime } from '../src/studio.mjs';
 import { encodeRgba } from '../src/shapes/png.ts';
 import { decodeRgba } from '../src/png-rgba.ts';
 import { goalView } from '../src/goal-edit.ts';
+import { canvasReferenceRequest } from '../src/canvas-reference.ts';
 
 const call = (name, args) => ({ tool_calls: [{ index: 0, id: 'call-' + Math.random().toString(36).slice(2), type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 function picture(w, h, patch) {
@@ -84,18 +85,20 @@ async function agentChat(respond, goalPicture = VIEW) {
   return { h, painted };
 }
 const cards = h => h.events.filter(e => e.type === 'canvas_reference');
+// The whole-canvas card (canvas-reference.ts) as preview additions start it: the typed /canvas-edit-ref is the unified local
+// edit since unified asset painting (studio-local-asset-edit.test.mjs).
+const showCard = (h, text) => h.runtime.canvasReference.start(canvasReferenceRequest(text));
 
 test('/canvas-reference makes the card and paints nothing; Use as the target paints toward it inside the difference area', { timeout: 60000 }, async () => {
   const { h, painted } = await agentChat((req, n) => n === 1 ? call('finish_move', { summary: 'Painted the ghosts.' }) : { content: 'Done.' });
   try {
-    await h.runtime.prompt('/canvas-reference add more ghosts and ghost-like lighting');
+    await showCard(h, '/canvas-reference add more ghosts and ghost-like lighting');
     assert.equal(painted.length, 0, 'the painter never read the command');
     assert.equal(h.images.length, 1, 'one picture from the image backend');
     assert.equal(h.images[0].url, 'https://chatgpt.com/backend-api/codex/responses', 'Codex by default');
     assert.match(h.images[0].body.input[0].content[0].text, /add more ghosts and ghost-like lighting.*Keep everything else exactly/s);
     assert.match(h.images[0].body.input[0].content[1].image_url, /^data:image\/png;base64,/, 'the canvas goes with it');
     assert.equal(h.runtime.goal.ai_images_used, 1);
-    assert.ok(h.runtime.goal.messages.some(m => m.role === 'user' && m.text === '/canvas-reference add more ghosts and ghost-like lighting'), 'the transcript keeps what was typed');
     const [card] = cards(h);
     assert.deepEqual(card.options, ['Use as the target', 'Use as the new goal', 'Try again', 'Discard'], 'the chat has a goal picture');
     assert.equal(card.auto_approve, false); assert.match(card.message, /ChatGPT/);
@@ -128,7 +131,7 @@ test('/canvas-reference makes the card and paints nothing; Use as the target pai
 test('Discard paints nothing and drops the picture', { timeout: 60000 }, async () => {
   const { h, painted } = await agentChat(() => ({ content: 'Done.' }));
   try {
-    await h.runtime.prompt('/canvas-reference more snow and crisp effects in the sky');
+    await showCard(h, '/canvas-reference more snow and crisp effects in the sky');
     const [card] = cards(h);
     assert.match(card.message, /The sky was not found/, 'no shapes model here: the whole canvas is compared');
     await h.runtime.canvasReference.answer({ id: card.id, action: 'discard' });
@@ -141,7 +144,9 @@ test('with AI images off the command says so and sends nothing', { timeout: 6000
   const { h } = await agentChat(() => ({ content: 'Done.' }));
   try {
     await h.runtime.setLimits({ minutes: 0, passes: 0, ai_images: 0 });
-    await assert.rejects(h.runtime.prompt('/canvas-reference more snow'), /AI images are off/);
+    await assert.rejects(showCard(h, '/canvas-reference more snow'), /AI images are off/);
+    await h.runtime.prompt('/canvas-reference more snow');                 // the typed command: the one-click card instead
+    assert.ok(h.events.some(e => e.type === 'asset_edit_allowance' && e.action === 'enable_ai_images'));
     assert.equal(h.images.length, 0);
   } finally { await h.close(); }
 });
@@ -192,7 +197,7 @@ test('Use as the new goal makes the canvas with the change the goal, paints towa
   const { h, painted } = await agentChat((req, n) => n === 1 ? call('finish_move', { summary: 'Painted the ghosts.' }) : { content: 'Done.' }, picture(200, 150, [0, 0, 200, 150]));
   try {
     const goal = h.runtime.study.references.find(r => r.purpose === 'general'), started = goal.path;
-    await h.runtime.prompt('/canvas-edit-ref add more ghosts and ghost-like lighting');
+    await showCard(h, '/canvas-edit-ref add more ghosts and ghost-like lighting');
     const [card] = cards(h);
     await h.runtime.canvasReference.answer({ id: card.id, action: 'goal' });
     assert.notEqual(goal.path, started); assert.match(goal.path, /goal-edits/);
@@ -226,7 +231,7 @@ test('a sharpened goal: the edit goes into both pictures, the painter is shown i
     const sharpened = { from: { path: goal.path, width: 200, height: 150, sha256: 'a'.repeat(64) }, model: 'm', revision: 'r', scale: 2, full: big, at: 't' };
     Object.assign(goal, { path: big, width: 400, height: 300, sharpened });
     let told = 0; const changed = h.runtime.goalSharpen.goalChanged; h.runtime.goalSharpen.goalChanged = () => { told++; changed(); };
-    await h.runtime.prompt('/canvas-reference add more ghosts and ghost-like lighting');
+    await showCard(h, '/canvas-reference add more ghosts and ghost-like lighting');
     await h.runtime.canvasReference.answer({ id: cards(h)[0].id, action: 'goal' });
     const px = (img, x, y) => [...img.data.subarray((y * img.width + x) * 4, (y * img.width + x) * 4 + 3)];
     const edited = decodeRgba(await readFile(goal.path)), view = decodeRgba(await readFile(goal.view_path));
@@ -245,8 +250,8 @@ test('a sharpened goal: the edit goes into both pictures, the painter is shown i
 test('a typed answer while the card waits answers the card (the artist typed "yes go ahead", 2026-10-31); a card left behind does not', { timeout: 60000 }, async () => {
   const { h, painted } = await agentChat((req, n) => n === 1 ? call('finish_move', { summary: 'Painted the change.' }) : { content: 'Done.' });
   try {
-    await h.runtime.prompt('/canvas-edit-ref make the soldiers more detailed');
-    assert.match(h.events.findLast(e => e.type === 'status').message, /type yes to use it/i, 'the status says a typed answer works');
+    await showCard(h, '/canvas-edit-ref make the soldiers more detailed');
+    assert.equal(h.runtime.referenceWaiting, cards(h)[0].id, 'the chat waits on the card: a typed answer works');
     // An edit in words: the reference is edited, nothing is painted.
     await h.runtime.prompt('make the general older');
     assert.equal(painted.length, 0, 'never a move painted blind');
@@ -260,7 +265,7 @@ test('a typed answer while the card waits answers the card (the artist typed "ye
     assert.equal(h.runtime.goal.canvas_references[second.id].state, 'used');
     assert.ok(painted.length >= 1); assert.match(JSON.stringify(painted[0].messages), /CANVAS REFERENCE: the artist approved/);
     // A card the artist walked past is not answered by later messages.
-    await h.runtime.prompt('/canvas-edit-ref more snow');
+    await showCard(h, '/canvas-edit-ref more snow');
     const third = cards(h).at(-1);
     await h.runtime.prompt('Kept. Continue my request with the next move.', { chat_mode: 'agent', move_kind: 'continue' });
     assert.equal(h.runtime.goal.canvas_references[third.id].state, 'ready', 'a panel button is not an answer to the card');

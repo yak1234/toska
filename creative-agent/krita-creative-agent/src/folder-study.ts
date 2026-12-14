@@ -393,3 +393,13 @@ export class FolderStudy {
     return outcome;
   }
 }
+
+/** The plan step that paints the folder image `file` (its scope names the file, as folder-notes.ts stepFile reads it): the
+ * first one not done, else the first; -1 when no step paints it. The panel's "Repaint from this" on an element row ties the
+ * repaint's move to that step, so its Keep ticks it (unified asset painting, Entry B). */
+export function elementStepIndex(steps: readonly { scope?: string | null }[], file: string, done: readonly number[] = []): number {
+  const name = file.trim().toLowerCase();
+  if (!name) return -1;
+  const matching = steps.map((step, index) => String(step.scope ?? '').trim().toLowerCase() === name ? index : -1).filter(index => index >= 0);
+  return matching.find(index => !done.includes(index)) ?? matching[0] ?? -1;
+}

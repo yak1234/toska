@@ -69,7 +69,7 @@ const WHAT: Record<Kind, string> = {
 /** The sequence for one part: with its area set or not, before or after the whole-picture Finish (`finished`). */
 export function refineSequence({ area, finished = false }: { area: boolean; finished?: boolean }): string {
   if (finished) return area
-    ? 'paint_finish with detail "fine" in the area (it works there by default: 2-4 px strokes from the goal; for an area of more than 15% of the canvas, refine_to_goal instead, which works in it by default), then paint_accents, which works in the area by default'
+    ? 'paint_finish with detail "fine" in the area (it works there by default: 2-4 px strokes from the goal; for an area of more than 35% of the canvas (fine works inside the Paint only here area up to 35%), refine_to_goal instead, which works in it by default), then paint_accents, which works in the area by default'
     : 'ask the artist for its area (ask_for_selection), then paint_finish with detail "fine" in it, then paint_accents there';
   return area
     ? `paint_from_reference of the goal image, the whole goal over the whole canvas: only the dabs inside the area are painted; then paint_finish and paint_accents, which work in the area by default`

@@ -43,13 +43,24 @@ function cleanAliases(aliases: readonly string[], ownKey: string): string[] {
   return out;
 }
 
+const matchingIndex = (elements: readonly ElementRecord[], key: string): number =>
+  elements.findIndex(el => normalizeElementName(el.name) === key || el.aliases.some(a => normalizeElementName(a) === key));
+
+/** The record registerElement(elements, { name }) would replace (same normalized name or alias), or null: kept with a move
+ * so its Undo can put the element back as it was (restoreElementsForMove). */
+export function matchingElement(elements: readonly ElementRecord[] | undefined, name: string): ElementRecord | null {
+  const list = elements ?? [];
+  const index = matchingIndex(list, normalizeElementName(name));
+  return index >= 0 ? list[index]! : null;
+}
+
 /**
  * Records an element. An entry whose normalized name matches an existing record's normalized name, or one of its aliases, replaces
  * that record's fields; the aliases are merged, and the previous display name is kept as an alias when it changed.
  */
 export function registerElement(elements: readonly ElementRecord[], entry: ElementEntry): ElementRecord[] {
   const key = normalizeElementName(entry.name);
-  const index = elements.findIndex(el => normalizeElementName(el.name) === key || el.aliases.some(a => normalizeElementName(a) === key));
+  const index = matchingIndex(elements, key);
   const updated_at = entry.updated_at ?? new Date().toISOString();
   const previous = index >= 0 ? elements[index] : undefined;
   const carried = previous ? [...previous.aliases, ...(normalizeElementName(previous.name) === key ? [] : [previous.name])] : [];
@@ -88,4 +99,16 @@ export function findElement(elements: readonly ElementRecord[] | undefined, quer
 /** The elements that were not painted in `move` (for an undone move). Returns a new array; an absent list is an empty one. */
 export function removeElementsForMove(elements: readonly ElementRecord[] | undefined, move: number): ElementRecord[] {
   return (elements ?? []).filter(el => el.move !== move);
+}
+
+/** An undone move's elements: those it registered go, and each record it replaced (`replaced`, as matchingElement gave them
+ * before it registered) comes back when no record of that name is there any more. A repaint of an element first painted in
+ * an earlier move, undone, leaves that earlier element on the list: it is still on the canvas. */
+export function restoreElementsForMove(elements: readonly ElementRecord[] | undefined, move: number, replaced: readonly (ElementRecord | null)[] = []): ElementRecord[] {
+  let out = removeElementsForMove(elements, move);
+  for (const previous of replaced) {
+    if (!previous || previous.move === move || matchingElement(out, previous.name)) continue;
+    out = [...out, { ...previous, aliases: [...previous.aliases], layer_ids: [...previous.layer_ids], bounds: [...previous.bounds] as ElementRecord['bounds'] }];
+  }
+  return out;
 }

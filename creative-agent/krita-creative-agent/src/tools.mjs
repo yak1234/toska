@@ -10,8 +10,9 @@ import { imageContent } from './files.mjs';
 import {referenceTools,findReferenceAccents,repaintBudget} from './reference-tool.mjs';
 import { mapReferencePoint } from './reference-generator.mjs';
 import { guideTools } from './guide-tool.ts';
-import { accentTools } from './accents-tool.ts';
-import { finishTools } from './finish-tool.ts';
+import { accentTools, runAccents } from './accents-tool.ts';
+import { finishTools, runFinish } from './finish-tool.ts';
+import { paintWithAssetTools } from './studio-asset-edit.ts';
 import { snowTools } from './snow-tool.ts';
 import { effectTools, effectCatalogueWithin } from './effects/effect-tool.ts';
 import { loadEffects } from './effects/library.ts';
@@ -431,8 +432,7 @@ export function paintingTools(runtime) {
   // the artist asks; nothing is traced from a reference (crisp-accents).
   tools.push(...guideTools(runtime, { execute: operation => nativeExecute(runtime, operation), mapPoint: mapReferencePoint }));
   // Finish (finish-tool.ts): stage two, the underpainting's soft areas blended and its forms restroked from the goal it was made from.
-  tools.push(...finishTools(runtime, { goal: canvas => runtime.finishGoal ? runtime.finishGoal(canvas) : Promise.resolve({ goal: null, underpainted: false }),
-    sharpenFirst: goal => runtime.finishSharpenFirst ? runtime.finishSharpenFirst(goal) : Promise.resolve(null), finish: nativeExecute(runtime, 'finish') }));
+  tools.push(...finishTools(runtime, finishDependencies(runtime)));
   // Refine to the goal (refine-goal.ts, finish-stage goal 8): the host's loop of fine finishes and accents on the regions
   // still furthest from the goal at full size.
   tools.push(...refineTools(runtime, { goal: canvas => runtime.finishGoal ? runtime.finishGoal(canvas) : Promise.resolve({ goal: null, underpainted: false }),
@@ -440,8 +440,7 @@ export function paintingTools(runtime) {
     native: (operation, id, params, signal) => nativeExecute(runtime, operation)(id, params, signal) }));
   // Accents (accents-tool.ts): stage three, what the canvas lacks next to the reference, adjusted in its own paint by Krita's filters.
   // In an area from the placed goal, the full-size comparison (area_compare.py area_accents; finish-stage goal 7).
-  tools.push(...accentTools(runtime, { findAccents: request => findReferenceAccents(runtime, request), adjust: nativeExecute(runtime, 'accents'),
-    goal: async canvas => runtime.finishGoal ? (await runtime.finishGoal(canvas)).goal : null, findArea: request => runtime.callNative('area_accents', request) }));
+  tools.push(...accentTools(runtime, accentDependencies(runtime)));
   // Snow (snow-tool.ts, openspec snow): falling snow in depth layers and snow settled on named parts, found by Find it
   // through the studio's own path (proposeArea), each one reversible pass of the plugin's snow operation (snow_craft.py).
   tools.push(...snowTools(runtime, { snow: nativeExecute(runtime, 'snow'), addition: () => runtime.additionStepNow?.() ?? null,
@@ -493,8 +492,49 @@ export function paintingTools(runtime) {
   // Repaint from asset (repaint-from-asset.ts): a part repainted from an attached picture inside its area on the canvas. The
   // transfer is paint_from_reference as the studio wrapped it (looked up when it runs), so it is paced and judged as one.
   tools.push(...repaintTools(repaintHostFor(runtime, (id, recipe, signal) => tools.find(t => t.name === 'paint_from_reference').execute(id, recipe, signal, undefined, undefined))));
+  // Paint with an asset (studio-asset-edit.ts, unified asset painting Entry A): 1-4 attached pictures painted into an area
+  // through the viewer (Agent) or unattended (Autopilot).
+  tools.push(...paintWithAssetTools(paintWithAssetHostFor(runtime)));
   tools.push(...assetTools(runtime), skillReadTool());
   return tools;
+}
+
+/** paint_finish's dependencies, shared by the painter's tool and the host's direct runs (localPassRunners). */
+function finishDependencies(runtime) {
+  return { goal: canvas => runtime.finishGoal ? runtime.finishGoal(canvas) : Promise.resolve({ goal: null, underpainted: false }),
+    sharpenFirst: goal => runtime.finishSharpenFirst ? runtime.finishSharpenFirst(goal) : Promise.resolve(null), finish: nativeExecute(runtime, 'finish') };
+}
+/** paint_accents' dependencies, as finishDependencies. */
+function accentDependencies(runtime) {
+  return { findAccents: request => findReferenceAccents(runtime, request), adjust: nativeExecute(runtime, 'accents'),
+    goal: async canvas => runtime.finishGoal ? (await runtime.finishGoal(canvas)).goal : null, findArea: request => runtime.callNative('area_accents', request) };
+}
+
+/** The Hybrid Crisp pass's three runners (local-asset-edit.ts Stage 4), called by the host, not the painter: the reference
+ * transfer at the coarse base's stroke budget, the local Finish inside the edit's mask and the local Accents without the
+ * artist's question (the artist approved the preview). Each is the painter's own pass underneath (journalled, one layer
+ * group each, in the move). */
+export function localPassRunners(runtime) {
+  return {
+    transfer: async (id, recipe, budget, signal) => {
+      const transfer = paintingTools(runtime).find(t => t.name === 'paint_from_reference');
+      // assetEditTransfer: inside the edit's open Krita move nothing is sharpened, and the approved picture's stretch is allowed (reference-tool.mjs sharpenFirst).
+      runtime.repaintStrokes = budget; runtime.assetEditTransfer = true;
+      try { return await transfer.execute(id, recipe, signal, undefined, undefined); } finally { runtime.repaintStrokes = null; runtime.assetEditTransfer = false; }
+    },
+    finish: (id, args, insideShape, signal) => runFinish(runtime, finishDependencies(runtime), id, args, { insideShape }, signal),
+    accents: (id, args, signal) => runAccents(runtime, accentDependencies(runtime), id, args, { skipConfirm: true }, signal),
+  };
+}
+
+/** The runtime as studio-asset-edit.ts's PaintWithAssetHost. */
+export function paintWithAssetHostFor(runtime) {
+  return {
+    mode: () => runtime.mode,
+    reference: id => { const r = runtime.study?.references?.find(item => item.id === id); return r && r.width > 0 && r.height > 0 ? r : null; },
+    start: (request, signal) => runtime.startAssetEdit(request, signal),
+    yieldTurn: () => { runtime.yieldRequested = true; },
+  };
 }
 
 /** painting_tool_help (plan-from-request goal 3, tool-catalogue.ts): a name looks up that tool among the painter's own
@@ -572,6 +612,8 @@ export function repaintHostFor(runtime, transfer) {
       return picture(runtime.study.references.find(r => r.id === reference.id));
     } } : {}),
     ...(runtime.redrawOver ? { redraw: (reference, part, crop, signal) => runtime.redrawOver(reference, part, crop, signal) } : {}),
+    // The unified local-crop edit (studio-asset-edit.ts): the repaint goes through the viewer (Autopilot: unattended).
+    ...(runtime.startAssetEdit ? { localEdit: { start: (request, signal) => runtime.startAssetEdit(request, signal) } } : {}),
     keep: (reference, part, fitted) => runtime.keepFitted(reference, part, fitted),
     painted: done => runtime.noteRepainted(done),
     refused: why => runtime.noteRepaintRefused(why),

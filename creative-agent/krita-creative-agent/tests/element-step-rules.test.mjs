@@ -56,7 +56,7 @@ test('after the whole-picture Finish the sequence is paint_finish detail fine in
   const asking = elementStepRefusal(wand, { part: 'Domed church', area: false, request: 'Refine the church.', finished: true });
   assert.match(asking, /ask_for_selection[^]*paint_finish with detail "fine"/);
   assert.equal(refineSequence({ area: true, finished: false }).includes('paint_from_reference'), true, 'before the Finish: as before');
-  assert.match(refineSequence({ area: true, finished: true }), /more than 15% of the canvas[^]*refine_to_goal/, 'a large area is not a dead end');
+  assert.match(refineSequence({ area: true, finished: true }), /more than 35% of the canvas[^]*refine_to_goal/, 'a large area is not a dead end');
   const strokes = elementStepRefusal({ tool: 'paint_pass', args: { strokes: [stroke] } }, { part: 'Domed church', area: true, request: 'Refine the church.', finished: true });
   assert.match(strokes, /typed strokes/);
 });
