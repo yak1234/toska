@@ -38,7 +38,7 @@ export function describeModel(entry: Listing): EndpointModel | null {
   const model: EndpointModel = { id, name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : id };
   const contextWindow = positive(entry.context_length, entry.max_context_length, entry.max_model_len, entry.context_window,
     entry.top_provider?.context_length);
-  const maxTokens = positive(entry.top_provider?.max_completion_tokens, entry.max_completion_tokens, entry.max_output_tokens);
+  const maxTokens = positive(entry.top_provider?.max_completion_tokens, entry.max_completion_tokens, entry.max_output_tokens, entry.max_output_length);
   if (contextWindow) model.contextWindow = contextWindow;
   if (maxTokens && (!contextWindow || maxTokens <= contextWindow)) model.maxTokens = maxTokens;
   const modalities = entry.architecture?.input_modalities ?? entry.input_modalities ?? entry.modalities?.input;
@@ -52,7 +52,7 @@ export function describeModel(entry: Listing): EndpointModel | null {
 /** The endpoint's models from its /models listing. A model id typed by the artist is used when the server
  * lists nothing; an unreported input is offered as text and image so the capability test can decide. */
 export async function discoverEndpointModels(url: URL, apiKey: string | undefined, typedModel: string | undefined,
-  { fetch = globalThis.fetch, timeout = 8000 }: { fetch?: typeof globalThis.fetch; timeout?: number } = {}): Promise<EndpointModel[]> {
+  { fetch = globalThis.fetch, timeout = 8000, refresh = false }: { fetch?: typeof globalThis.fetch; timeout?: number; refresh?: boolean } = {}): Promise<EndpointModel[]> {
   const typed = typedModel?.trim();
   let listed: EndpointModel[] = [], failure = '';
   try {
@@ -62,6 +62,8 @@ export async function discoverEndpointModels(url: URL, apiKey: string | undefine
     else {
       const body: any = await response.json();
       const entries: unknown = Array.isArray(body) ? body : body?.data ?? body?.models;
+      if (refresh && (body?.has_more || body?.next || !Array.isArray(entries) ||
+          entries.some(e => typeof e?.id !== 'string' || !e.id.trim()))) throw new Error('Incomplete listing');
       listed = (Array.isArray(entries) ? entries : []).map(describeModel).filter((model): model is EndpointModel => !!model);
       if (!listed.length) failure = 'it listed no models';
     }

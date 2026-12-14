@@ -2,7 +2,7 @@
 import { thinkingLevel } from './execution-settings.mjs';
 import { stopAfterTurn } from './turn-control.mjs';
 import { createAgentSession, createEventBus, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { copyFile, mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { containedFile, imageContent, imageInfo } from './files.mjs';
@@ -77,9 +77,16 @@ export class PaintingRuntime {
       const connectionsPath=join(this.config.output,'model-connections.json');
       try {this.modelConnections=JSON.parse(await readFile(connectionsPath,'utf8'));}
       catch(error){if(error.code!=='ENOENT')throw new Error('Saved model connections need repair before reconnecting.');}
-      for(const [provider,connection] of Object.entries(this.modelConnections ?? {}))this.models.registerProvider(provider,withPrices(connection));
+      for(const [provider,{pinnedModel,...connection}] of Object.entries(this.modelConnections ?? {}))this.models.registerProvider(provider,withPrices(connection));
       if(this.modelConnections)await this.models.refresh({allowNetwork:false,signal:AbortSignal.timeout(15000)});
       await this.refreshConnectedCatalogs();
+      this.catalogTimer=setInterval(()=>{
+        if (this.busy || hooks(this).transition || process.env.PI_OFFLINE !== undefined) return;
+        this.refreshEndpoints().then(({changed})=>{
+          if (changed) this.emitModels(this.study ? {provider:this.study.provider,id:this.study.model}:undefined);
+        }).catch(()=>{}); // A background refresh must never interrupt the panel.
+      },60*60*1000);
+      this.catalogTimer.unref();
     }
     await this.refreshKeyProviders();
     await this.bridge.connect();
@@ -130,6 +137,8 @@ export class PaintingRuntime {
     throw new Error('Could not acquire the painting session.');
   }
   async releaseLock() {
+    clearInterval(this.catalogTimer);
+    await this.endpointRefresh?.catch(()=>{});
     if (this.lockPath) await rm(this.lockPath, { force: true });
     this.lockPath = undefined;
   }
@@ -214,19 +223,83 @@ export class PaintingRuntime {
       configured:this.models.hasConfiguredAuth(provider.id),model_count:this.models.getModels(provider.id).length}));
   }
   emitModels(selected) {this.emit({type:'models',models:this.listModels(),providers:this.listProviders(),...(selected?{selected}:{})});}
-  // Pi's persisted catalog lags newly released models (a new ChatGPT plan model, a new OpenRouter route).
-  // Refresh every connected provider Pi knows from Pi's online catalog; custom endpoints keep their saved list,
-  // and a network failure leaves the cached models usable.
+  async saveConnections(connections) {
+    const path=join(this.config.output,'model-connections.json'), tmp=path+'.'+randomUUID()+'.tmp';
+    try {
+      await writeFile(tmp,JSON.stringify(connections,null,2)+'\n',{mode:0o600});
+      await rename(tmp,path);
+    } finally { await rm(tmp,{force:true}).catch(()=>{}); }
+    this.modelConnections=connections;
+  }
+  // Pi refreshes its own providers. Registered endpoint lists must come from the endpoint itself.
   async refreshConnectedCatalogs() {
     if (process.env.PI_OFFLINE !== undefined) return;
-    const providers = (this.models.getProviders?.() ?? []).map(provider => provider.id)
-      .filter(id => this.models.hasConfiguredAuth(id) && !this.modelConnections?.[id]);
-    if (!providers.length) return;
-    try { await this.models.refresh({ providers, allowNetwork: true, force: true, signal: AbortSignal.timeout(6000) }); } catch { /* cached models stay */ }
+    const providers=(this.models.getProviders?.() ?? []).map(provider=>provider.id)
+      .filter(id=>this.models.hasConfiguredAuth(id) && !this.modelConnections?.[id]);
+    await Promise.all([
+      providers.length && this.models.refresh({providers,allowNetwork:true,force:true,signal:AbortSignal.timeout(6000)}).catch(()=>{}),
+      this.refreshEndpoints().catch(()=>{}),
+    ]);
+  }
+  // Configure and refresh share a single writer so a slow response cannot replace a newer connection.
+  queueCatalogChange(run) {
+    this.endpointRefresh=(this.endpointRefresh ?? Promise.resolve()).then(run,run);
+    return this.endpointRefresh;
+  }
+  refreshEndpoints(ids=Object.keys(this.modelConnections ?? {})) {
+    return this.queueCatalogChange(async()=>{
+      const errors=new Map(), changed=[];
+      const next={...this.modelConnections};
+      await Promise.all(ids.map(async id=>{
+        const saved=next[id];
+        if (!saved?.baseUrl) return;
+        try {
+          if (process.env.PI_OFFLINE !== undefined) throw new Error('Offline');
+          const endpoint=endpointUrl(saved.baseUrl);
+          const local=isLocalEndpoint(endpoint) && saved.apiKey==='none';
+          const key=local ? undefined : (await this.models.getAuth(id))?.auth?.apiKey;
+          if (!local && (!key || key==='none')) throw new Error('Disconnected');
+          const listing=await discoverEndpointModels(endpoint,key,undefined,{timeout:6000,refresh:true});
+          const routes=new Map();
+          for (const model of listing) {
+            if (/\bbatch\b/i.test(model.id+' '+model.name) || routes.has(model.id)) continue;
+            const old=saved.models.find(m=>m.id===model.id);
+            routes.set(model.id,old?.cost ? {...model,cost:old.cost} : model);
+          }
+          if (!routes.size) throw new Error('No interactive models');
+          // A user-entered private route may never appear in the provider's public listing.
+          const pin=saved.models.find(m=>m.id===saved.pinnedModel);
+          if (pin && !routes.has(pin.id)) routes.set(pin.id,pin);
+          const models=withPrices({models:[...routes.values()]}).models;
+          if (JSON.stringify(models)===JSON.stringify(saved.models)) return;
+          next[id]={...saved,models};
+          changed.push(id);
+        } catch { errors.set(id,'Could not refresh endpoint'); }
+      }));
+      if (changed.length) {
+        const old=this.modelConnections;
+        try {
+          for (const id of changed) {
+            const {pinnedModel,...connection}=next[id];
+            this.models.registerProvider(id,connection);
+          }
+          await this.saveConnections(next);
+        } catch {
+          for (const id of changed) {
+            const {pinnedModel,...connection}=old[id];
+            this.models.registerProvider(id,withPrices(connection));
+            errors.set(id,'Could not save endpoint');
+          }
+          changed.length=0;
+        }
+      }
+      return {errors,changed:changed.length>0,aborted:false};
+    });
   }
   async refreshModels(provider='openrouter',{silent=false}={}) {
     if (!this.models.getProvider(provider)) throw new Error('Choose a registered model provider.');
-    const result=await this.models.refresh({providers:[provider],allowNetwork:true,force:true,signal:AbortSignal.timeout(6000)});
+    const result=this.modelConnections?.[provider] ? await this.refreshEndpoints([provider])
+      : await this.models.refresh({providers:[provider],allowNetwork:true,force:true,signal:AbortSignal.timeout(6000)});
     if (!silent) this.emitModels(this.study ? {provider:this.study.provider,id:this.study.model}:undefined);
     const failure=result.errors?.get(provider);
     if ((failure || result.aborted) && !silent) this.emit({type:'status',message:'Could not refresh '+provider+' models. Cached models remain available.'});
@@ -249,12 +322,13 @@ export class PaintingRuntime {
       provider = p.provider || endpointProviderId(p.name, endpoint);
       const models = (await discoverEndpointModels(endpoint, key || undefined, p.model)).filter(model => !/\bbatch\b/i.test(model.id + ' ' + model.name));
       const connection = withPrices({ baseUrl: endpoint.toString(), api: 'openai-completions', ...(key ? {} : { apiKey: 'none' }), models });
-      this.models.registerProvider(provider, connection);
-      if (key) await this.loginWithKey(provider, key);
-      this.modelConnections ??= {};
-      this.modelConnections[provider] = connection;
-      await writeFile(join(this.config.output,'model-connections.json'),JSON.stringify(this.modelConnections,null,2)+'\n',{mode:0o600});
-      await this.models.refresh?.({ providers: [provider], allowNetwork: false, signal: AbortSignal.timeout(15000) });
+      await this.queueCatalogChange(async()=>{
+        this.models.registerProvider(provider, connection);
+        if (key) await this.loginWithKey(provider, key);
+        const pinnedModel=String(p.model ?? '').trim();
+        await this.saveConnections({...this.modelConnections,[provider]:{...connection,...(pinnedModel ? {pinnedModel} : {})}});
+        await this.models.refresh?.({ providers: [provider], allowNetwork: false, signal: AbortSignal.timeout(15000) });
+      });
     } else {
       if (!provider || !this.models.getProvider(provider)) throw new Error('Choose a provider to connect.');
       if (!key) throw new Error('Enter the API key for ' + provider + '.');
