@@ -43,3 +43,12 @@ test('an explicit reference target or a palette does not trigger a new layout',a
   assert.equal(await previewTurn(runtime,{text:'paint the scene',command:{}}),false);
  }
 });
+
+test('opaque subjects use the proposed source silhouette instead of a pasted rectangle',async()=>{
+ const reader=async()=>({text:JSON.stringify({A:left,B:right,subjects:{2:[[.1,.5],[.5,.1],[.9,.5],[.5,.9]]}})});
+ const sources=[request.sources[0],{name:'figure',image:{width:100,height:100,data:Buffer.alloc(40000,255)}}];
+ const {options:[a]}=await layoutPair({...request,width:200,height:100,sources,reader});
+ assert.deepEqual(pixel(a.image,5,5),[100,0,0,255]);
+ assert.deepEqual(pixel(a.image,50,50),[255,255,255,255]);
+ assert.equal(a.layout[1][5].length,4);
+});

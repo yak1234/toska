@@ -5237,7 +5237,10 @@ export class StudioRuntime extends PaintingRuntime {
         capture.retain = false;
         if (evidence.status!=='ok' || this.cancelRequested) return {status:'unknown'};
       }
-      const result = await assessCompletion({client:await this.luna(), before, after:after.content, evidence,
+      const target = studyStageOf(this,move) === 0 ? this.singleGoal() : null;
+      const groundTarget = target && (!target.folder_name || !this.folderStudy.excluded(target.folder_name)) ?
+        await this.modelImage(target).catch(()=>undefined) : undefined;
+      const result = await assessCompletion({client:await this.luna(), before, after:after.content, evidence,groundTarget,
         intent:move.intent ?? move.request, stage, technique:techniqueFor(move.skill_execution), signal:this.lunaSignal()});
       // A downsampled preview can miss a valid subtle edit. Never credit identical previews.
       return result.status==='visible' && before.data===after.content.data && !evidence?.pairs.some(p=>p.before!==p.after)

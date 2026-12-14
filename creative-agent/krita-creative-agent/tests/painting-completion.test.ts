@@ -86,3 +86,11 @@ test('zero target change never earns credit, including changes outside the selec
  assert.deepEqual(result,{status:'insufficient',change});
  assert.equal(requests.length,0);
 });
+
+test('ground review includes its target and limits the decision to broad placement',async()=>{
+ const {client,requests}=decision(answered({type:'noul',noul:.95}));
+ const target={...inputs.before,data:'Z29hbA=='};
+ await assessCompletion({...inputs,client,stage:'Underpainting',groundTarget:target});
+ assert.deepEqual(requests[0].parts?.filter(p=>typeof p==='object'),[target,inputs.before,inputs.after]);
+ assert.match(requests[0].questions.visible.instructions,/major masses/);
+});

@@ -9,8 +9,8 @@ export type CompletionResult={change?:Change; status:'visible'|'insufficient'|'u
 const hasImage=(part:DecisionPart)=>typeof part==='string' ? /^data:image\/png;base64,.+/i.test(part) : !!part?.data;
 
 /** Compare the artist's starting canvas with the cumulative result of the request. */
-export async function assessCompletion({client,before,after,intent,stage,technique,signal,evidence}:{
- client:DecisionMaker; before:DecisionPart; after:DecisionPart; intent?:string; stage?:string; technique?:string; signal?:AbortSignal; evidence?:Evidence;
+export async function assessCompletion({client,before,after,intent,stage,technique,signal,evidence,groundTarget}:{
+ client:DecisionMaker; before:DecisionPart; after:DecisionPart; intent?:string; stage?:string; technique?:string; signal?:AbortSignal; evidence?:Evidence; groundTarget?:DecisionPart;
 }):Promise<CompletionResult> {
  const change=intent?.trim();
  if(!change || !hasImage(before) || !hasImage(after))return {status:'unknown'};
@@ -34,12 +34,13 @@ export async function assessCompletion({client,before,after,intent,stage,techniq
  }
 
  const result=await client.decide({signal,purpose:'painting-completion',
-  parts:[`ARTIST REQUEST: ${change}`,...(phase ? [`CURRENT STAGE: ${phase}`] : []),'BEFORE:',before,'AFTER:',after,...details],
+  parts:[...(groundTarget ? ['REFERENCE for placement and values only:',groundTarget] : []),`ARTIST REQUEST: ${change}`,...(phase ? [`CURRENT STAGE: ${phase}`] : []),'BEFORE:',before,'AFTER:',after,...details],
   questions:{...(technique ? {technique:{type:'noul' as const,
     instructions:'Do the changes from BEFORE to AFTER visibly demonstrate this specific effect in the requested area? '+technique,
     criteria:{true:'The intended effect is newly visible.',false:'The effect is absent, already present before, unrelated or unclear.'}
   }} : {}),visible:{type:'noul',
-   instructions:'Compared with BEFORE, is the requested change sufficiently visible in AFTER at the intended scale and current stage? Judge only the requested effect. Ignore reference similarity, safety and overall polish.',
+   instructions:groundTarget ? 'For this underpainting only, do the major masses, light and silhouettes now read in their intended positions? Leave crisp perspective, brushwork and fine detail for later stages. Reject a blank ground or an unrelated scene.' :
+     'Compared with BEFORE, is the requested change sufficiently visible in AFTER at the intended scale and current stage? Judge only the requested effect. Ignore reference similarity, safety and overall polish.',
    criteria:{
     true:'The change reads at the requested strength and extent. A subtle or local change can suffice when requested. A block-in only needs to establish the requested broad forms.',
     false:'The effect was already present and remains unchanged, is absent, or is too faint or limited for the request. Unrelated changes do not count.'

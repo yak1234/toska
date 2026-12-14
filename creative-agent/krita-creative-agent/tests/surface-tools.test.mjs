@@ -100,3 +100,19 @@ test('default marks sample local colours from the observed canvas, then stop bet
   assert.equal(result.details.form_from,'canvas');
   assert.ok(calls[0].args.strokes.some(s=>s.color!=='#808080'));
 });
+
+test('approved studies use measured sizes even when the painter fills optional knobs',async t=>{
+ const {runtime,surface}=await harness(t);
+ runtime.goal={run_stages:true};
+ runtime.currentMove={stage_history:{step_id:'brushwork'},intent:'Paint this scene with varied water and foliage.'};
+ const args={...request,palette:['#112233'],size:[5,7],length:[10,20]};
+ const result=await surface.execute('measured',args);
+ const expected=planSurface(pixels(),region,request);
+ assert.deepEqual(result.details.surface.size,expected.surface.size);
+ assert.deepEqual(result.details.surface.length,expected.surface.length);
+ assert.equal(result.details.surface.scale_source,'adaptive');
+ runtime.currentMove.intent='Use a 5–7 px brush for the water.';
+ const fixed=await surface.execute('fixed',args);
+ assert.deepEqual(fixed.details.surface.size,args.size);
+ assert.equal(fixed.details.surface.scale_source,'artist');
+});

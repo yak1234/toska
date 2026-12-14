@@ -88,13 +88,25 @@ async function adaptivePlan(runtime,args) {
   const seen=runtime.decisionObservation, path=seen?.unguided_path ?? seen?.image_path;
   if (!path) throw new Error('Observe the surface before painting it.');
   const {pixels}=await viewPixels(runtime,path,[Number(seen.image_width),Number(seen.image_height)]);
-  return planSurface(pixels,seen.region ?? [0,0,seen.width,seen.height],args);
+  const move=runtime.currentMove;
+  const automatic=runtime.goal?.run_stages && move?.stage_history;
+  // Some painters populate every optional range. An automatic study takes its scale
+  // from the measured surface unless the artist actually directed brush sizing.
+  const artistScale=automatic && /\b(?:brush(?:es)?|stroke[s]?|marks?|bristles?)\b.{0,28}\d+(?:\.\d+)?[ -]*(?:px|pixels?)\b|\d+(?:\.\d+)?[ -]*(?:px|pixels?)\b.{0,24}\b(?:brush(?:es)?|strokes?|marks?|bristles?)\b|\b(?:thin|fine|tiny|small|large|thick|wide|broad|narrow|short|long|bold|oversized)\s+(?:brush(?:es)?|strokes?|marks?|bristles?)\b/i.test(move.intent ?? '');
+  const options={...args};
+  if (automatic && !artistScale) {
+    delete options.size;
+    delete options.length;
+  }
+  const {recipe,surface}=planSurface(pixels,seen.region ?? [0,0,seen.width,seen.height],options);
+  const scale_source=options.size || options.length ? (artistScale?'artist':'explicit') : 'adaptive';
+  return {recipe,surface:{...surface,scale_source}};
 }
 
 export function surfaceTools(runtime,executePass,executeRelight) {
   const surface=defineTool({
     name:'repaint_surface',label:'Painting a material',executionMode:'sequential',parameters:surfaceSchema,
-    description:'Paint one surface in the last view with native brush curves. Choose a material and preset. Measures feature spacing in the region [x,y,w,h] and adapts brush size, direction and density. Uses local goal or canvas colours unless given a palette. Optional size, length and opacity are [min,max]. Use inside_shape for a silhouette. Inspect each surface before the next.',
+    description:'Paint one surface in the last view with native brush curves. Choose a material and preset. Measures feature spacing in the region [x,y,w,h] and adapts brush size, direction and density. Uses local goal or canvas colours unless given a palette. Omit size and length in automatic stages unless the artist specified brush scale. Optional size, length and opacity are [min,max]. Use inside_shape for a silhouette. Inspect each surface before the next.',
     execute:recipeExecutor(runtime,executePass,adaptivePlan),
   });
   const light=defineTool({

@@ -12,5 +12,11 @@
 - [x] 1.11 Offer a selector for combined and separate folder paintings.
 
 ## 2. Verify
-- [ ] 2.1 Run integrated offline checks.
+- [x] 2.1 Run integrated offline checks.
 - [ ] 2.2 Review five Dev paintings including multi-asset and folder inputs.
+
+### First review on 8d5ec1e7
+The live dock and both saved-canvas probes passed. Five Guide cases started. The portrait and landscape paused on faint material changes. The bridge and folder paused at ground review. Both multi-asset options showed a rectangular foreground. No case met the five-stage acceptance criterion.
+
+- [x] 2.3 Exercise all five cases and record which checks paused them.
+- [x] 2.4 Resolve unrequested brush size overrides, add the goal to ground review, and allow bounded source outlines in layout proposals.

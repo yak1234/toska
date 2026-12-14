@@ -40,7 +40,7 @@ const MIN_WORDS = 12, MAX_WORDS = 160;
 export type StudyChoice = 'plan' | 'all' | 'pick' | 'none';
 export type StudyImage = { name: string; path: string; role: 'goal' | 'element' | 'other'; guess: string; prompt?: string };
 export type Picture = { data: string; mimeType: string };
-export type ReadRequest = { prompt: string; images: { label: string; picture: Picture }[]; signal: AbortSignal };
+export type ReadRequest = { layout?: boolean; prompt: string; images: { label: string; picture: Picture }[]; signal: AbortSignal };
 export type ReadReply = { text: string; cost: number; model: string };
 export type StudyReader = (request: ReadRequest) => Promise<ReadReply>;
 export type StudyNote = { note: string; model: string; at: string; ms: number; cost: number };
@@ -132,10 +132,10 @@ export type StudyModels = { completeSimple(model: VisionModel, context: StudyCon
 /** A reader for one model through Pi: the labelled images, then the request; the reply's text and cost. A provider error
  * is thrown as 'provider_error' (its message may hold details that are not for the record). */
 export function piReader(models: StudyModels, model: VisionModel): StudyReader {
-  return async ({ prompt, images, signal }) => {
+  return async ({ prompt, images, signal, layout }) => {
     const reply = await models.completeSimple(model, { messages: [{ role: 'user', timestamp: Date.now(), content: [
       ...images.flatMap(i => [{ type: 'text' as const, text: i.label }, { type: 'image' as const, data: i.picture.data, mimeType: i.picture.mimeType }]),
-      { type: 'text' as const, text: prompt }] }] }, { signal, maxTokens: 600 });
+      { type: 'text' as const, text: prompt }] }] }, { signal, maxTokens: layout ? 2400 : 600 });
     if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error('provider_error');
     const text = reply.content.filter(c => c.type === 'text').map(c => c.text ?? '').join('').trim();
     if (!text) throw new Error('empty_reply');

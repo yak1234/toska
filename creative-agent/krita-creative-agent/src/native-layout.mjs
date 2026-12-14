@@ -12,6 +12,38 @@ function paper(width,height) {
   return {width,height,data:Buffer.alloc(width*height*4,Buffer.from([239,236,228,255]))};
 }
 
+// Only opaque sources need a cutout. Scan the outline in normalized source coordinates
+// and soften its edge. Keep the original pixels and any artist-supplied alpha intact.
+function subjectImage(source,outline) {
+  const {width,height,data}=source;
+  if (Math.min(width,height)<24) return source;
+  for (let i=3;i<data.length;i+=4) if (data[i]<250) return source;
+  const masked=Buffer.from(data);
+  const feather=Math.max(1,Math.round(Math.min(width,height)*.018));
+  let area=0;
+  for (let y=0;y<height;y++) {
+    const hits=[], v=(y+.5)/height;
+    for(let i=0;i<outline.length;i++) {
+      const [x0,y0]=outline[i], [x1,y1]=outline[(i+1)%outline.length];
+      if((y0>v)!==(y1>v)) hits.push(width*(x0+(v-y0)*(x1-x0)/(y1-y0)));
+    }
+    hits.sort((a,b)=>a-b);
+    let edge=0;
+    for(let x=0;x<width;x++) {
+      while(edge<hits.length && hits[edge]<x+.5) edge++;
+      const blend=edge%2 ? Math.min(1,(x+.5-hits[edge-1])/feather,(hits[edge]-x-.5)/feather) : 0;
+      masked[(y*width+x)*4+3]=Math.round(255*blend);
+      area+=blend;
+    }
+  }
+  return area>=width*height*.002 ? {width,height,data:masked} : source;
+}
+
+function validSubject(points) {
+  return Array.isArray(points) && points.length>=3 && points.length<=64 &&
+    points.every(p=>Array.isArray(p) && p.length===2 && p.every(v=>Number.isFinite(v) && v>=0 && v<=1));
+}
+
 // Aspect-preserving cover for the ground, contain for subjects. Average source pixels before compositing alpha.
 function place(target,source,[x,y,w,h],cover=false) {
   const scale = (cover ? Math.max : Math.min)(w/source.width,h/source.height);
@@ -59,7 +91,7 @@ function defaultLayout(n,right) {
 }
 
 export async function layoutPair({sources,request,width,height,reader,signal,previous}) {
-  let layouts;
+  let layouts, subjects;
   if (reader) {
     const prompt = [
       'Plan two distinct compositions A and B for one coherent painting with shared light, depth and a clear focal point.',
@@ -67,13 +99,14 @@ export async function layoutPair({sources,request,width,height,reader,signal,pre
       'Canvas '+width+' by '+height+'. Return ONLY JSON {"A":[[1,0,0,1,1],[2,0.3,0.2,0.6,0.7]],"B":[...]}.',
       'Each row is [one-based source index,left,top,width,height] in fractions 0 to 1, back to front.',
       'Use EVERY source exactly once per layout. First is the full-bleed environment, other subjects fit their boxes preserving transparency and aspect. Do not hide any subject.',
+      'For foreground subjects from opaque images include a subjects object keyed by source number, e.g. "subjects":{"2":[[0.2,0.1],[0.7,0.15],[0.6,0.8],[0.3,0.85]]}. Trace the requested subject silhouette closely using 12–40 [x,y] points in ORIGINAL SOURCE fractions, excluding its old sky, ground and frame. Omit outlines for intentional rectangular artwork.',
       previous ? 'Revise these earlier placements: '+JSON.stringify(previous) : '',
     ].join('\n');
     try {
       const images = sources.map(({name,image},i)=>({label:'Source '+(i+1)+' '+name,picture:picture(image,384)}));
-      const {text} = await reader({prompt,images,signal});
-      const {A,B} = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/gi,''));
-      if ([A,B].every(p=>validLayout(p,sources.length)) && JSON.stringify(A)!==JSON.stringify(B)) layouts=[A,B];
+      const {text} = await reader({prompt,images,signal,layout:true});
+      const {A,B,subjects:outlines} = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/gi,''));
+      if ([A,B].every(p=>validLayout(p,sources.length)) && JSON.stringify(A)!==JSON.stringify(B)) { layouts=[A,B]; subjects=outlines; }
     } catch { signal.throwIfAborted(); } // Offline or malformed response: offer editable local placements.
   }
   signal.throwIfAborted();
@@ -82,9 +115,15 @@ export async function layoutPair({sources,request,width,height,reader,signal,pre
     const right = /\bright\b/i.test(request.split('\n').at(-1));
     layouts = [defaultLayout(sources.length,right),defaultLayout(sources.length,!right)];
   }
-  const options = layouts.map(layout=>{
+  const cutouts=new Map();
+  const options = layouts.map(rows=>{
+    const layout=rows.map((row,i)=>i && validSubject(subjects?.[row[0]]) ? [...row,subjects[row[0]]] : row);
     const image = paper(width,height);
-    layout.forEach(([id,x,y,w,h],i)=>place(image,sources[id-1].image,i ? [x*width,y*height,w*width,h*height] : [0,0,width,height],i===0));
+    layout.forEach(([id,x,y,w,h,outline],i)=>{
+      const source=sources[id-1].image;
+      if (outline && !cutouts.has(id)) cutouts.set(id,subjectImage(source,outline));
+      place(image,outline ? cutouts.get(id) : source,i ? [x*width,y*height,w*width,h*height] : [0,0,width,height],i===0);
+    });
     return {image,layout};
   });
   return {options,fallback};
