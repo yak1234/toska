@@ -6,7 +6,7 @@
   "type": "module",
   "description": "A macOS Krita creative assistant powered by Agent Pi",
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "start": "node src/main.mjs",
@@ -19,7 +19,10 @@
     "test:live": "node scripts/live-acceptance.mjs"
   },
   "dependencies": {
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
     "@langfuse/client": "5.13.1",
     "@langfuse/otel": "5.13.1",
     "@langfuse/tracing": "5.13.1",
