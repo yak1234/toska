@@ -2,14 +2,14 @@
 // One durable task per Toska model turn. Pi Coding Agent still owns the model
 // stream, extensions and tools within the turn. Never replay a partially run
 // stream, which can have written layers or spent an image allowance.
-import {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from './db.mjs';
 import {join} from 'node:path';
 import {existsSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {BACKGROUND_CONTEXT as context} from '@earendil-works/chord/context';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {Harness,createRegistry,defineExtension,defineTask,defineDoc} from '@earendil-works/pi-durable';
-import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
+
 
 const ledger=defineDoc({
  kind:'toska.turns',version:1,scope:'conversation',history:'latest',fork:'initial',
@@ -21,10 +21,13 @@ const keyFor=id=>createHash('sha256').update(id).digest('hex');
 async function withHarness(directory,body){
  // The SQLite connection lock is released by the OS on process death. A second
  // writer must never recover a task that a live process is still executing.
- const lock=new DatabaseSync(join(directory,'durable-writer.sqlite'));
+ // Chord statically imports node:sqlite. Load after db.mjs has initialized
+ // SQLite so the bundled Node 22 warning cannot enter the panel error channel.
+ const {openNodeSqliteStorage}=await import('@earendil-works/pi-durable/storage/sqlite/node');
+ const lock=openDatabase(join(directory,'durable-writer.sqlite'));
  let harness;
  try{
-  try {lock.exec('BEGIN IMMEDIATE');}
+  try {lock.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');}
   catch(error){if(error.errcode===5)throw Error('This conversation is already running.');throw error;}
   const registry=createRegistry();
   let invoke, failure, root;

@@ -49,3 +49,12 @@ test('a process killed inside a turn leaves a paused checkpoint and cannot repea
  await assert.rejects(runDurableTurn(opts,async()=>assert.fail()),/previously interrupted/);
  assert.equal(await runDurableTurn({...opts,requestId:'fresh'},async()=>{}),'completed');
 });
+
+test('loading durable storage leaves the companion error channel clean',async t=>{
+ const opts=await fixture(t);
+ const result=spawnSync(process.execPath,['--input-type=module','-e',
+  `const {runDurableTurn}=await import('${new URL('../src/durable-session.mjs',import.meta.url)}');
+   await runDurableTurn(${JSON.stringify(opts)},async()=>{});`],{encoding:'utf8',timeout:15000});
+ assert.equal(result.status,0,result.stderr);
+ assert.equal(result.stderr,'');
+});
