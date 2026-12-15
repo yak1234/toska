@@ -3801,6 +3801,16 @@ class CreativeAgentDocker(DockWidget):
             if self.uncertain_operations: self.set_recovery('Inspect result', lambda: self.send({'type': 'inspect_result'}))
             else: self.set_recovery()
             self.update_controls()
+        elif kind == 'interrupted_turn':
+            self.auto_approve.cancel()
+            task_id = event['task_id']
+            if event.get('inspect'):
+                self.set_recovery('Inspect canvas', lambda: self.send({'type': 'inspect_result'}))
+            else:
+                self.set_recovery('Resume', lambda: self.send({'type': 'resume_turn', 'task_id': task_id}))
+        elif kind == 'turn_resumed':
+            self.set_recovery()
+            self.update_controls()
         elif kind == 'inspected_result':
             self.inspected_uncertain = True
             canvas = event.get('canvas')

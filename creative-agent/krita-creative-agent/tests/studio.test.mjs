@@ -6009,7 +6009,7 @@ test('actual skill reads, a successful recipe and a visible move produce separat
  }finally{await h.close();}
 });
 
-test('a reference painting starts once and records five independently kept stages without manual Keep',{timeout:45000},async()=>{
+for(const engine of ['legacy','durable']) test(engine+' a reference painting starts once and records five independently kept stages without manual Keep',{timeout:45000},async()=>{
  const called=new Set();
  const h=await harness(()=>{
   const move=h.runtime.currentMove;
@@ -6019,6 +6019,7 @@ test('a reference painting starts once and records five independently kept stage
   return call('paint_batch',{summary:'Stage',actions:[{tool:'paint_pass',arguments:{...pass,name:'Stage '+move.number}}]});
  },async(op,_p,_s,id)=>op==='paint_pass'?paintResult(h,id):undefined);
  try{
+  h.runtime.config.conversation_runtime=engine;
   await singleGoalChat(h);await h.runtime.setMode('agent');
   await h.runtime.prompt('Paint this reference.');
   assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
@@ -6116,4 +6117,109 @@ test('a combined folder reference accepts a single five-stage plan',{timeout:300
   assert.equal(h.runtime.goal.approved_revision,null);
   assert.equal(h.runtime.goal.moves?.length??0,0);
  }finally{await h.close();await rm(root,{recursive:true,force:true});}
+});
+
+test('a local beard correction following the reference stays out of later lighting instructions', {timeout:30000},async()=>{
+ const h=await harness(()=>({content:'Done.'}));
+ try {
+  await singleGoalChat(h); await h.runtime.setMode('agent');
+  const original='Paint this in five stages with expressive brushwork.';
+  await h.runtime.prompt(original);
+  await stepCommand(h,'skip',0);
+  await h.runtime.prompt('',{start_plan:true});
+  const g=h.runtime.goal;
+  const correction='Layer warm beard strokes following the reference. Keep the shirt grey.';
+  await h.runtime.prompt(correction,{plan_step_key:h.runtime.planSteps.keyAt(2)});
+  assert.match(g.moves.at(-1).intent,/beard strokes/);
+  const lighting=h.runtime.folderMoveInstructions({step:3});
+  assert.match(lighting,/expressive brushwork/);
+  assert.doesNotMatch(lighting,/beard strokes/);
+ } finally {await h.close();}
+});
+
+test('durable chats retain their runtime on reopening and old chats stay legacy', {timeout:30000},async()=>{
+ const h=await harness(()=>({content:'Hello'}));
+ try{
+  await h.start('ask','First');
+  const old=h.runtime.study.id;
+  await h.runtime.end();
+  h.runtime.config.conversation_runtime='durable';
+  await h.runtime.resume(old);
+  assert.equal(h.runtime.durableTurn,undefined);
+  await h.runtime.end();
+  await h.start('ask','New');
+  const {id,directory}=h.runtime.study;
+  assert.ok((await readdir(directory)).includes('durable.sqlite'));
+  const n=h.requests.length;
+  await h.runtime.end();
+  h.runtime.config.conversation_runtime='legacy';
+  await h.runtime.resume(id);
+  assert.equal(h.requests.length,n);
+  assert.equal(h.runtime.study.conversation_runtime,'durable');
+  await h.runtime.prompt('An edit idea',{message_id:'edit-a'});
+  await h.runtime.prompt('An edit idea',{message_id:'edit-a'});
+  assert.equal(h.requests.length,n+1);
+ }finally{await h.close();}
+});
+
+test('interrupted durable chat requires explicit Resume after reopening',{timeout:30000},async()=>{
+ const h=await harness(()=>({content:'Hello'}));
+ try{
+  h.runtime.config.conversation_runtime='durable';
+  await h.start('ask','Plan a portrait');
+  const {id,directory}=h.runtime.study;
+  await h.runtime.end();
+  const {spawnSync}=await import('node:child_process');
+  const opts={directory,requestId:'simulated-interruption',phase:'ask'};
+  const child=spawnSync(process.execPath,['--input-type=module','-e',
+   `import {runDurableTurn} from '${new URL('../src/durable-session.mjs',import.meta.url)}';
+    await runDurableTurn(${JSON.stringify(opts)},async()=>process.kill(process.pid,'SIGKILL'));`],{timeout:15000});
+  assert.equal(child.signal,'SIGKILL');
+  const count=h.requests.length;
+  await h.runtime.resume(id);
+  const event=h.events.findLast(e=>e.type==='interrupted_turn');
+  assert.ok(event.task_id);
+  assert.equal(event.inspect,false);
+  await assert.rejects(h.runtime.prompt('Continue'),/Resume/);
+  await assert.rejects(h.runtime.resumeTurn('stale'),/current interrupted/);
+  await h.runtime.resumeTurn(event.task_id);
+  assert.equal(h.requests.length,count);
+  await h.runtime.prompt('Continue');
+  assert.equal(h.requests.length,count+1);
+ }finally{await h.close();}
+});
+
+test('durable painting recovery rechecks the inspected revision and never repeats native work',{timeout:30000},async()=>{
+ let revision='revision-0';
+ const h=await harness(()=>({content:'Ready'}),async op=>{
+  if(op==='observe' && revision!=='revision-0')return {revision,document_id:'doc'};
+ });
+ try{
+  h.runtime.config.conversation_runtime='durable';
+  await h.start('ask','A landscape');
+  const {id,directory}=h.runtime.study;
+  const path=join(directory,'painting.kra');
+  await writeFile(path,'saved');
+  h.runtime.study.painting_file=path;
+  await h.runtime.end();
+  const {spawnSync}=await import('node:child_process');
+  const opts={directory,requestId:'paint-1',phase:'agent',stage:'edges'};
+  const child=spawnSync(process.execPath,['--input-type=module','-e',
+   `import {runDurableTurn} from '${new URL('../src/durable-session.mjs',import.meta.url)}';
+    await runDurableTurn(${JSON.stringify(opts)},async checkpoint=>{
+     await checkpoint({operation:'paint_pass',operationId:'paint-1',confirmed:false});
+     process.kill(process.pid,'SIGKILL');
+    });`],{timeout:15000});
+  assert.equal(child.signal,'SIGKILL');
+  await h.runtime.resume(id);
+  const event=h.events.findLast(e=>e.type==='interrupted_turn');
+  assert.equal(event.inspect,true);
+  assert.equal(h.runtime.interruptedTurn.operationId,'paint-1');
+  await assert.rejects(h.runtime.resumeTurn(event.task_id),/Inspect/);
+  await h.runtime.inspectResult();
+  await h.runtime.reconcile();
+  revision='revision-1';
+  await assert.rejects(h.runtime.resumeTurn(event.task_id),/changed/);
+  assert.equal(h.calls.filter(c=>c.operation==='paint_pass').length,0);
+ }finally{await h.close();}
 });

@@ -45,7 +45,9 @@ export class DecisionClient implements DecisionMaker {
       () => this.request(request),
       result => ({ output: result.answers ?? { fallback: result.fallback },
         usageDetails: result.usage && { input: result.usage.input_tokens, output: result.usage.output_tokens },
-        costDetails: result.usage && { total: result.usage.cost }, metadata: { elapsed_ms: result.elapsed_ms },
+        costDetails: result.usage && { total: result.usage.cost }, metadata: { elapsed_ms: result.elapsed_ms,
+          ...(result.fallback ? {failure_kind:result.failure_kind ?? result.fallback} : {}),
+          ...(result.status ? {http_status:result.status} : {}) },
         ...(result.fallback ? { level: 'WARNING', statusMessage: result.fallback } : {}) }));
   }
   async request({ parts, questions, signal }: DecisionRequest): Promise<DecisionResult> {
@@ -67,10 +69,12 @@ export class DecisionClient implements DecisionMaker {
       const text = await response.text();
       combined.throwIfAborted();
       if (response.status === 502 && /refused to answer question/i.test(text)) return { fallback: 'refused', status: 502, elapsed_ms: elapsed() };
-      if (!response.ok) return { fallback: 'service_or_response_error', status: response.status, elapsed_ms: elapsed() };
-      const body = JSON.parse(text);
+      if (!response.ok) return { fallback: 'service_or_response_error', failure_kind:'http', status: response.status, elapsed_ms: elapsed() };
+      let body;
+      try { body = JSON.parse(text); }
+      catch { return {fallback:'service_or_response_error', failure_kind:'invalid_json', elapsed_ms:elapsed()}; }
       const answers = this.protocol.answers(body);
-      if (!answers) return { fallback: 'service_or_response_error', elapsed_ms: elapsed() };
+      if (!answers || Object.keys(questions).some(key=>!Object.hasOwn(answers,key))) return { fallback: 'service_or_response_error', failure_kind:'invalid_answers', elapsed_ms: elapsed() };
       if (Object.values(answers).some(answer => answer?.type === 'refusal')) return { fallback: 'refused', elapsed_ms: elapsed() };
       const usage = body.usage ?? {};
       return { answers, model: String(body.model ?? body.metadata?.model ?? this.model), elapsed_ms: elapsed(),
@@ -80,7 +84,7 @@ export class DecisionClient implements DecisionMaker {
       // The error's name and system code only (a message can echo the request): what failed, for the diagnostics.
       const cause = (error as { cause?: { code?: unknown } })?.cause?.code, name = (error as Error)?.name;
       const detail = [typeof name === 'string' ? name : '', typeof cause === 'string' ? cause : ''].filter(Boolean).join(' ').slice(0, 80);
-      return { fallback, elapsed_ms: elapsed(), ...(fallback === 'service_or_response_error' && detail ? { error: detail } : {}) };
+      return { fallback, elapsed_ms: elapsed(), ...(fallback === 'service_or_response_error' ? { failure_kind:'network', ...(detail ? {error:detail} : {}) } : {}) };
     } finally { clearTimeout(clock); }
   }
 }

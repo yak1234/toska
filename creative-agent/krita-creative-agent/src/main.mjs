@@ -33,7 +33,10 @@ try {
 async function handle(command) {
   try {
     if (shuttingDown) return;
+    if(runtime.interruptedTurn && !['resume_turn','context','inspect_result','reconcile','relink','stop','history','models','end','shutdown','diagnostic_ui','export_diagnostics'].includes(command.type))
+      throw Error('Select Resume or end the interrupted conversation first.');
     switch (command.type) {
+      case 'resume_turn': await runtime.resumeTurn(command.task_id); break;
       case 'start': await runtime.start(command); break;
       case 'resume': command.path ? await runtime.resumeFile(command.path) : await runtime.resume(command.id); break;
       case 'prompt': await runtime.prompt(command.text, command); break;
