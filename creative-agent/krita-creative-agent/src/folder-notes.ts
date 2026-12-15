@@ -13,7 +13,7 @@ import { basename, dirname, extname, join } from 'node:path';
 export type Step = { title: string; done_when: string; scope?: string; checks?: string[]; kind?: string; tool?: string; parts?: string[]; materials?: unknown[] };
 export type Brief = { title: string; objective: string; requirements: string[]; freedom: string[]; completion: string[]; steps: Step[] };
 /** The artist's marks on a step: skipped, met (by the Met button, or "good enough" while it painted), redone (count). */
-export type StepMark = { skipped?: boolean; met?: 'artist' | 'good_enough'; redone?: number };
+export type StepMark = { skipped?: boolean; met?: 'artist' | 'good_enough' | 'automatic'; redone?: number };
 export type StepMarks = Record<string, StepMark>;
 export type PlanStep = { title: string; file?: string; layer?: string; done: boolean; mark?: StepMark };
 /** painting: the painting its ticks and met marks belong to, from the intent block ("Painting:", "Painting file:" when it is
@@ -74,7 +74,7 @@ export function stepKeys(steps: readonly { title: string; scope?: string; file?:
 function markText(mark: StepMark | undefined): string {
   if (!mark) return '';
   const redone = Number.isInteger(mark.redone) && (mark.redone ?? 0) > 0 ? Math.min(mark.redone ?? 0, 999) : 0;
-  return (mark.skipped ? ' · skipped' : '') + (mark.met === 'artist' ? ' · met by the artist' : mark.met === 'good_enough' ? ' · good enough' : '')
+  return (mark.skipped ? ' · skipped' : '') + (mark.met === 'automatic' ? ' · completed automatically' : mark.met === 'artist' ? ' · met by the artist' : mark.met === 'good_enough' ? ' · good enough' : '')
     + (redone ? ` · redone ${redone} time${redone === 1 ? '' : 's'}` : '');
 }
 

@@ -255,7 +255,7 @@ export function planStepControls(host: PlanStepHost) {
 
   /** The step is met: its move kept first (when there is one), then marked and ticked; the next open step is painted
    * when the plan may go on, or the plan finishes. */
-  async function stepMet(goal: Goal, index: number, move: Move | undefined, source: 'artist' | 'good_enough', auto: boolean) {
+  async function stepMet(goal: Goal, index: number, move: Move | undefined, source: 'artist' | 'good_enough' | 'automatic', auto: boolean) {
     const keys = keysOf(goal), key = keys[index];
     if (move) await host.keepMove(move);
     mark(goal, key, m => ({ ...m, met: source }));
@@ -341,12 +341,12 @@ export function planStepControls(host: PlanStepHost) {
       return !!goal?.brief?.steps?.length && !!move && !move.guides_only && moveStep(move, keysOf(goal)) >= 0;
     },
     /** Met: the move kept, the step met by the artist, the next open step painted. The move card's Keep comes here. */
-    async met(move: Move): Promise<void> {
+    async met(move: Move, automatic = false): Promise<void> {
       const goal = goalOf(), { index } = checkReady(goal, move);
       const owed = host.metRefusal?.(move);
       if (owed) throw new Error(owed);
       working = true;
-      try { await stepMet(goal, index, move, 'artist', false); } finally { working = false; }
+      try { await stepMet(goal, index, move, automatic ? 'automatic' : 'artist', automatic); } finally { working = false; }
     },
     /** Redo: the move undone, then the redo counted and its lesson kept, then the same step painted again. The move
      * card's Undo comes here. */

@@ -179,13 +179,29 @@ const CHANGE_WORDS = new RegExp('\\b(?:warmer|cooler|colder|brighter|darker|ligh
   + '|(?:in the |in a |another )?style of|style|paint (?:the |a |an |its |their )?[\\w -]{0,30}?\\b(?:' + COLOURS + ')\\b)', 'i');
 const BACK_TO_REFERENCE = /\b(?:closer to|back to|like|as in|match(?:es|ing)?|follow(?:s|ing)?|faithful(?:ly)? to|true to|stick to|return to)\b[^.!?\n]{0,30}?\b(?:the )?(?:reference|goal|original)\b/i;
 
+// Brushwork by itself is routine painting. Only an explicit change in mark-making permits divergence.
+const EXPRESSIVE = /\b(?:(?:expressive|looser?|bold(?:er)?|painterly)\s+(?:brushwork|brush\s*strokes?|strokes?|marks?)|(?:brushwork|strokes?)\s+(?:more )?(?:expressive|looser|bolder|painterly))\b/i;
+// A request to work more loosely can change the review of marks without releasing the whole picture's likeness.
+const PAINTING_MANNER = /\b(?:re)?paint\b[^.!?,;\n]{0,40}?\b(?:expressively|loosely)\b/i;
+export function expressiveBrushwork(text: string, { explicitOnly = false } = {}): string | null {
+  if (BACK_TO_REFERENCE.test(text)) return null;
+  for (const clause of text.split(/[.!?;\n]|\bbut\b/i)) {
+    const match = clause.match(EXPRESSIVE) ?? (explicitOnly ? null : clause.match(PAINTING_MANNER));
+    if (!match) continue;
+    const prefix = clause.slice(0, match.index).replace(/\bnot in (?:one|a single) (?:pass|move)\b/gi, '');
+    if (/\b(?:avoid|no|never|not|don['’]t|without)\b/i.test(prefix) || /\b(?:reference|source|photo|original)['’]s\s*$/i.test(prefix)) continue;
+    return match[0];
+  }
+  return null;
+}
+
 /** The phrase of the artist's message that asks to depart from the reference, or null. */
 export function departureRequested(text: string): string | null {
   const said = String(text ?? '');
   const against = said.match(AGAINST_REFERENCE);
   if (against) return against[0];
   if (BACK_TO_REFERENCE.test(said)) return null;
-  return said.match(CHANGE_WORDS)?.[0] ?? null;
+  return expressiveBrushwork(said, { explicitOnly: true }) ?? said.match(CHANGE_WORDS)?.[0] ?? null;
 }
 
 /** The phrase of the artist's message that points back to the reference (ending a departure), or null. */

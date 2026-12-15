@@ -9,7 +9,7 @@ import type { ExtensionAPI, ToolResultEvent, ToolResultEventResult } from '@eare
 const LOOKS = 4;
 const STREAK = 4;
 export const MASS_SHARE = 0.12;
-const STROKE_TOOLS = ['paint_pass', 'paint_recipe'];
+const STROKE_TOOLS = ['paint_pass', 'paint_recipe', 'repaint_surface'];
 const MARK_TOOLS = ['paint_contours', 'painting_toolbox'];
 // Calls that read or prepare without acting: they neither count as a look nor reset the count.
 const READING_TOOLS = ['view_reference', 'sample_canvas_colors', 'list_brushes', 'krita_capabilities', 'painting_tool_help', 'read'];
@@ -36,7 +36,7 @@ export function plain({ tool, args }: Action): boolean {
 
 /** The canvas area a stroke pass spans: a recipe's region, or the box around a pass's stroke points. */
 export function area({ tool, args }: Action): number {
-  if (tool === 'paint_recipe' && Array.isArray(args.region)) return args.region[2] * args.region[3];
+  if ((tool === 'paint_recipe' || tool === 'repaint_surface') && Array.isArray(args.region)) return args.region[2] * args.region[3];
   const points: number[][] = (args.strokes ?? []).flatMap((s: any) => [s.start, ...(s.segments ?? []).flatMap((g: number[]) => [[g[0], g[1]], [g[2], g[3]], [g[4], g[5]]])]).filter(Array.isArray);
   if (!points.length) return 0;
   const xs = points.map(p => p[0]), ys = points.map(p => p[1]);

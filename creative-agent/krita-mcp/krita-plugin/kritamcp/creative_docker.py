@@ -1181,7 +1181,7 @@ class ChatTranscript(QScrollArea):
             item['layout'].insertWidget(1 + index + bool(item.get('receipt')) + bool(item.get('region_receipt')), button)
         item['reference_receipts'] = snapshots
 
-    def add_question(self, question, options, answer, image_path=None):
+    def add_question(self, question, options, answer, image_path=None, candidates=None, inspect=None):
         item = self.add_message('A quick question', question)
         item['card'].setObjectName('questionMessage')
         # A picture the question is about (a close-up's place drawn on the goal image), scaled to the card.
@@ -1189,6 +1189,14 @@ class ChatTranscript(QScrollArea):
         if not pixmap.isNull():
             picture = QLabel(); picture.setObjectName('questionImage')
             item['layout'].addWidget(picture); self.add_picture(picture, pixmap)
+        if candidates and inspect:
+            row = QHBoxLayout()
+            for letter, candidate in zip('AB', candidates):
+                button = QPushButton('Inspect ' + letter)
+                button.setObjectName('inspectCandidate')
+                button.clicked.connect(lambda _checked=False, name=letter, path=candidate['path']: inspect({'path': path, 'name': 'Preview ' + name}))
+                row.addWidget(button)
+            item['layout'].addLayout(row)
         choices = list(options)
         if not any(choice.casefold().strip(' .') == 'you decide' for choice in choices): choices.append('You decide')
         controls = []
@@ -1743,6 +1751,16 @@ class CreativeAgentDocker(DockWidget):
         folder_words = QVBoxLayout(); folder_words.setSpacing(3)
         self.folder_title = QLabel(''); self.folder_title.setObjectName('planSummary'); self.folder_title.setWordWrap(True)
         self.folder_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred); folder_words.addWidget(self.folder_title)
+        self.folder_mode = QComboBox()
+        self.folder_mode.setAccessibleName('Folder painting mode')
+        self.folder_mode.addItem('One combined composition', 'combined')
+        self.folder_mode.addItem('Separate paintings…', 'individual')
+        self.folder_mode.currentIndexChanged.connect(self.folder_mode_changed)
+        folder_words.addWidget(self.folder_mode)
+        self.folder_run = QPushButton('Choose paintings…')
+        self.folder_run.clicked.connect(self.choose_folder_paintings)
+        folder_words.addWidget(self.folder_run)
+        self.folder_run.hide()
         # Goal picker: which folder image is the goal (the companion's goal reference); the default is final_goal.png.
         goal_row = QHBoxLayout(); goal_row.setSpacing(6)
         goal_caption = self.folder_goal_caption = QLabel('Goal image:'); goal_caption.setObjectName('muted'); goal_row.addWidget(goal_caption)
@@ -1790,6 +1808,10 @@ class CreativeAgentDocker(DockWidget):
         plan_actions.addStretch()
         self.execute_button = QPushButton('Start painting'); self.execute_button.setObjectName('primaryAction')
         self.execute_button.clicked.connect(self.start_plan); plan_actions.addWidget(self.execute_button)
+        self.timeline_button = QPushButton('Timeline')
+        self.timeline_button.clicked.connect(self.show_stage_timeline)
+        plan_actions.addWidget(self.timeline_button)
+        self.timeline_button.hide()
         plan_layout.addLayout(plan_actions); plan_page.addWidget(self.plan_bar); plan_page.addStretch(1); self.plan_bar.hide()
         # Agent mode: the painted move, to keep, undo or refine (refining is just the next message).
         self.move_bar = QFrame(); self.move_bar.setObjectName('planBar')
@@ -2907,6 +2929,78 @@ class CreativeAgentDocker(DockWidget):
             self.send({'type': 'set_mode', 'mode': self.chat_mode})
         self.update_controls(); self.render_context()
 
+    def show_stage_timeline(self):
+        entries = [m for m in (self.goal or {}).get('moves') or [] if m.get('stage_history')]
+        if not entries: return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Painting timeline')
+        body = QVBoxLayout(dialog)
+        selector = QComboBox()
+        body.addWidget(selector)
+        pictures = QHBoxLayout()
+        body.addLayout(pictures)
+        views = []
+        for title in ('Before', 'After'):
+            column = QVBoxLayout()
+            pictures.addLayout(column)
+            column.addWidget(QLabel(title))
+            view = QLabel()
+            column.addWidget(view)
+            views.append(view)
+        details = QLabel()
+        details.setTextFormat(Qt.TextFormat.PlainText)
+        body.addWidget(details)
+        for move in entries:
+            selector.addItem('%s · %s · %s' % (move['number'], move['stage_history']['title'], move['status']))
+        def display(index):
+            stage = entries[index]['stage_history']
+            details.setText(', '.join(layer['name'] for layer in stage.get('layers', [])))
+            for view, key in zip(views, ('before_path', 'after_path')):
+                path = stage.get(key)
+                view.setText('Preview unavailable')
+                if not path or os.path.dirname(os.path.realpath(path)) != os.path.join(os.path.realpath(self.chat_directory), '.previews'): continue
+                image = QPixmap(path)
+                if not image.isNull():
+                    view.setPixmap(image.scaled(400, 460, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        selector.currentIndexChanged.connect(display)
+        selector.setCurrentIndex(len(entries) - 1)
+        display(selector.currentIndex())
+        dialog.exec()
+
+    def folder_mode_changed(self, *_):
+        self.folder_run.setVisible(self.folder_mode.currentData() == 'individual')
+
+    def choose_folder_paintings(self):
+        selected = self.model.currentData()
+        if self.busy or self.study_active or not selected:
+            self.status.setText('Select a painter and open the folder in a new chat first.')
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Paint separate references')
+        layout = QVBoxLayout(dialog)
+        explanation = QLabel('Each checked image gets a new canvas and chat. Completed paintings are skipped on resume.\n'
+                             '1. Underpainting   2. Shapes and edges   3. Material brushwork\n'
+                             '4. Lighting and atmosphere   5. Final review')
+        layout.addWidget(explanation)
+        choices = QListWidget()
+        layout.addWidget(choices)
+        for i in range(self.folder_goal_choice.count()):
+            item = QListWidgetItem(self.folder_goal_choice.itemData(i), choices)
+            item.setCheckState(Qt.CheckState.Unchecked)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Start painting')
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted: return
+        names = [choices.item(i).text() for i in range(choices.count()) if choices.item(i).checkState() == Qt.CheckState.Checked]
+        if not names:
+            self.status.setText('Choose at least one reference.')
+            return
+        self.send(dict(type='folder_paintings', root=self.folder_root, files=names,
+                       provider=selected['provider'], model=selected['id'],
+                       width=self.canvas_width.value(), height=self.canvas_height.value()))
+
     def open_project_folder(self):
         path = QFileDialog.getExistingDirectory(self, 'Open project folder', getattr(self, 'folder_root', '') or '')
         if path: self.send({'type': 'open_folder', 'path': path})
@@ -2924,6 +3018,8 @@ class CreativeAgentDocker(DockWidget):
         self.folder_title.setToolTip(self.text_tip([self.folder_root]) if self.folder_root else '')
         goal = index.get('goal')
         choices = index.get('goal_choices') or ([goal['name']] if goal else []) + [e['name'] for e in index.get('elements') or []] + [o['name'] for o in index.get('others') or []]
+        self.folder_mode.setCurrentIndex(0)
+        self.folder_mode.setEnabled(not self.study_active)
         self.folder_goal_choice.blockSignals(True); self.folder_goal_choice.clear()
         for name in choices: self.folder_goal_choice.addItem(name, name)
         self.folder_goal_choice.setCurrentIndex(self.folder_goal_choice.findData(goal['name']) if goal else -1)
@@ -3902,10 +3998,15 @@ class CreativeAgentDocker(DockWidget):
         elif kind == 'question':
             self.flush_stream(); self.reply_open = False
             if self.question_id != event['id']:
+                for button in self.question_controls: button.setEnabled(False)
                 self.question_id = event['id']
+                def inspect_candidate(canvas):
+                    self.auto_approve.cancel()
+                    self.preview_canvas(canvas)
                 # The painter asks for a selection (ask_for_selection): Select with Freehand, Use my selection, Paint everywhere.
                 self.question_controls = (self.paint_only.select_card(event) if event.get('select_area') else
-                                          self.transcript.add_question(event['question'], event.get('options', []), self.answer_question, event.get('image_path')))
+                                          self.transcript.add_question(event['question'], event.get('options', []), self.answer_question, event.get('image_path'),
+                                                                       (event.get('preview_pair') or {}).get('options'), inspect_candidate))
                 self.offer_recommended(event['id'], 'question', self.question_controls, event.get('recommended'), ready=lambda panel: not panel.busy)
             self.prompt.setPlaceholderText('Answer here, or choose an option above…')
         elif kind == 'review':
@@ -4111,6 +4212,9 @@ class CreativeAgentDocker(DockWidget):
         self.attach_paths(paths, 'construction-map' if role == 'map' else 'reference')
 
     def submit(self, _checked=False, force_start=False):
+        if not self.study_active and getattr(self, 'folder_mode', None) and self.folder_mode.isVisible() and self.folder_mode.currentData() == 'individual':
+            self.choose_folder_paintings()
+            return
         self.auto_approve.cancel()
         if getattr(self, 'move_bar', None) is not None: self.move_bar.hide(); self.current_move = None   # a message after a move refines it
         if not self.process or self.process.state() != QProcess.ProcessState.Running:
@@ -4577,6 +4681,7 @@ class CreativeAgentDocker(DockWidget):
         self.folder_button.setText('Locate file' if self.painting_target.get('missing') else 'Show file' if self.saved_path or canvas_file else 'Show folder')
         self.folder_button.setToolTip('Reveal the painting in Finder' if self.saved_path or canvas_file else 'Open your painting folder')
         can_start = bool(not self.painting_target.get('missing') and not self.uncertain_operations and self.goal and not self.goal.get('target_needs_review') and not self.goal.get('question') and self.goal.get('brief') and self.goal.get('status') in ('draft', 'ready', 'paused', 'limited', 'needs_input'))
+        self.timeline_button.setVisible(any(m.get('stage_history') for m in (self.goal or {}).get('moves') or []))
         self.execute_button.setVisible(can_start and not self.busy)
         self.execute_button.setEnabled(running and can_start and not self.busy and getattr(self, 'bridge_compatible', True))
         self.execute_button.setText('Resume' if self.goal and self.goal.get('status') == 'paused' else 'Start painting')

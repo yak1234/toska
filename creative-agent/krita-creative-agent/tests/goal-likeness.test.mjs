@@ -394,3 +394,16 @@ test('the move line says when a move was measured against its canvas reference, 
   assert.equal(likenessLine({ batches: 2, before: 9, after: 9.5, undone: 0, kept_worse: 1, against: 'reference' }),
     'Likeness to the canvas reference: ΔE 9.0 → 9.5 over 2 batches; 1 less like the reference kept (accents, an asked-for change or free colours)');
 });
+
+test('requested expressive strokes keep measured divergence available to the painter and the next review', async () => {
+  for (const text of ['Paint this in five stages, not in one move, with expressive brushwork.', 'Use expressive brushwork, preserve her face.', 'Paint with loose, expressive strokes.', 'Make the brushwork more expressive.', 'Use expressive brushwork without changing her face.']) {
+    const { calls, result } = setup({ departure: departureRequested(text), luna: 'guide' });
+    const response = await result();
+    assert.equal(calls.undo.length, 0, text);
+    assert.equal(calls.record[0].exempt, 'departure');
+    assert.ok(noteOf(response).whole.change > 0);
+    assert.ok(!response.details?.host_undone);
+  }
+  for (const text of ['Avoid expressive brushwork.', 'Do not paint more expressively.', 'Use the reference’s expressive brushwork.', 'Do not use loose strokes.', 'Match the reference brushwork.', 'Refine the brushwork.'])
+    assert.equal(departureRequested(text), null, text);
+});

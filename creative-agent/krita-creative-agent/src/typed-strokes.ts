@@ -66,6 +66,7 @@ export function typedMarks({ tool, args = {} }: StrokeCall): Marks | null {
       return { marks: shapes.length, widest: Math.max(0, ...shapes.map(thin)), broad: [] };
     }
     case 'stamp_material': return { marks: num(args.count) || STAMP_DEFAULT, widest: Math.max(0, ...list(args.size).map(num)), broad: [] };
+    case 'repaint_surface': return { marks: 0, widest: 0, broad: ['repaint_surface'] };
     case 'paint_recipe': return { marks: 0, widest: 0, broad: ['paint_recipe'] };
     case 'paint_batch': {
       const parts = list(args.actions).map(a => typedMarks({ tool: String(record(a).tool), args: record(record(a).arguments) })).filter((m): m is Marks => !!m);

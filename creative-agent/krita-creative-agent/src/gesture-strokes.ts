@@ -24,7 +24,10 @@ export type Rgba = { width: number; height: number; data: Uint8Array };
 /** Where an image sits on the canvas: its `source` crop (image pixels) drawn over `target` (canvas pixels). */
 export type Placement = { source: number[]; target: number[] };
 export type PressureShape = 'taper' | 'swell' | 'even';
-export type GestureStroke = { start: [number, number]; segments: number[][]; size: number; opacity: number; flow: number; color: string; pressure?: number[] };
+export type GestureStroke = { start: [number, number]; segments: number[][]; size: number; opacity: number; flow: number; color: string; pressure?: number[];
+  tilt?: [number, number][]; rotation?: number[]; speed?: number[]; time_ms?: number[] };
+/** Strengths are fractions, 0 (off) to 1. */
+export type GestureMaterial = { kind?: string; depletion?: number; dry_brush?: number; broken_color?: number; wet_pickup?: number };
 export type GestureRecipe = {
   region: number[]; palette: string[]; stroke_count: number; size: number[]; opacity: number[]; length?: number[];
   direction: string; angle?: number; irregularity: number; seed: number; flow?: number;
@@ -32,6 +35,9 @@ export type GestureRecipe = {
 };
 /** What the generator may read about the place: all optional, all in canvas pixels. */
 export type GestureContext = {
+  material?: GestureMaterial;
+  /** Actual canvas pixels only. The goal may supply form and colour but never wet paint. */
+  canvasColour?: (x: number, y: number) => [number, number, number] | null;
   /** The form's direction at a point as a unit vector, or null where the image has none (flat or confused). */
   flow?: (x: number, y: number) => [number, number] | null;
   /** A strong edge here: strokes stop before it. */
@@ -68,7 +74,7 @@ export const PRESSURE_SHAPES: readonly PressureShape[] = ['taper', 'swell', 'eve
 /** Does this recipe need the gesture generator (and not the rectangle one)? */
 export function gestureRecipe(recipe: { direction?: unknown; angle?: unknown; inside_shape?: unknown; colour_from?: unknown }, context?: GestureContext | null): boolean {
   return recipe.direction === 'follow_form' || typeof recipe.angle === 'number' || recipe.inside_shape !== undefined
-    || recipe.colour_from === 'form' || !!context?.inside;
+    || recipe.colour_from === 'form' || !!context?.inside || !!context?.material;
 }
 
 function mulberry(seed: number): () => number {
@@ -118,6 +124,80 @@ function resample(path: [number, number][], count: number): [number, number][] {
   return out;
 }
 const pathLength = (path: [number, number][]): number => path.slice(1).reduce((sum, p, i) => sum + Math.hypot(p[0] - path[i]![0], p[1] - path[i]![1]), 0);
+
+// Hand settings, independent of the preset. A fine hair flick moves faster and more upright
+// than a soft skin pass. A squared architectural mark rolls less than a leaf.
+const hands: Record<string, { pace: number; lean: number; roll: number }> = {
+  skin:         { pace: 0.7, lean: 36, roll: 10 },
+  hair:         { pace: 2.4, lean: 12, roll: 14 },
+  fabric:       { pace: 1.2, lean: 28, roll: 18 },
+  foliage:      { pace: 1.5, lean: 23, roll: 34 },
+  water:        { pace: 1.9, lean: 32, roll: 8 },
+  clouds:       { pace: 0.9, lean: 42, roll: 24 },
+  stone:        { pace: 0.8, lean: 40, roll: 20 },
+  metal:        { pace: 1.6, lean: 14, roll: 6 },
+  architecture: { pace: 1.0, lean: 20, roll: 3 },
+};
+const thousandths = (v: number) => Math.round(v * 1000) / 1000;
+
+function materialStroke(stroke: GestureStroke, path: [number, number][], recipe: GestureRecipe,
+  material: GestureMaterial, canvasColour: GestureContext['canvasColour'], index: number, previous?: string): GestureStroke {
+  // A separate stream keeps placement and subsequent marks fixed as the material changes.
+  const random = mulberry(recipe.seed ^ Math.imul(index + 1, 0x9e3779b9));
+  const { kind, depletion = 0, dry_brush: dry = 0, broken_color: broken = 0, wet_pickup: wet = 0 } = material;
+  const hand = hands[kind ?? ''] ?? hands.fabric!;
+  const pace = hand.pace * (0.8 + 0.4 * random()), roll = hand.roll * (random() < .5 ? -1 : 1);
+  const pressure: number[] = [], tilt: [number, number][] = [], rotation: number[] = [], speed: number[] = [], time_ms: number[] = [];
+  let load = 1, elapsed = 0;
+  for (let i = 0; i < path.length; i++) {
+    const [x, y] = path[i]!, [px, py] = path[i - 1] ?? path[i]!, [nx, ny] = path[i + 1] ?? path[i]!;
+    const span = Math.hypot(x - px, y - py);
+    // Lose pigment over several brush widths. Dry bristles intermittently release contact.
+    load *= Math.exp(-span / (5 * stroke.size));
+    const contact = 1 - dry * (i % 2 ? .45 + random() * .45 : random() * .2);
+    const press = (stroke.pressure?.[i] ?? 1) * (1 - depletion * (1 - load)) * contact;
+    pressure.push(thousandths(Math.max(.02, press)));
+    const t = i / (path.length - 1);
+    const tangent = Math.atan2(ny - py, nx - px);
+    const lean = hand.lean + 8 * press + 6 * dry;
+    tilt.push([thousandths(-lean * Math.sin(tangent)), thousandths(lean * Math.cos(tangent))]);
+    // A flat nib has a 180-degree axis. Follow the local turn without wrapping at ±180.
+    let axis = tangent * 180 / Math.PI + roll * (t - .5);
+    const prior = rotation[i - 1] ?? 0;
+    axis -= 180 * Math.round((axis - prior) / 180);
+    rotation.push(thousandths(Math.max(-180, Math.min(180, axis))));
+    // Faster at lift, slower under load. Krita speed is view px/ms divided by 30.
+    const velocity = pace * (1.1 + .25 * t - .5 * press);
+    speed.push(thousandths(velocity / 30));
+    if (i) elapsed += span / (15 * (speed[i - 1]! + speed[i]!));
+    time_ms.push(thousandths(Math.min(3600000, elapsed)));
+  }
+  const flow = Math.max(.01, thousandths(stroke.flow * (1 - .45 * depletion * (1 - load)) * (1 - .55 * dry)));
+  // Native curves have one colour. Pick up paint at touchdown, never from a goal image.
+  const pickup = wet > 0 ? canvasColour?.(...stroke.start) : null;
+  let color = stroke.color;
+  if (recipe.colour_from === 'form') {
+    const rgb = unhex(color);
+    const warmth = broken * (index % 2 ? 1 : -1) * (8 + random() * 16);
+    rgb[0] += warmth; rgb[2] -= warmth;
+    color = hex(rgb.map((v, i) => pickup ? v + (pickup[i]! - v) * wet * .45 : v));
+  } else {
+    // Stay on the artist's palette even when taking up paint or laying broken notes.
+    if (pickup && random() < wet) {
+      let best = Infinity;
+      for (const candidate of recipe.palette) {
+        const [r, g, b] = unhex(candidate);
+        const distance = Math.hypot(r - pickup[0], g - pickup[1], b - pickup[2]);
+        if (distance < best) { best = distance; color = candidate.toLowerCase(); }
+      }
+    }
+    if (broken && color === previous && random() < broken) {
+      const others = recipe.palette.filter(c => c.toLowerCase() !== previous);
+      color = others[Math.floor(random() * others.length)]?.toLowerCase() ?? color;
+    }
+  }
+  return { ...stroke, pressure, tilt, rotation, speed, time_ms, flow, color };
+}
 
 /** The strokes of a gesture recipe on `canvas`. Throws what the painter can act on; never returns an empty batch. */
 export function gestureStrokes(recipe: GestureRecipe, canvas: { width: number; height: number }, context: GestureContext = {}): GestureStroke[] {
@@ -228,8 +308,11 @@ export function gestureStrokes(recipe: GestureRecipe, canvas: { width: number; h
     const clamp = ([x, y]: [number, number]): [number, number] => [Math.max(-size, Math.min(canvas.width + size, x)), Math.max(-size, Math.min(canvas.height + size, y))];
     const round = (v: number) => Math.round(v * 100) / 100;
     const { start: from, segments } = curveThrough(path.map(clamp));
-    strokes.push({ start: [round(from[0]), round(from[1])], segments: segments.map(s => s.map(round)), size: round(size),
-      opacity: round(Math.max(0.01, between(recipe.opacity) * (0.6 + 0.4 * depth))), flow: recipe.flow ?? 1, color: hex(rgb), ...(pressure ? { pressure } : {}) });
+    const stroke: GestureStroke = { start: [round(from[0]), round(from[1])], segments: segments.map(s => s.map(round)), size: round(size),
+      opacity: round(Math.max(0.01, between(recipe.opacity) * (0.6 + 0.4 * depth))), flow: recipe.flow ?? 1, color: hex(rgb), ...(pressure ? { pressure } : {}) };
+    strokes.push(context.material
+      ? materialStroke(stroke, path, recipe, context.material, context.canvasColour, strokes.length, strokes.at(-1)?.color)
+      : stroke);
   }
   if (!strokes.length) throw new Error(context.inside ? 'No stroke fits inside that area: choose a larger area, shorter strokes or a smaller size.'
     : 'No stroke fits here: the region is all edges or too small for these strokes. Choose a broader region or shorter strokes.');

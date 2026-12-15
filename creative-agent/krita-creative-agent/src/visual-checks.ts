@@ -1,5 +1,6 @@
 // Image-based checks answered by Luna Decisions. Question texts are shared with
 // scripts/evaluate-visual-checks.py so the evaluation measures what ships.
+import {expressiveBrushwork} from './goal-likeness.ts';
 import {readFileSync} from 'node:fs';
 import type {Reading} from './blank-canvas.ts';
 import type {Answer, Answers, ChoiceQuestion, DecisionMaker, DecisionPart, DecisionUsage, FallbackReason, NoulQuestion, Questions, ScoreQuestion} from './decisions/types.ts';
@@ -15,7 +16,7 @@ export type VisualCheckQuestions = {
   established:{instructions:string; criteria:NoulQuestion['criteria']; threshold:number}};
  progress:{max_checks:number; instructions:string; scale:string[]};
  layer_need:{instructions:string; needs:Record<string,string>};
- move:{texture_over_forms:FailureType; feature:FailureType; any_feature:FailureType; reference_flaw:FailureType};
+ move:{identity_loss:FailureType; texture_over_forms:FailureType; feature:FailureType; any_feature:FailureType; reference_flaw:FailureType};
  new_ground:{instructions:string; tiles_note:string; readings:Record<string,string>;
   same_finish:{threshold:number; instructions:string; tiles_instructions:string; criteria:NoulQuestion['criteria']; calibration?:string}};
 };
@@ -120,15 +121,19 @@ export const MAX_FEATURES=4;
 export async function moveCheck({client,before,after,features,signal,facts,intent,preamble,reference}:
  {client:DecisionMaker; before:DecisionPart; after:DecisionPart; features:string[]; signal?:AbortSignal; facts?:string; intent?:string; preamble?:string; reference?:DecisionPart}):Promise<MoveCheckResult> {
  const move=QUESTIONS.move;
+ const expressive=!!expressiveBrushwork(intent ?? '');
  const names=[...new Set(features.map(f=>String(f).trim().slice(0,60)).filter(Boolean))].slice(0,MAX_FEATURES);
  const fill=(t:string,feature:string)=>t.replaceAll('{feature}',feature);
  const featureQuestion=(feature:string):NoulQuestion=>noul({instructions:fill(move.feature.instructions,feature),
   criteria:Object.fromEntries(Object.entries(move.feature.criteria ?? {}).map(([k,v])=>[k,fill(v,feature)])) as NoulQuestion['criteria']});
  const questions:Questions={...artifactQuestions(),texture_over_forms:noul(move.texture_over_forms),
+  ...(expressive ? {identity_loss:noul(move.identity_loss)} : {}),
   ...(names.length ? Object.fromEntries(names.map((name,i)=>['feature_'+i,featureQuestion(name)])) : {any_feature:noul(move.any_feature)}),
   ...(reference ? {reference_flaw:noul(move.reference_flaw)} : {})};
  const first=await client.decide({signal,purpose:'detect-move-failures',questions,
-  parts:[...intentParts(intent,preamble),...(facts ? [facts] : []),'BEFORE (canvas before this painting batch):',before,'AFTER (canvas after this painting batch):',after,...(reference ? ['REFERENCE (what the painting follows; its flaws are not to be copied):',reference] : [])]});
+  parts:[...intentParts(intent,preamble),
+   ...(expressive ? ['A requested difference in brushwork from the source alone is not damage. Check for independent damage, lost identity and covered protections.'] : []),
+   ...(facts ? [facts] : []),'BEFORE (canvas before this painting batch):',before,'AFTER (canvas after this painting batch):',after,...(reference ? ['REFERENCE (what the painting follows; its flaws are not to be copied):',reference] : [])]});
  if(first.fallback)return {fallback:first.fallback,elapsed_ms:first.elapsed_ms};
  const answered=artifactAnswers(first.answers);
  const texture=probability(first.answers?.texture_over_forms);
@@ -138,6 +143,8 @@ export async function moveCheck({client,before,after,features,signal,facts,inten
  const threshold=QUESTIONS.pass.threshold, settled=answered.established>=QUESTIONS.pass.established.threshold;
  const flagged:{id:string; finding:Omit<MoveFinding,'location'>}[]=artifactFindings(answered,threshold).map(({type,label,probability})=>({id:type,finding:{type,label,probability}}));
  if(texture>=threshold && settled)flagged.push({id:'texture_over_forms',finding:{type:'texture_over_forms',label:move.texture_over_forms.label,probability:texture}});
+ const identity=expressive ? probability(first.answers?.identity_loss) : null;
+ if(identity!==null && identity>=threshold)flagged.push({id:'identity_loss',finding:{type:'identity_loss',label:move.identity_loss.label,probability:identity}});
  const flaw=reference ? probability(first.answers?.reference_flaw) : null;
  if(flaw!==null && flaw>=threshold)flagged.push({id:'reference_flaw',finding:{type:'reference_flaw',label:move.reference_flaw.label,probability:flaw}});
  featureIds.forEach((id,i)=>{const p=featureP[i] as number; if(p>=threshold)flagged.push({id,finding:{type:'covered_feature',

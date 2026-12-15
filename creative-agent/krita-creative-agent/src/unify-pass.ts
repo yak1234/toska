@@ -77,7 +77,7 @@ function wholeTarget(target: unknown, canvas: UnifyCanvas, wholeLayers: Readonly
 function unifyAction(tool: string | undefined, args: Args, canvas: UnifyCanvas, wholeLayers: ReadonlySet<string>, index: number): UnifyAction | null {
   let rect: Rect | null = null, what = '';
   if (tool === 'paint_reference_surface') { rect = isRect(args.target) ? args.target : null; what = `paint_reference_surface "${args.name}"`; }
-  else if ((tool === 'paint_pass' || tool === 'paint_recipe') && (args.smudge_overlay || BLENDER.test(String(args.preset ?? '')))) {
+  else if ((tool === 'paint_pass' || tool === 'paint_recipe' || tool === 'repaint_surface') && (args.smudge_overlay || BLENDER.test(String(args.preset ?? '')))) {
     if (args.selection || args.inside_shape) return null;
     rect = isRect(args.region) ? args.region : strokeExtent(args.strokes); what = `smudge pass "${args.name}"`;
   } else if (tool === 'apply_filter' && SMOOTHING.test(String(args.filter ?? ''))) {

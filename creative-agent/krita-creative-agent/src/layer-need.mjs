@@ -39,7 +39,7 @@ export function paintedRole(call) {
     if (['add','screen','color_dodge','linear_dodge'].includes(blend)) return 'light';
     if (['overlay','soft_light'].includes(blend)) return 'texture';
     if (tool === 'colorize_flats' || ((tool === 'fill_region' || tool === 'create_layer') && (args.clip_base || !args.clip_to))) return 'flat';
-    if (['paint_pass','paint_recipe','paint_contours','painting_toolbox'].includes(tool)) return 'strokes';
+    if (['paint_pass','paint_recipe','repaint_surface','paint_contours','painting_toolbox'].includes(tool)) return 'strokes';
     return null;
   };
   return actions.map(role).find(Boolean) ?? null;

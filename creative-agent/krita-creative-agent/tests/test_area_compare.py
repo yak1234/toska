@@ -42,6 +42,27 @@ class MeasureTests(unittest.TestCase):
         goal = lambda r: self.goal[r[1]:r[1] + r[3], r[0]:r[0] + r[2]]
         return compare.measure(read, goal, rect, 6000, 4500, **extra)
 
+    def test_lighting_sign_is_goal_minus_canvas_and_independent_of_tile_size(self):
+        self.goal[:] = 110
+        canvas = self.goal.copy()
+        canvas[:, :150] = 80
+        canvas[:, 150:] = 115
+        for tile in (50, 1024):
+            cells = self.run_measure(canvas, [0, 0, 300, 200], cell=50, tile=tile, soft=True)['cells']
+            for cell in cells:
+                self.assertAlmostEqual(cell['light_delta'], 30 if cell['rect'][0] < 150 else -5)
+
+    def test_lost_edges_distinguish_blur_from_added_brush_texture(self):
+        rect = [0, 0, 300, 200]
+        canvas = blobby(self.goal)
+        blurred = self.run_measure(canvas, rect, cell=100, soft=True)
+        self.assertGreater(min(c['lost_edges'] for c in blurred['cells']), 1)
+        self.goal[:] = 110
+        extra = self.run_measure(windows(300, 200), rect, cell=100, soft=True)
+        self.assertGreater(extra['edges'], 1)
+        self.assertTrue(all(c['lost_edges'] == 0 for c in extra['cells']))
+        self.assertNotIn('lost_edges', self.run_measure(canvas, rect, cell=100)['cells'][0])
+
     def test_a_canvas_blurred_at_the_goals_detail_size_measures_far_the_goal_itself_zero(self):
         far = self.run_measure(blobby(self.goal), [0, 0, 300, 200])
         self.assertGreater(far['colour'], 2); self.assertGreater(far['edges'], 1)
@@ -112,6 +133,20 @@ class AreaOperationTests(finish_tests.SpikeScale, region_tests.RegionSetup, unit
         with open(path, 'wb') as stream:
             stream.write(data)
         self.spec = {'path': path, 'sha256': hashlib.sha256(data).hexdigest(), 'size': [600, 400], 'source': [0, 0, 600, 400], 'target': [0, 0, 600, 400]}
+
+    def test_plugin_releases_abandoned_or_measured_snapshots_without_writing(self):
+        def run(op, **params):
+            return region_tests.run(self.h, op, params)
+        revision = self.h._creative_revision(self.h.doc)
+        start = run('inspect_multiscale', expected_revision=revision)
+        self.assertEqual(start['status'], 'ok', start)
+        run('discard_multiscale', token=start['token'])
+        self.assertNotIn('_multiscale', self.h._creative_session)
+        start = run('inspect_multiscale', expected_revision=revision)
+        self.base.data[37, 65, 0] = 255
+        result = run('measure_change', expected_revision=self.h._creative_revision(self.h.doc), token=start['token'])
+        self.assertEqual(result['change']['bounds'], [65, 37, 1, 1])
+        self.assertNotIn('_multiscale', self.h._creative_session)
 
     def run_op(self, operation, **params):
         return region_tests.run(self.h, operation, dict({'goal': self.spec}, **params))

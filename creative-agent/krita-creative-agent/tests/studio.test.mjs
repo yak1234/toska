@@ -2277,6 +2277,7 @@ test('a continue move carries the request it continues: its title, the retry and
   await h.runtime.moveAction({action:'undo',move:2});
   const retry=h.requests.map(latestUserText).find(text=>/I undid move 2/.test(text));
   assert.match(retry,/I undid move 2 \(it worked on "Paint the whole city\."\)/);
+  assert.equal(h.runtime.goal.moves.at(-1).intent,"Paint the whole city.");
   assert.doesNotMatch(retry,/it kept\./i);
  } finally {await h.close();}
 });
@@ -2947,7 +2948,8 @@ test('the painter’s own observe still shows guides; a move with a guide: Keep 
   await h.runtime.setExecutionSettings({routing:'guide'}); await h.runtime.setMode('agent');
   await h.runtime.prompt('Paint the Kremlin towers.');
   const observes=h.calls.filter(c=>c.operation==='observe');
-  assert.ok(observes.length>=2 && observes.every(c=>!('guides' in c.params)),'the painter (and the move start) look with the guides showing');
+  assert.equal(observes.at(-1).params.guides,false,'the final visibility check sees the clean canvas');
+  assert.ok(observes.length>=3 && observes.slice(0,-1).every(c=>!('guides' in c.params)),'the painter (and the move start) look with the guides showing');
   const guide=h.calls.find(c=>c.operation==='draw_guide');
   assert.equal(guide.params.stage_id,'move-1','the guide belongs to the move: Undo of the move rejects it');
   assert.ok(guide.params.expected_revision);
@@ -4482,6 +4484,8 @@ test('Met keeps a finished step and goes on; Redo undoes it and retries with wha
   const retry=h.runtime.goal.moves[1];
   assert.equal(retry.step,0,'the retry paints the same step');
   assert.match(retry.request,/keep the sky darker/);
+  assert.match(retry.intent,/keep the sky darker/);
+  assert.doesNotMatch(retry.intent,/I undid/);
   await stepCommand(h,'met',0);
   assert.equal(h.runtime.goal.moves[1].status,'kept');
   // layer-plan goals 1 and 4: Met merges the move whole into one layer named after its step; the underpainting is locked.
@@ -5581,6 +5585,174 @@ test('painting_tool_help with the real tools: small answers while planning; an i
  } finally {await h.close();}
 });
 
+async function layoutChat(h) {
+ const { encodeRgba } = await import('../src/shapes/png.ts');
+ await h.start('ask','Hello');
+ const refs = [];
+ for (const [name, color] of [['sky', [20,40,70,255]], ['leaf',[90,160,40,210]]]) {
+  const path = join(h.output,name+'.png');
+  await writeFile(path,encodeRgba({width:2,height:2,data:Buffer.from(Array(4).fill(color).flat())}));
+  refs.push({path,name});
+ }
+ await h.runtime.addReferences(refs);
+ await h.runtime.setMode('agent');
+}
+
+test('composition preview pair: revise without painting, select an immutable target, then approve the plan separately', async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  await layoutChat(h);
+  const ids=h.runtime.study.references.map(r=>r.id);
+  await h.runtime.prompt('Compose these into a single painting');
+  const first=h.runtime.goal.question;
+  assert.ok(first?.image_path && (await readFile(first.image_path)).length);
+  assert.deepEqual(first.options.slice(0,2),['Use A','Use B']);
+  assert.ok(!first.options.includes('Refine with Codex'));
+  assert.equal(h.runtime.study.references.length,2);
+  await h.runtime.prompt('Move the leaf to the left');
+  const next=h.runtime.goal.question;
+  assert.notEqual(first.image_path,next.image_path);
+  await h.runtime.prompt('Use B');
+  const g=h.runtime.goal, ref=h.runtime.study.references[0];
+  assert.deepEqual(g.composition.source_ids,ids);
+  assert.equal(g.composition.reference_id,ref.id);
+  assert.equal(g.composition.choice,'B');
+  assert.match(g.single_plan.request,/leaf to the left/);
+  assert.equal(g.brief.steps.length,5);
+  assert.equal(g.approved_revision,null);
+  assert.ok(!h.calls.some(c=>['paint_pass','begin'].includes(c.operation)));
+ } finally {await h.close();}
+});
+
+test('composition preview pair: a changed canvas invalidates acceptance',async()=>{
+ let changed=false;
+ const h=await harness(()=>({content:'Hello.'}),op=>changed && op==='context'?{document_id:'doc',active_document_id:'doc',revision:'revision-2',width:768,height:1024}:undefined);
+ try {
+  await layoutChat(h);
+  await h.runtime.prompt('Combine these assets into one painting');
+  assert.ok(h.runtime.goal.question);
+  changed=true;
+  await h.runtime.prompt('Use A');
+  assert.ok(!h.runtime.goal.composition);
+  assert.equal(h.runtime.study.references.length,2);
+  assert.ok(!h.calls.some(c=>c.operation==='begin'));
+ } finally {await h.close();}
+});
+
+test('composition preview pair: a project without a goal uses its elements and vision reader, never altering the project', async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ const root=await projectFolder(['01-forest','02-stag']);
+ try {
+  await rm(join(root,'final_goal.png')); await rm(join(root,'finished_review.png'));
+  const original=await folderSnapshot(root);
+  await h.start('ask','Hello');
+  await h.runtime.openFolder({path:root});
+  await h.runtime.setMode('agent');
+  let seen;
+  h.runtime.studyReader=async({images})=>{
+   seen=images;
+   return {text:JSON.stringify({A:[[1,0,0,1,1],[2,.4,.2,.6,.6]],B:[[2,0,0,1,1],[1,0,.1,.5,.6]]})};
+  };
+  await h.runtime.prompt('Paint the project');
+  assert.equal(seen?.length,2);
+  assert.equal(h.runtime.goal.question.preview_pair.fallback,false);
+  await h.runtime.prompt('Use A');
+  assert.equal(h.runtime.goal.composition.layout[1][1],.4);
+  assert.equal(h.runtime.goal.composition.source_ids.length,2);
+  assert.equal(await folderSnapshot(root),original);
+ } finally {await h.close(); await rm(root,{recursive:true,force:true});}
+});
+
+test('composition preview pair: guide can recommend one allowance-limited Codex edit and the artist can discard it',async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  await layoutChat(h);
+  await h.runtime.setLimits({minutes:0,passes:0,ai_images:1});
+  h.runtime.lunaClient=fakeLuna(req=>req.purpose==='preview-pair'?{answers:{candidate:{type:'choice',choice:'neither',confidence:.94}}}:{fallback:'service_or_response_error'});
+  await h.runtime.setExecutionSettings({routing:'guide'});
+  h.runtime.codexKey=async()=>['test',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture'}})).toString('base64url'),'test'].join('.');
+  let edits=0;
+  h.runtime.imageFetch=async(_url,{body})=>{
+   edits++;
+   assert.equal(JSON.parse(body).input[0].content[1].type,'input_image');
+   return new Response('data: '+JSON.stringify({type:'response.output_item.done',item:{type:'image_generation_call',result:png.toString('base64')}}));
+  };
+  await h.runtime.prompt('Compose these together');
+  assert.equal(h.runtime.goal.question.recommended,'Refine with Codex');
+  assert.equal(edits,0);
+  await h.runtime.prompt('Refine with Codex');
+  assert.equal(edits,1);
+  assert.equal(h.runtime.goal.ai_images_used,1);
+  assert.equal(h.runtime.goal.question.recommended,null);
+  assert.ok(!h.runtime.goal.question.options.includes('Refine with Codex'));
+  await h.runtime.prompt('Discard');
+  assert.equal(h.runtime.goal.question,null);
+  assert.equal(h.runtime.study.references.length,2);
+  assert.equal(h.runtime.goal.ai_images_used,1);
+ } finally {await h.close();}
+});
+
+test('lighting preview pair: dramatic lighting asks first and commits only the displayed choice',async()=>{
+ const h=await harness(()=>({content:'Hello.'}),(operation,params)=>{
+  if(operation==='relight_preview'){
+   const image_path=join(h.runtime.study.directory,'view.png');
+   return {revision:'revision-0',image_path,before_path:image_path};
+  }
+ });
+ try {
+  await h.start('ask','Hello');
+  await h.runtime.setMode('agent');
+  Object.assign(h.runtime.study,{bound:true,target_document_id:'doc'});
+  await h.runtime.prompt('Give it dramatic lighting');
+  const options=h.calls.filter(c=>c.operation==='relight_preview');
+  assert.equal(options.length,2);
+  assert.ok(!h.calls.some(c=>c.operation==='relight'));
+  await h.runtime.prompt('Use B');
+  const commits=h.calls.filter(c=>c.operation==='relight');
+  assert.equal(commits.length,1);
+  assert.equal(commits[0].params.amount,options[1].params.amount);
+  assert.equal(h.runtime.goal.moves.at(-1).status,'ready');
+ } finally {await h.close();}
+});
+
+test('composition preview pair: Auto-approve can use the painter to compare both layouts when Luna is off',async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  await layoutChat(h);
+  await h.runtime.setExecutionSettings({routing:'off',auto_approve:0});
+  const reads=[];
+  h.runtime.studyReader=async({images,prompt})=>{
+   reads.push(images.map(i=>i.label));
+   return {text:reads.length===1?'invalid response':'B'};
+  };
+  await h.runtime.prompt('Compose these together');
+  assert.equal(h.runtime.goal.question.recommended,'Use B');
+  assert.equal(reads.length,2);
+  assert.deepEqual(reads.at(-1),['A','B']);
+  await h.runtime.prompt('You decide');
+  assert.equal(h.runtime.goal.composition.choice,'B');
+ } finally {await h.close();}
+});
+
+test('composition preview pair: Codex failure returns to the native previews without an automatic retry',async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  await layoutChat(h);
+  await h.runtime.setLimits({minutes:0,passes:0,ai_images:1});
+  h.runtime.codexKey=async()=>null;
+  await h.runtime.prompt('Compose these together');
+  const pair=h.runtime.goal.question;
+  await h.runtime.prompt('Refine with Codex');
+  const retry=h.runtime.goal.question;
+  assert.equal(retry.image_path,pair.image_path);
+  assert.notEqual(retry.id,pair.id);
+  assert.equal(retry.recommended,null);
+  assert.equal(h.runtime.goal.ai_images_used,0);
+  await h.runtime.prompt('Use A');
+  assert.equal(h.runtime.goal.composition.choice,'A');
+ } finally {await h.close();}
+});
+
 // Plans for a single goal image (openspec single-image-plans, the artist 2026-10-25: "Should plans work differently for
 // single"; "Should Luna decide if it's a thing request or multipart request" -> "Yes").
 const DOSTOEVSKY_REQUEST='Paint this scene from the goal image: an underpainting, the finish, then refine it to the goal. Then add to it: falling snow over the whole scene, and fresh snow settled on the shoulders, hats, the posts and the rooftops';
@@ -5682,4 +5854,266 @@ test('Start painting approves a single-image plan and paints its first step; a m
   assert.equal(planning,1,'a plan in progress: the message is a correction, not a new plan');
   assert.equal(h.runtime.goal.brief.steps.length,5);
  } finally {await h.close();}
+});
+
+test('five-stage painting waits for approval and keeps each later pass on existing paint',{timeout:30000},async()=>{
+ const painter=[];
+ const h=await harness(req=>{painter.push(latestUserText(req)); return {content:'Done.'};});
+ try {
+  await singleGoalChat(h); await h.runtime.setMode('agent');
+  const first=painter.length;
+  await h.runtime.prompt('Paint this in five stages with expressive brushwork.');
+  const g=h.runtime.goal;
+  assert.deepEqual(g.brief?.steps.map(s=>s.title),['Underpainting from the goal image','Shapes and edges','Material brushwork','Lighting and atmosphere','Final review']);
+  assert.equal(g.approved_revision,null);
+  assert.equal(painter.length,first);
+  const ids=g.brief.steps.map(s=>s.id);
+  assert.equal(new Set(ids).size,5);
+  await h.runtime.prompt('Make the lighting warmer.');
+  assert.deepEqual(g.single_plan.study_steps,ids);
+  assert.deepEqual(g.brief.steps.map(s=>s.id),ids);
+  assert.match(g.brief.objective,/lighting warmer/);
+  assert.equal(g.approved_revision,null);
+  assert.ok(!h.calls.some(c=>['paint_pass','begin'].includes(c.operation)));
+  await h.runtime.prompt('',{start_plan:true});
+  assert.equal(g.approved_revision,g.revision);
+  assert.match(painter.at(-1),/paint_from_reference/);
+  for(let i=1;i<5;i++) {
+   const note=h.runtime.folderMoveInstructions({step:i});
+   assert.match(note,/expressive brushwork/);
+   assert.match(note,/existing paint/);
+   assert.doesNotMatch(note,/paint_from_reference/);
+   assert.ok(note.includes(g.brief.steps[i].done_when));
+  }
+ } finally {await h.close();}
+});
+
+test('five-stage painting advances on Keep, preserves intent and offers transfer only for the ground',{timeout:60000},async()=>{
+ const turns=new Set(), offered=[], prompts=[];
+ const request='Paint this reference in five stages with expressive brushwork.';
+ const h=await harness(req=>{
+  const move=h.runtime.currentMove;
+  if(!move || move.finished) return {content:'Done.'};
+  if(turns.has(move.number)) return call('finish_move',{summary:'Painted'});
+  turns.add(move.number);
+  prompts.push(latestUserText(req));
+  offered.push(req.tools.map(t=>t.function.name));
+  return call('paint_batch',{summary:'Step',actions:[{tool:'paint_pass',arguments:{...pass,name:'Step '+move.number}}]});
+ },async(op,_params,_study,id)=>op==='paint_pass' ? paintResult(h,id) :
+   op==='refine_map' ? {status:'ok',cells:[{rect:[128,256,128,128],score:12,edges:6,lost_edges:4,light_delta:-8,soft:0.1}]} : undefined);
+ try {
+  await singleGoalChat(h); await h.runtime.setMode('agent');
+  await h.runtime.prompt(request);
+  h.runtime.finishGoal=async()=>({underpainted:true,goal:{reference:{...h.runtime.study.references[0],width:768,height:1024},source:[0,0,768,1024],target:[0,0,768,1024]}});
+  await h.runtime.prompt('',{start_plan:true,run_stages:false});
+  for(let i=0;i<5;i++) {
+   const move=h.runtime.goal.moves.at(-1);
+   assert.deepEqual([move.step,move.status,move.intent],[i,'ready',request]);
+   assert.equal(offered[i].includes('paint_from_reference'),i===0);
+   assert.equal(offered[i].includes('ask_for_selection'),false);
+   assert.equal(offered[i].includes('make_asset'),false);
+   const skill=['reference-transfer','study-edges','study-brushwork','study-lighting','study-finish'][i];
+   assert.deepEqual(move.skill_execution.injected,[skill]);
+   assert.deepEqual(move.skill_execution.opened,[]);
+   assert.equal(prompts[i].split('<skill name="'+skill+'"').length,2);
+   if(i>0) {
+    assert.deepEqual(move.study_inspection.regions[0].rect,[128,256,128,128]);
+    assert.match(prompts[i],/128,256,128,128/);
+    if(i===1 || i===4) {
+     assert.ok(offered[i].includes('refine_to_goal'));
+     assert.match(prompts[i],/lost_edges/);
+    }
+   } else assert.equal(move.study_inspection,undefined);
+   if(i===2) {
+    assert.ok(offered[i].includes('paint_recipe'));
+    assert.match(prompts[i],/Prefer paint_recipe/);
+   }
+   await h.runtime.moveAction({action:'keep',move:move.number});
+  }
+  assert.deepEqual(planStepsShown(h),Array(5).fill('met'));
+  assert.equal(h.runtime.goal.moves.length,5);
+ } finally {await h.close();}
+});
+
+test('five-stage painting retains intent when skipping the ground and honors a later return to fidelity',{timeout:30000},async()=>{
+ const h=await harness(()=>({content:'Done.'}));
+ try {
+  await singleGoalChat(h); await h.runtime.setMode('agent');
+  await h.runtime.prompt('Paint this in five stages with expressive brushwork.');
+  await stepCommand(h,'skip',0);
+  await h.runtime.prompt('',{start_plan:true});
+  const g=h.runtime.goal;
+  assert.equal(g.moves.at(-1).step,1);
+  assert.match(g.moves.at(-1).departure,/expressive brushwork/);
+  await h.runtime.prompt('Match the reference again.');
+  assert.match(h.runtime.folderMoveInstructions({step:2}),/Match the reference again/);
+  assert.doesNotMatch(h.runtime.folderMoveInstructions({step:2}),/expressive brushwork/);
+ } finally {await h.close();}
+});
+
+test('a broad surface gets procedural guidance and Luna can flag a faint result without undoing it',{timeout:30000},async()=>{
+ let prompt;
+ const h=await harness(req=>{
+  if(!h.runtime.currentMove) return {content:'Hello'};
+  if(!prompt){prompt=latestUserText(req);return call('paint_pass',pass);}
+  return call('finish_move',{summary:'Finished'});
+ },async(op,_p,_s,id)=>op==='paint_pass'?paintResult(h,id):undefined);
+ try {
+  await h.start('ask','Hello');
+  h.runtime.lunaClient=fakeLuna(r=>r.purpose==='painting-completion'?{answers:{visible:{type:'noul',noul:.08}}}:{fallback:'refused'});
+  await h.runtime.setExecutionSettings({routing:'guide'});
+  await h.runtime.setMode('agent');
+  await h.runtime.prompt('Reinterpret the entire painting as a pointillist painting. Use distinct dots of contrasting color.');
+  const move=h.runtime.goal.moves.at(-1);
+  assert.match(prompt,/share one stroke budget across all colors/);
+  assert.match(prompt,/Prefer paint_recipe/);
+  assert.equal(move.completion.status,'insufficient');
+  assert.match(move.needs_artist,/visible/);
+  assert.equal(move.status,'ready');
+  const event=h.runtime.tracing.recorded.observations.find(o=>o.name==='skill-execution');
+  assert.equal(event.trace.sessionId,h.runtime.study.id);
+  assert.equal(event.attributes.output.completion.status,'insufficient');
+  assert.deepEqual(event.attributes.output.visually_verified,[]);
+  assert.ok(!JSON.stringify(event.attributes).includes(h.output));
+ } finally {await h.close();}
+});
+
+test('actual skill reads, a successful recipe and a visible move produce separate execution evidence',{timeout:30000},async()=>{
+ let n=0,painted=false;
+ const h=await harness(()=>{
+  if(!h.runtime.currentMove)return {content:'Hello'};
+  if(++n===1)return call('read',{path:'repaint-area/SKILL.md'});
+  if(n===2)return call('paint_recipe',{name:'Broken wash',preset:'Test brush',region:[40,50,600,450],
+    palette:['#ef8d76','#ee8973'],stroke_count:120,size:[20,45],opacity:[.15,.3],direction:'horizontal',irregularity:.8,seed:42});
+  return call('finish_move',{summary:'Visible'});
+ },async(op,_p,_s,id)=>{
+  if(op==='paint_pass')painted=true;
+  if(painted && (op==='observe'||op==='paint_pass')){
+   const result=await paintResult(h,id);
+   await writeFile(result.image_path,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+   return result;
+  }
+ });
+ try {
+  await h.start('ask','Hello');
+  h.runtime.lunaClient=fakeLuna(r=>r.purpose==='painting-completion'?{answers:{visible:{type:'noul',noul:.92},technique:{type:'noul',noul:.94}}}:{fallback:'refused'});
+  await h.runtime.setExecutionSettings({routing:'evaluate'});
+  await h.runtime.setMode('agent');
+  await h.runtime.prompt('Give the entire canvas broader brushwork.');
+  const move=h.runtime.goal.moves.at(-1);
+  assert.deepEqual(move.skill_execution.opened,['repaint-area']);
+  assert.deepEqual(move.skill_execution.applied,['repaint-area']);
+  assert.deepEqual(move.skill_execution.evidence,[{skill:'repaint-area',tool:'paint_recipe'}]);
+  assert.deepEqual(move.skill_execution.visually_verified,['repaint-area']);
+  assert.equal(move.needs_artist,undefined);
+ }finally{await h.close();}
+});
+
+test('a reference painting starts once and records five independently kept stages without manual Keep',{timeout:45000},async()=>{
+ const called=new Set();
+ const h=await harness(()=>{
+  const move=h.runtime.currentMove;
+  if(!move)return {content:'Hello'};
+  if(called.has(move.number))return call('finish_move',{summary:'Stage complete'});
+  called.add(move.number);
+  return call('paint_batch',{summary:'Stage',actions:[{tool:'paint_pass',arguments:{...pass,name:'Stage '+move.number}}]});
+ },async(op,_p,_s,id)=>op==='paint_pass'?paintResult(h,id):undefined);
+ try{
+  await singleGoalChat(h);await h.runtime.setMode('agent');
+  await h.runtime.prompt('Paint this reference.');
+  assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
+  assert.equal(called.size,0);
+  h.runtime.lunaMode=()=>"guide";
+  h.runtime.checkPaintingCompletion=async()=>({status:'visible'});
+  await h.runtime.prompt('',{start_plan:true});
+  const g=h.runtime.goal;
+  assert.equal(g.status,'complete');
+  assert.equal(called.size,5);
+  assert.ok(g.moves.every(m=>m.status==='kept' && m.stage_history?.after_path && m.stage_history?.before_path));
+  assert.equal(g.moves.filter(m=>m.automatic_stage).length,5);
+  assert.equal(new Set(g.moves.map(m=>m.stage_history.step_id)).size,5);
+  assert.equal(h.calls.filter(c=>c.operation==='merge_passes').length,5);
+  const id=h.runtime.study.id;
+  await h.runtime.end();
+  const restored=await h.runtime.store.load(id);
+  for(const move of restored.goal.moves)assert.ok((await readFile(move.stage_history.after_path)).length);
+ }finally{await h.close();}
+});
+
+test('an invisible stage pauses the approved plan before the next move',{timeout:45000},async()=>{
+ const called=new Set();
+ const h=await harness(()=>{
+  const move=h.runtime.currentMove;
+  if(!move)return {content:'Hello'};
+  if(called.has(move.number))return call('finish_move',{summary:'Stage complete'});
+  called.add(move.number);
+  return call('paint_batch',{summary:'Stage',actions:[{tool:'paint_pass',arguments:{...pass,name:'Stage '+move.number}}]});
+ },async(op,_p,_s,id)=>op==='paint_pass'?paintResult(h,id):undefined);
+ try{
+  await singleGoalChat(h);await h.runtime.setMode('agent');
+  await h.runtime.prompt('Paint this reference.');
+  assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
+  assert.equal(called.size,0);
+  h.runtime.lunaMode=()=>"guide";
+  h.runtime.checkPaintingCompletion=async()=>({status:'insufficient'});
+  await h.runtime.prompt('',{start_plan:true});
+  const g=h.runtime.goal;
+  assert.equal(called.size,1);
+  assert.ok(g.moves[0].needs_artist);
+  assert.equal(g.moves[0].status,'ready');
+  assert.equal(h.calls.filter(c=>c.operation==='merge_passes').length,0);
+ }finally{await h.close();}
+});
+
+test('native close-ups reach painter and Luna, stale baselines never earn completion', {timeout:30000}, async()=>{
+ let prompt,review,painted=false;
+ const rect=[0,0,512,512], before=png.toString('base64'), after='bmV3';
+ const change={changed_pixels:1,significant_pixels:1,target_pixels:768*1024,outside_pixels:0,coverage:1/(768*1024),bounds:[40,50,1,1]};
+ const h=await harness(req=>{
+  if(!h.runtime.currentMove)return {content:'Hello'};
+  if(!prompt){prompt=latestUserText(req);return call('paint_pass',pass);}
+  return call('finish_move',{summary:'Finished'});
+ },async(op,p,_s,id)=>{
+  if(op==='observe' && h.runtime.study)return {...await paintResult(h,painted?'after':'before'),multiscale:true,
+   focal_features:[{name:'Eye',kind:'region',bounds:[40,50,10,10]}]};
+  if(op==='inspect_multiscale' && p.expected_revision==='r-before' && p.regions[0][0]===40)return {status:'ok',token:'private-id',tiles:[{rect,png:before}]};
+  if(op==='paint_pass'){painted=true;return paintResult(h,id);}
+  if(op==='measure_change' && p.expected_revision==='r-after')return p.token==='private-id'?{status:'ok',change,pairs:[{rect,before,after}]}:{status:'stale'};
+ });
+ try {
+  await h.start('ask','Hello');
+  h.runtime.lunaClient=fakeLuna(r=>{
+   if(r.purpose!=='painting-completion')return {fallback:'refused'};
+   review=r;return {answers:{visible:{type:'noul',noul:.95}}};
+  });
+  await h.runtime.setExecutionSettings({routing:'evaluate'});
+  await h.runtime.setMode('agent');
+  await h.runtime.prompt('Give the eye a small highlight.');
+  const move=h.runtime.goal.moves.at(-1);
+  assert.match(prompt,/0,0,512,512/);
+  assert.equal(move.completion.status,'visible');
+  assert.deepEqual(move.completion.change,change);
+  assert.equal(review.parts.filter(x=>x?.data).length,4);
+  assert.doesNotMatch(JSON.stringify(move),/private-id|bmV3/);
+  review=null;
+  const stale=await h.runtime.checkPaintingCompletion(move,{data:before},undefined,{token:'expired',width:768,height:1024});
+  assert.equal(stale.status,'unknown');
+  assert.equal(review,null);
+ }finally{await h.close();}
+});
+
+test('a combined folder reference accepts a single five-stage plan',{timeout:30000},async()=>{
+ const root=await projectFolder(['01-sky']);
+ const h=await harness(()=>({content:'Ready.'}));
+ try{
+  await h.runtime.openFolder({path:root});
+  await h.start('agent','Paint this scene in five stages using the project folder.');
+  assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
+  assert.equal(h.runtime.goal.folder_plan_root,h.runtime.study.folder.root);
+  await h.runtime.prompt('Keep the snow cool.');
+  assert.equal(h.runtime.goal.single_plan?.study_steps?.length,5);
+  assert.match(h.runtime.goal.brief.objective,/snow cool/);
+  assert.equal(h.runtime.goal.approved_revision,null);
+  assert.equal(h.runtime.goal.moves?.length??0,0);
+ }finally{await h.close();await rm(root,{recursive:true,force:true});}
 });

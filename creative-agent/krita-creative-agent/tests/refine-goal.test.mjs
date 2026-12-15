@@ -16,7 +16,7 @@ import { exemption } from '../src/goal-likeness.ts';
 import { encodePlane, decodePlane } from '../src/shapes/png.ts';
 
 const CANVAS = { width: 6000, height: 4500 };
-const GAIN = { fine: 3, finer: 2 };
+const GAIN = { fine: 3, finer: 2, edges: 2 };
 
 // The squares a finish's mask covers (their centres), as the plugin paints them.
 async function covered(params, keys) {
@@ -337,4 +337,78 @@ test('an architectural step’s form strokes are stamped with its goal dabs: eve
   plain.runtime.refineDabs = async () => { throw new Error('no record'); };
   await plain.tool.execute('d2', {});
   assert.ok(plain.of('finish').every(c => !('dab' in c.params)), 'dabs that cannot be had never stop the refine');
+});
+
+test('explicit global refinement avoids selection prompts while retaining area limits', () => {
+  const reading = { one_part: 0.99, negation: 0.01 };
+  for (const text of [
+    'Refine shapes and edges across the whole painting. Paint now in one move without a plan.',
+    'Refine the edges across the entire canvas.',
+    'Refine the whole picture.',
+  ]) {
+    assert.match(refineToGoalNote({ text, area: false, finished: true, reading }), /Call refine_to_goal/, text);
+    assert.equal(refineToGoalNote({ text, area: true, finished: true, reading }), '', text);
+  }
+  for (const text of [
+    'Across the whole painting, refine the towers in one move.',
+    'Refine the church, not the whole picture.',
+    'Refine only the face across the whole painting.',
+    'Refine the towers across the entire canvas.',
+    'Refine the whole painting inside the selection.',
+    'Refine the whole picture except the face.',
+    'Refine the face. Use the whole picture as reference.',
+    'Refine the whole picture outside the mask.',
+    'Refine the whole painting around the church.',
+  ]) assert.match(refineToGoalNote({ text, area: false, finished: true, reading }), /ask_for_selection/, text);
+});
+
+test('lost-edge focus spends one round on at most three missing boundaries, ignoring color drift and protection',async t=>{
+ const {runtime,tool,of}=await setup(t,{scores:{'0,0':20,'512,0':12,'1024,0':11,'1536,0':10,'2048,0':9,'2560,0':8},protectedAreas:[{bounds:[512,0,512,512]}]});
+ const native=runtime.callNative.bind(runtime);
+ runtime.callNative=async(...args)=>{
+  const r=await native(...args);
+  if(r.cells)for(const c of r.cells)c.lost_edges=[0,10,1,5,4,6][c.rect[0]/512] * (of('finish').length ? .5 : 1);
+  return r;
+ };
+ const result=report(await tool.execute('detail',{focus:'lost_edges'}));
+ assert.deepEqual(of('finish').flatMap(c=>c.squares),['1536,0','2048,0','2560,0']);
+ assert.equal(result.rounds.length,1);
+ assert.equal(result.converged,false);
+ assert.equal(result.focus,'lost_edges');
+ assert.equal(of('finish')[0].params.detail,'edges');
+ assert.equal(of('area_accents').length,0);
+ assert.equal(result.rounds[0].regions[0].lost_before,6);
+ assert.equal(result.rounds[0].regions[0].lost_after,3);
+ assert.equal(result.rounds[0].regions[0].rect[0],2560);
+});
+
+test('lost-edge focus never falls back to broad repainting on an older plugin',async t=>{
+ const {tool,of}=await setup(t);
+ await assert.rejects(tool.execute('detail',{focus:'lost_edges'}),/lost.edge/i);
+ assert.equal(of('finish').length,0);
+});
+
+test('an artist-named kept feature outranks generic detail, skipping protected and uncertain features',async()=>{
+ const {focalRegions,studyInspection}=await import('../src/refine-goal.ts');
+ const features=['eyes','arch','windows','face','hands'].map((name,i)=>({name,bounds:[i*100,0,20,20],state:i===3?'proposed':'kept',protected:i===2}));
+ const protectedAreas=[{bounds:[400,0,20,20]}];
+ const focal=focalRegions({focal_features:features,protected_areas:protectedAreas,width:500,height:100},'Recover the arch and windows');
+ assert.deepEqual(focal,[[100,0,20,20],[0,0,20,20]]);
+ const cells=features.map(({bounds},i)=>({rect:bounds,lost_edges:i===1?2:5,edges:5,score:12,light_delta:0}));
+ assert.deepEqual(studyInspection(4,cells,protectedAreas,focal).regions[0].rect,features[1].bounds);
+});
+
+test('automatic edge recovery defaults to missing boundaries and does not repaint unaffected tones',async t=>{
+ const {runtime,tool,of}=await setup(t,{scores:{'0,0':20,'512,0':16}});
+ runtime.currentMove={edge_recovery:true};
+ const native=runtime.callNative.bind(runtime);
+ runtime.callNative=async(...args)=>{
+   const r=await native(...args);
+   for(const c of r.cells??[])c.lost_edges=c.rect[0]===512 ? 6 : 0;
+   return r;
+ };
+ const result=report(await tool.execute('detail',{}));
+ assert.equal(result.focus,'lost_edges');
+ assert.deepEqual(of('finish').flatMap(c=>c.squares),['512,0']);
+ assert.equal(of('area_accents').length,0);
 });

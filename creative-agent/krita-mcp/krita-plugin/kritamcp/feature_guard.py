@@ -306,6 +306,18 @@ class FeatureCraft:
         if listed:
             listed.sort(key=lambda f: not f['protected'])
             observation['features'] = [{'name': f['name'], 'protected': f['protected']} for f in listed[:self.OBSERVED_FEATURES]]
+            # Kept artist masks can guide close-ups. Their boxes are never permission to paint.
+            focal = []
+            for info in listed[:self.OBSERVED_FEATURES]:
+                if info['protected'] or info['state'] != 'kept':
+                    continue
+                feature = doc.feature(info['name'])
+                if feature is not None:
+                    b = feature.bounds()
+                    focal.append({'name': info['name'], 'kind': info['kind'],
+                                  'bounds': [b.x(), b.y(), b.width(), b.height()]})
+            if focal:
+                observation['focal_features'] = focal
             if len(listed) > self.OBSERVED_FEATURES:
                 observation['features_more'] = len(listed) - self.OBSERVED_FEATURES
         return observation

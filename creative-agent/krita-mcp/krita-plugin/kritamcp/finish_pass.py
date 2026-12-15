@@ -71,7 +71,9 @@ SEED = 7                                      # fixed: the same call paints the 
 # took the church from colour 2.45 / edges 2.44 to 1.27 / 1.48 (area_compare.py), windows of 1-2 px drawn.
 DETAILS = {'normal': {}, 'fine': {'width': (2, 4), 'length': (6, 18), 'spacing': 2, 'stop': 20, 'r': 4},
            'finer': {'width': (1.5, 2), 'length': (4, 10), 'spacing': 2, 'stop': 14, 'r': 2}}
-DETAIL_LEVELS = ('normal', 'fine', 'finer')
+# A targeted edge pass reuses the fine stroke geometry but never lays down a blend layer.
+DETAILS['edges'] = DETAILS['fine']
+DETAIL_LEVELS = ('normal', 'fine', 'finer')  # Recovery is separate from the refinement ladder.
 FINE_SHARE = 0.15                             # fine and finer: at most this share of the canvas a call
 # Local-crop painting (unified asset painting, 2026-12-09): a subject placed from an asset is painted inside its own shape,
 # and a foreground subject is often a quarter of the canvas. Inside a shape (its own pixels, never its box) fine and finer
@@ -104,7 +106,7 @@ def sizes(width, height, detail='normal', dabbed=False):
     below a pixel or two. `k` also scales the gradient (a structure is as strong per picture, whatever the pixels).
     `dabbed`: some strokes are stamped with goal dabs, which reach goal_dabs.DAB_REACH of their width from their line."""
     if detail not in DETAILS:
-        raise ValueError('detail is normal, fine or finer.')
+        raise ValueError('detail is normal, fine, finer or edges.')
     k = max(width, height) / SCALE_SIDE
     own = DETAILS[detail]
     length, wide = own.get('length', LENGTH), own.get('width', WIDTH)
@@ -367,7 +369,14 @@ def finish_tile(tile, canvas, canvas_rect, goal, goal_rect, limit, width, height
     canvas*(1 - soft) + smoothed*soft, the strokes over that where it is hard."""
     x, y, w, h = tile
     goal_f = goal.astype(np.float32) / 255
-    soft_all = soft_mask(goal_f, size)
+    recovering = size['detail'] == 'edges'
+    # At small canvas sizes the ordinary scale factor makes even crisp edges read as soft.
+    # Use local structure at native resolution. Preserve the normal tile padding as an upper bound.
+    if recovering:
+        local = dict(size, k=1.0, edge=2.0, soft_blur=1.0)
+        soft_all = soft_mask(goal_f, local)
+    else:
+        soft_all = soft_mask(goal_f, size)
     inner_goal = (slice(y - goal_rect[1], y - goal_rect[1] + h), slice(x - goal_rect[0], x - goal_rect[0] + w))
     soft = soft_all[inner_goal]
     keep = np.ones((h, w), np.float32) if coverage is None else coverage.astype(np.float32)
@@ -376,7 +385,7 @@ def finish_tile(tile, canvas, canvas_rect, goal, goal_rect, limit, width, height
     blend_bytes = strokes_bytes = None
     report = {'soft': float(soft.mean()), 'strokes': 0}
     alpha = soft * keep * (seen[..., 3].astype(np.float32) / 255)
-    if alpha.max() > 0:
+    if not recovering and alpha.max() > 0:
         own = smoothed(canvas[..., :3].astype(np.float32) / 255, size['r'])[inner_canvas]
         pixels = np.empty((h, w, 4), np.uint8)
         pixels[..., :3] = np.clip(np.round(own * 255), 0, 255)
@@ -389,6 +398,13 @@ def finish_tile(tile, canvas, canvas_rect, goal, goal_rect, limit, width, height
         pixels = np.zeros((h, w, 4), np.uint8)
         shown = a > 0
         pixels[..., :3][shown] = np.clip(np.round(layer[..., :3][shown] / a[shown][:, None] * 255), 0, 255)
+        if recovering:
+            # Keep generated brush colour only where it brings this pixel closer to the form.
+            # Feather small gains to avoid marking already resolved edges.
+            target = goal[inner_goal].astype(np.float32)
+            old = np.linalg.norm(seen[..., :3].astype(np.float32) - target, axis=2)
+            new = np.linalg.norm(pixels[..., :3].astype(np.float32) - target, axis=2)
+            keep *= np.clip((old - new) / 12, 0, 1)
         pixels[..., 3] = np.clip(np.round(a * (1 - soft) * keep * 255), 0, 255)
         if pixels[..., 3].any():
             strokes_bytes = pixels.tobytes()

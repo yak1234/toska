@@ -113,6 +113,15 @@
   }
  },
  "move": {
+  "identity_loss": {
+   "label": "subject identity lost",
+   "instructions": "Did AFTER unintentionally change or erase the distinctive features that made a subject recognizable in BEFORE? Requested changes to brushwork and differences from the reference alone do not count.",
+   "criteria": {
+    "true": "A previously recognizable subject now looks like someone or something else, or can no longer be identified.",
+    "false": "The subject remains recognizable, its replacement was requested, or BEFORE had no identifiable subject."
+   },
+   "kind": "technical"
+  },
   "texture_over_forms": {
    "label": "texture over forms",
    "instructions": "Does AFTER lay a broad, even texture or wash over forms that BEFORE showed clearly (cloud shapes, edges, lit areas), so they read flatter or vaguer than in BEFORE?",

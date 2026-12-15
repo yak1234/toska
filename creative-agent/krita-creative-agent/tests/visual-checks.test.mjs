@@ -225,3 +225,10 @@ test('moveCheck asks about a copied reference flaw only when the reference is se
  assert.equal(flawed.requests[0].parts.at(-2),'REFERENCE (what the painting follows; its flaws are not to be copied):');
  assert.deepEqual(result.findings.map(f=>f.type),['reference_flaw']);
 });
+
+test('expressive brushwork still exposes identity damage alongside a covered protection and a pasted block',async()=>{
+ const c=moveClient({identity_loss:.98,feature_0:.97,flat_block:.96});
+ const r=await moveCheck({client:c,before,after,features:['Signature'],intent:'Use expressive brushwork, preserve her face.'});
+ assert.deepEqual(r.findings.map(f=>f.type).sort(),['covered_feature','flat_block','identity_loss']);
+ assert.equal(r.findings.find(f=>f.type==='covered_feature').feature,'Signature');
+});

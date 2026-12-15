@@ -45,6 +45,7 @@ import { encodePlane } from './shapes/png.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { explicitlyGlobal } from './plan-stages.ts';
 import { refineRequested } from './goal-sharpen.ts';
 import { SURE, type Reading } from './message-reading.ts';
 import { NOT_UNDERPAINTED, NO_GOAL } from './finish-tool.ts';
@@ -76,8 +77,8 @@ export const TOUCH_UP = Object.freeze({ rounds: 1, budget_minutes: 3 });
 
 type Rect = [number, number, number, number];
 type Result = AgentToolResult<unknown>;
-type Cell = { rect: Rect; colour: number; edges: number; score: number; soft?: number };
-export type RegionRecord = { rect: Rect; detail: string; before: number; after: number; strokes: number; accents: number; stalled?: true };
+type Cell = { rect: Rect; colour: number; edges: number; score: number; lost_edges?: number; light_delta?: number; soft?: number };
+export type RegionRecord = { rect: Rect; detail: string; before: number; after: number; lost_before?: number; lost_after?: number; strokes: number; accents: number; stalled?: true };
 /** The level each grid square (column,row of `side` squares from the canvas origin) has had: LEVELS.length when it is done
  * (every level, or a pass without gain). */
 export type RefineHistory = { side: number; levels: Record<string, number> };
@@ -86,6 +87,7 @@ export type RoundRecord = { round: number; seconds: number; regions: RegionRecor
 
 const rect = (description: string) => Type.Array(Type.Integer({ minimum: 0, maximum: 100000 }), { minItems: 4, maxItems: 4, description });
 const refineSchema = Type.Object({
+  focus: Type.Optional(Type.Literal('lost_edges', { description: 'After underpainting, refine at most three regions with missing reference edge contrast, in one round. Leave deliberate softness alone.' })),
   area: Type.Optional(Type.Union([Type.Literal('whole'), Type.Object({ box: rect('[x,y,w,h] on the canvas.') }, { additionalProperties: false })],
     { description: 'whole (default; the artist’s Paint only here area while it is set) or a box.' })),
   budget_minutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 30, description: `Time budget (default ${BUDGET_MINUTES}).` })),
@@ -94,6 +96,7 @@ const refineSchema = Type.Object({
 export type RefineArgs = Static<typeof refineSchema>;
 
 export type RefineRuntime = {
+  currentMove?: {edge_recovery?:boolean; intent?:string; request?:string};
   study: { directory: string };
   decisionObservation?: unknown;
   emit(event: Record<string, unknown>): void;
@@ -146,7 +149,7 @@ export function refineToGoalNote({ text, area, finished, reading }: { text: stri
   const negated = typeof luna?.negation === 'number' ? luna.negation >= SURE : NEGATED.test(said.slice(0, said.toLowerCase().indexOf(found.toLowerCase())));
   if (negated) return '';
   const element = luna?.element?.name && luna.element.confidence >= SURE ? luna.element.name : null;
-  const part = element ?? (typeof luna?.one_part === 'number' ? (luna.one_part >= SURE ? namedPart(said) ?? 'the part named' : null) : namedPart(said));
+  const part = explicitlyGlobal(said) ? null : element ?? (typeof luna?.one_part === 'number' ? (luna.one_part >= SURE ? namedPart(said) ?? 'the part named' : null) : namedPart(said));
   if (part) return `REFINE A PART: the artist names a part (${part}) with no area set. Ask for its area first (ask_for_selection, or Find it), `
     + 'then paint_finish with detail "fine" in it and paint_accents there. Do not run refine_to_goal over the whole canvas and do not add typed strokes.';
   return 'REFINE TO THE GOAL: the whole picture is finished and the artist asks to refine it with no area set. Call refine_to_goal once: '
@@ -183,10 +186,59 @@ async function batchMask(directory: string, key: string, rects: Rect[], area: Ar
 }
 const inside = (x: number, y: number, r: number[]) => x >= (r[0] ?? 0) && y >= (r[1] ?? 0) && x < (r[0] ?? 0) + (r[2] ?? 0) && y < (r[1] ?? 0) + (r[3] ?? 0);
 
+export function refineSide(canvas: {width:number; height:number}) {
+  return Math.max(128, Math.round(REGION * Math.max(canvas.width, canvas.height) / 6000));
+}
+
+type FocalCanvas = {
+  width:number; height:number; protected_areas?:{bounds:number[]}[];
+  focal_features?:{name:string; kind?:string; bounds:Rect; protected?:boolean; state?:string; confidence?:number}[];
+};
+
+/** The native host supplies kept features. Names are data, never part of the painter instructions. */
+export function focalRegions(canvas:FocalCanvas, intent = ''):Rect[] {
+  const words = (s:string):string[] => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const requested = new Set(words(intent));
+  const priority = /\b(eyes?|faces?|hands?|letters?|lettering|text|windows?|arches|arch|silhouettes?)\b/i;
+  return (canvas.focal_features ?? []).flatMap(f => {
+    const r = f.bounds;
+    if (f.protected || (f.state && f.state !== 'kept') || (f.confidence !== undefined && !(f.confidence >= .8 && f.confidence <= 1))
+        || !Array.isArray(r) || r.length !== 4 || !r.every(Number.isInteger) || r[0]<0 || r[1]<0 || r[2]<=0 || r[3]<=0
+        || r[0]+r[2]>canvas.width || r[1]+r[3]>canvas.height
+        || canvas.protected_areas?.some(p => overlap(r,p.bounds)>0)) return [];
+    const named = words(f.name).some(w => w.length>2 && requested.has(w) && !['the','and','for','with','from'].includes(w));
+    return named || priority.test(f.name+' '+(f.kind ?? '')) ? [{rect:r, named}] : [];
+  }).sort((a,b)=>Number(b.named)-Number(a.named)).slice(0,2).map(f=>f.rect);
+}
+
+// A missing gradient is a candidate for inspection, not a verdict on artistic intent.
+export function lostEdges(cells: Cell[], focal:Rect[] = []) {
+  const rank = (c:Cell) => {
+    const index = focal.findIndex(r=>overlap(c.rect,r)>0);
+    return index<0 ? focal.length : index;
+  };
+  if (cells.some(c => !Number.isFinite(c.lost_edges))) throw new Error('Lost-edge analysis unavailable in this plugin. Inspect the canvas manually.');
+  return cells.filter(c => c.score > DONE_SCORE && (c.lost_edges ?? 0) >= 1)
+    .sort((a,b) => rank(a)-rank(b) || b.lost_edges! - a.lost_edges!).slice(0,3);
+}
+
+/** Suggestions only. Extra texture, lost edges and light differences can all be intentional. */
+export function studyInspection(stage: number, cells: Cell[], protectedAreas: {bounds:number[]}[], focal:Rect[] = []) {
+  const safe = cells.filter(c => protectedAreas.every(p => overlap(c.rect, p.bounds) === 0));
+  if (!cells.length || cells.some(c => !Number.isFinite(c.light_delta) || !Number.isFinite(c.lost_edges)))
+    throw new Error('Native study measurements unavailable.');
+  const texture = (c: Cell) => c.edges - c.lost_edges!;
+  const regions = stage === 3
+    ? safe.filter(c => Math.abs(c.light_delta!) >= 4).sort((a,b) => Math.abs(b.light_delta!) - Math.abs(a.light_delta!)).slice(0,3)
+    : stage === 2 ? safe.filter(c => texture(c) >= 1).sort((a,b) => texture(b) - texture(a)).slice(0,3)
+    : lostEdges(safe,focal);
+  return { regions: regions.map(c => ({rect:c.rect, lost_edges:c.lost_edges, extra_texture:round1(texture(c)), light_delta:c.light_delta})) };
+}
+
 export function refineTools(runtime: RefineRuntime, dependencies: RefineDependencies): ToolDefinition<any, unknown>[] {
   return [{
     name: 'refine_to_goal', label: 'Refining to the goal', executionMode: 'sequential', parameters: refineSchema,
-    description: 'After the whole-picture paint_finish: brings the painting to the goal image region by region, host-driven. The host '
+    description: 'With focus lost_edges after underpainting, target only missing detail in one round. Otherwise after the whole-picture paint_finish: brings the painting to the goal image region by region, host-driven. The host '
       + 'compares the canvas with the goal at full size, takes the regions still furthest from it (colour and crispness), worst first, '
       + 'and runs a fine finish then accents on each, a finer finish where fine was not enough (never on mostly soft areas, never again '
       + `where a pass gained nothing), until every region is close or the budget is spent (${BUDGET_MINUTES} minutes by default); each `
@@ -208,31 +260,35 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
       if (first) throw new Error(first);
       const spec: GoalSpec = await goalSpec(goal);
       // The architecture's grain in the form strokes (goal 6); one that cannot be had never stops the refine.
-      const grain = await runtime.refineGrain?.().catch(() => null) ?? null;
-      const dab = await runtime.refineDabs?.().catch(() => null) ?? null;          // goal 9: the goal's own dabs, likewise
-      const scoped = args.area === undefined ? runtime.paintOnlyArea?.() ?? null : null;
+      const focused = args.focus === 'lost_edges' || (args.area === undefined && runtime.currentMove?.edge_recovery === true);
+      const focal = focused ? focalRegions(seen, runtime.currentMove?.intent ?? runtime.currentMove?.request) : [];
+      const grain = focused ? null : await runtime.refineGrain?.().catch(() => null) ?? null;
+      const dab = focused ? null : await runtime.refineDabs?.().catch(() => null) ?? null;          // goal 9: the goal's own dabs, likewise
+      const scoped = args.area === undefined || args.focus === 'lost_edges' ? runtime.paintOnlyArea?.() ?? null : null;
+      if (scoped && args.focus && typeof args.area === 'object')
+        throw new Error('Use the active Paint only here mask without a second box.');
       const areaMask = scoped ? await loadAreaMask(scoped, runtime.study.directory) : null;
       const area = (scoped ? scoped.bounds : args.area && typeof args.area === 'object' ? args.area.box : [0, 0, canvas.width, canvas.height]) as Rect;
-      const side = Math.max(128, Math.round(REGION * Math.max(canvas.width, canvas.height) / 6000));
+      const side = refineSide(canvas);
       // A batch of squares is one finish pass: at most BATCH_SHARE of the canvas (under finish_pass.py's 15% for fine).
       const batchSize = Math.max(1, Math.floor(BATCH_SHARE * canvas.width * canvas.height / (side * side)));
       const limits = runtime.refineLimits?.() ?? null, touchUp = !!limits;
       const budget = Math.min(args.budget_minutes ?? BUDGET_MINUTES, limits?.budget_minutes ?? Infinity) * 60000, maxStrokes = args.max_strokes ?? MAX_STROKES;
-      const maxRounds = limits?.rounds ?? Infinity;
+      const maxRounds = focused ? 1 : limits?.rounds ?? Infinity;
       const protectedAreas = seen.protected_areas ?? [];
       // A square mostly in protected areas or outside the Paint only here area is left (Krita keeps those pixels anyway).
       const usable = (r: Rect) => share(r, areaMask) >= 0.5 && protectedAreas.every(p => overlap(r, p.bounds) <= 0.5 * r[2] * r[3]);
       const speck = speckSize(side, 1);
       // Levels by grid square: what earlier refines reached (on this grid), then this call's.
       const grid = (r: Rect) => `${Math.floor(r[0] / side)},${Math.floor(r[1] / side)}`;
-      const history = runtime.refineHistory?.() ?? null;
+      const history = focused ? null : runtime.refineHistory?.() ?? null;
       const levels = new Map<string, number>(history?.side === side ? Object.entries(history.levels).map(([k, v]) => [k, Number(v) || 0]) : []);
       const level = (c: Cell) => levels.get(grid(c.rect)) ?? 0;
       const softness = new Map<string, number>(), stalled = new Set<string>();
       const top = (c: Cell) => (softness.get(grid(c.rect)) ?? 0) >= SOFT_REGION ? 1 : LEVELS.length;
       const open = (c: Cell, score: number) => score > DONE_SCORE && level(c) < top(c) && usable(c.rect);
       const rounds: RoundRecord[] = [], after = new Map<string, number>();
-      let strokes = 0, passes = 0, ended = '', last: Cell[] = [], removed = 0;
+      let applied = false, strokes = 0, passes = 0, ended = '', last: Cell[] = [], removed = 0;
       const flattenErrors: string[] = [];
       // A pass the plugin recorded (a finish that painted nothing leaves none).
       const recorded = (reply: any) => { const r = reply?.details ?? reply ?? {}; return !!r.layer_id && !r.contribution_removed; };
@@ -253,7 +309,8 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
         const map = await runtime.callNative('refine_map', { goal: spec, rect: area, cell: side, ...(round === 1 ? { soft: true } : {}) }) as { cells: Cell[] };
         if (round === 1) for (const c of map.cells) if (typeof c.soft === 'number') softness.set(grid(c.rect), c.soft);
         last = map.cells; after.clear();
-        const todo = map.cells.filter(c => open(c, c.score));
+        const candidates = map.cells.filter(c => open(c, c.score));
+        const todo = focused ? lostEdges(candidates.filter(c => protectedAreas.every(p => overlap(c.rect,p.bounds) === 0)),focal) : candidates;
         if (!todo.length) break;
         const record: RoundRecord = { round, seconds: 0, regions: [] }, roundStart = Date.now(), done: { cell: Cell; detail: string }[] = [];
         const finishIds: string[] = [], accentIds: string[] = [];
@@ -261,7 +318,7 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
         // Close what was painted: the accents the canvas still lacks in the squares done, then each square measured.
         const close = async () => {
           const found: Accent[] = [];
-          for (const { cell } of done) {
+          for (const { cell } of focused ? [] : done) {
             const reply = await runtime.callNative('area_accents', { goal: spec, rect: cell.rect, kinds: [...ACCENT_KINDS], strength: 'medium', max_accents: 3 * REGION_ACCENTS + 20 }) as { accents?: Accent[] };
             const kept = (reply.accents ?? []).filter(a => inside(a.x, a.y, cell.rect) && !protectedAreas.some(p => inside(a.x, a.y, p.bounds))
               && (a.kind !== 'darks' || a.size >= speck || a.strength >= 0.8) && (!areaMask || maskAt(areaMask, a.x, a.y)));
@@ -271,15 +328,18 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
             const key = `${id}/r${round}-accents-${k + 1}`;
             const made = await dependencies.native('accents', key, { name: `Refine ${round} accents`,
               accents: accentAdjustments(found.slice(k * ACCENTS_A_PASS, (k + 1) * ACCENTS_A_PASS), (x, y) => [x, y], 1, canvas) }, signal);
-            if (recorded(made)) accentIds.push(key);
+            if (recorded(made)) { accentIds.push(key); applied = true; }
           }
           for (const [index, { cell, detail }] of done.entries()) {
-            const score = await measure(cell.rect);
+            const observed: Cell | undefined = focused ? (await runtime.callNative('refine_map',
+              {goal:spec,rect:cell.rect,cell:side,soft:true})).cells.find((c: Cell) => c.rect.join(',') === cell.rect.join(',')) : undefined;
+            const score = observed ? round1(observed.score) : await measure(cell.rect);
             after.set(cell.rect.join(','), score);
             // No gain, no more (see the header): the square is done in this call and in later touch-ups.
-            const flat = cell.score - score < Math.max(NO_GAIN, NO_GAIN_SHARE * cell.score);
+            const flat = focused ? (observed?.lost_edges ?? Infinity) >= cell.lost_edges! : cell.score - score < Math.max(NO_GAIN, NO_GAIN_SHARE * cell.score);
             if (flat) { stalled.add(grid(cell.rect)); levels.set(grid(cell.rect), LEVELS.length); }
             record.regions.push({ rect: cell.rect, detail, before: round1(cell.score), after: score, strokes: 0, accents: found.filter(a => inside(a.x, a.y, cell.rect)).length,
+              ...(focused ? {lost_before:cell.lost_edges, lost_after:observed?.lost_edges} : {}),
               ...(flat ? { stalled: true as const } : {}) });
             runtime.emit({ type: 'status', phase: 'painting', message: `Refine: round ${round}, region ${index + 1} of ${todo.length}, difference ${cell.score.toFixed(1)} → ${score.toFixed(1)}` });
           }
@@ -293,13 +353,13 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
             // The batch's levels as they were before it (a square painted fine here is not painted finer in the same batch).
             const was = new Map(batch.map(c => [c, level(c)]));
             for (const at of [...new Set(was.values())].sort()) {
-              const cells = batch.filter(c => was.get(c) === at), detail = LEVELS[at]!;
+              const cells = batch.filter(c => was.get(c) === at), detail = focused ? 'edges' : LEVELS[at]!;
               const inside_shape = await batchMask(runtime.study.directory, `${id}/${round}/${b}/${at}`, cells.map(c => c.rect), areaMask);
               runtime.emit({ type: 'status', phase: 'painting', message: `Refine: round ${round}, ${cells.length} region${cells.length === 1 ? '' : 's'} (${detail})…` });
               const key = `${id}/r${round}-${b + 1}-${detail}`;
               const painted = await dependencies.native('finish', key, { name: `Refine ${round}`, goal: spec, inside_shape, detail, ...(grain?.length ? { grain } : {}), ...(dab?.length ? { dab } : {}) }, signal);
               const result = painted?.details ?? painted ?? {};
-              if (recorded(painted)) finishIds.push(key);
+              if (recorded(painted)) { finishIds.push(key); applied = true; }
               strokes += Number(result.finish?.strokes ?? 0);
               for (const cell of cells) { levels.set(grid(cell.rect), at + 1); done.push({ cell, detail }); }
               passes += cells.length;
@@ -323,19 +383,21 @@ export function refineTools(runtime: RefineRuntime, dependencies: RefineDependen
         runtime.emit({ type: 'action', seconds: record.seconds, message: `Refine round ${round}: ${record.regions.length} regions, difference ${mean('before')} → ${mean('after')} on average.` });
         if (ended) break rounds;
       }
-      runtime.recordRefine?.({ side, whole: !scoped && !(args.area && typeof args.area === 'object'), levels: Object.fromEntries(levels) });
+      if (!focused) runtime.recordRefine?.({ side, whole: !scoped && !(args.area && typeof args.area === 'object'), levels: Object.fromEntries(levels) });
       // What is left: the last map, with the squares refined since it was made at their measured scores.
       const above = last.map(c => after.get(c.rect.join(',')) ?? c.score).filter(score => score > DONE_SCORE).length;
       const converged = !ended && above === 0;
       const cut = !ended && last.some(c => open(c, after.get(c.rect.join(',')) ?? c.score));
-      const message = converged ? `Every region is within ${DONE_SCORE} of the goal at full size.`
+      const message = focused && !ended && !converged
+        ? `Targeted pass inspected missing edge contrast. ${above} regions still differ from the reference. Review the result at full size.`
+        : converged ? `Every region is within ${DONE_SCORE} of the goal at full size.`
         : ended || (cut ? `A touch-up is ${maxRounds === 1 ? 'one round' : `${maxRounds} rounds`}: ${above} region${above === 1 ? ' is' : 's are'} still above ${DONE_SCORE}.`
           : `${above} region${above === 1 ? ' is' : 's are'} still above ${DONE_SCORE} after every level that helps there: as close as the strokes get there.`);
       if (!rounds.length) runtime.emit({ type: 'action', seconds: 0, message: `Refine: nothing more to refine here. ${message}` });
       const view = await runtime.callNative('observe', {}).catch(() => null);
       if (view) runtime.decisionObservation = view;
       const soft = last.filter(c => (softness.get(grid(c.rect)) ?? 0) >= SOFT_REGION && c.score > DONE_SCORE).length;
-      const report = { converged, rounds, regions: rounds.reduce((n, r) => n + r.regions.length, 0), strokes, left_above: above, done_score: DONE_SCORE, ms: Date.now() - started,
+      const report = { applied, ...(focused ? {focus:'lost_edges'} : {}), converged, rounds, regions: rounds.reduce((n, r) => n + r.regions.length, 0), strokes, left_above: above, done_score: DONE_SCORE, ms: Date.now() - started,
         stalled: stalled.size, soft, ...(touchUp ? { touch_up: true } : {}), layers_removed: removed, ...(flattenErrors.length ? { flatten_errors: flattenErrors } : {}),
         ...(ended ? { ended } : {}), message, next: 'Look at the canvas; tell the artist what changed and what is left.' };
       return { content: [json(report)], details: { ...(view ?? {}), refine: report } };

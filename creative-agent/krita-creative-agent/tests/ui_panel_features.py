@@ -681,6 +681,19 @@ class CloseupQuestion(unittest.TestCase):
         card = self.panel.transcript.messages[-1]['card']
         return [label for label in card.findChildren(QLabel) if label.objectName() == 'questionImage' and not label.pixmap().isNull()]
 
+    def test_candidate_pictures_can_be_inspected_before_answering(self):
+        seen = []
+        self.panel.preview_canvas = seen.append
+        self.panel.handle_event({'type': 'question', 'id': 'pair', 'question': 'Choose the layout',
+                                 'options': ['Use A', 'Use B'], 'image_path': self.preview,
+                                 'preview_pair': {'options': [{'path': self.preview}, {'path': self.preview}]}})
+        card = self.panel.transcript.messages[-1]['card']
+        inspect = card.findChildren(module.QPushButton, 'inspectCandidate')
+        self.assertEqual([button.text() for button in inspect], ['Inspect A', 'Inspect B'])
+        inspect[1].click()
+        self.assertEqual(seen, [{'path': self.preview, 'name': 'Preview B'}])
+        self.assertTrue(self.panel.question_controls[0].isEnabled(), 'inspection is not approval')
+
     def test_the_question_shows_the_goal_with_the_close_ups_place(self):
         self.panel.handle_event({'type': 'question', 'id': 'q1', 'question': '11-woman-back-view.png matches part of the goal image. Use it?',
                                  'options': ['Use the close-up there', 'Not this close-up'], 'image_path': self.preview})
