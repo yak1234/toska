@@ -545,6 +545,8 @@ export class PaintingRuntime {
     if (event.type === 'turn_end') this.turns++;
   }
   runDeadlineMs() { return 10 * 60 * 1000; }
+  /** @type {undefined | ((send:()=>Promise<void>)=>Promise<unknown>)} */
+  durableTurn;
   async runPrompt(prompt, images = []) {
     this.turns = 0;
     this.runError = undefined; this.compacting = false;
@@ -560,7 +562,9 @@ export class PaintingRuntime {
     }, limit);
     const modelWatch = setInterval(() => this.checkModelWait(), 1000);
     try {
-      await this.session.prompt(prompt, { images, expandPromptTemplates: false });
+      const send = () => this.session.prompt(prompt, { images, expandPromptTemplates: false });
+      if (this.durableTurn) await this.durableTurn(send);
+      else await send();
       if (this.runError) { this.emit({ type: 'error', message: this.runError }); this.setActivity('error', this.runError); }
       else this.setActivity('idle', this.faulted ? 'Paused for inspection.' : this.cancelRequested ? 'Paused. No further painting will start.' : this.turns >= 24 ? 'Run limit reached. Review the painting before continuing.' : 'Ready for your next message.');
     } finally { if (deadline) clearTimeout(deadline); clearInterval(modelWatch); }

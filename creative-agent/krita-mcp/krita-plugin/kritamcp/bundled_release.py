@@ -178,6 +178,9 @@ def settings_for(manifest, app_data, runtimes, node, paintings_dir, bridge_url, 
         'bridge_url': bridge_url, 'build_id': manifest['build_id'], 'protocol_version': manifest.get('protocol_version', 2),
         'managed_by': MANAGED, 'built_at': built_at,
     }
+    # Existing explicit preferences survive upgrades through the unmanaged keys.
+    if Path(app_data).name == 'ToskaDev' and bridge_url == 'http://127.0.0.1:5680':
+        settings['conversation_runtime'] = 'durable'
     if manifest.get('node_runtime'):
         settings['node_runtime'] = manifest['node_runtime']
         settings['node_runtimes'] = str(runtimes)

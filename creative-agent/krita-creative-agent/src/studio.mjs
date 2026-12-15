@@ -1,3 +1,4 @@
+import {runDurableTurn,inspectDurableTurn,acknowledgeDurableTurn} from './durable-session.mjs';
 import { previewTurn, commitPreview } from './preview-pair.mjs';
 import { MODES as modes, isPaintingMode } from './modes.mjs';
 import {LunaRouter, routingState, contextIdentity, routingAdvice} from './routing.mjs';
@@ -4438,7 +4439,7 @@ export class StudioRuntime extends PaintingRuntime {
     this.goal.canvas_selection = this.canvasSelection; this.goal.region_selection=this.regionSelection;
     const contextRequest={selection:{...this.canvasSelection},region:structuredClone(this.regionSelection),ticket:this.contextTicket()};
     const id = randomUUID(); const directory = this.store.studyDirectory(id);
-    this.study = { id, directory, name: p.name ?? 'Creative painting', references: [], provider: p.provider, model: p.model,
+    this.study = { id, directory, ...(this.config.conversation_runtime==='durable' ? {conversation_runtime:'durable'} : {}), name: p.name ?? 'Creative painting', references: [], provider: p.provider, model: p.model,
       experiment: p.experiment ?? 'free', explicit_new_canvas:p.mode === 'new', bound: false, canvas: { mode: p.mode ?? 'current', width: p.width ?? 768, height: p.height ?? 1024,
         background: p.background ?? '#ece3d4' }, started_at: stamp() };
     // Creative direction (creative-direction-host.ts): a new chat starts with the artist's last preset; older chats keep none.
@@ -4451,6 +4452,7 @@ export class StudioRuntime extends PaintingRuntime {
         const pending = this.pendingFolder; this.pendingFolder = null;
         this.study.folder = pending; await this.attachFolder(await scanFolder(pending.root, FOLDER_LIMITS, {goal:pending.goal}));
       }
+      await this.installTurnRuntime();
       await this.openSession(model); this.selectTools();
       const text=p.prompt?.trim() || (this.study.references.length ? 'Help me work from these reference images.':'Help me develop a painting idea.');
       if (transition.cancelled) {
@@ -4535,7 +4537,48 @@ export class StudioRuntime extends PaintingRuntime {
   }
   /** A new chat's AI image allowance, from Settings. */
   defaultAiImages() { return aiImageAllowance((this.executionSettings ?? executionSettings()).ai_images); }
+  async installTurnRuntime() {
+    this.durableTurn=undefined;
+    this.interruptedTurn=null;
+    this.turnIndex=0; this.turnMessageId=undefined;
+    if(this.study.conversation_runtime!=='durable')return;
+    const directory=this.study.directory;
+    this.reconciledTurnRevision=undefined;
+    this.interruptedTurn=await inspectDurableTurn(directory);
+    this.durableTurn=async send=>{
+      const phase=this.executionPhase;
+      const requestId=JSON.stringify([this.turnMessageId ?? randomUUID(),phase,this.turnIndex++]);
+      return runDurableTurn({directory,requestId,phase,stage:this.currentMove?.step_key ?? null,
+        revision:this.goal?.revision ?? null,canvasRevision:this.decisionObservation?.revision ?? null},async checkpoint=>{
+        this.turnCheckpoint=checkpoint;
+        try{await send();}finally{this.turnCheckpoint=undefined;}
+      });
+    };
+  }
+  showTurnRecovery() {
+    const inspect=!!this.study.painting_file && !this.reconciledTurnRevision;
+    this.emit({type:'interrupted_turn',task_id:this.interruptedTurn.taskId,inspect});
+    this.setActivity('paused',inspect ? 'Inspect the saved canvas before resuming.' : 'Interrupted turn paused. Resume to continue without replaying it.');
+  }
+  async resumeTurn(taskId){
+    if(this.busy || !taskId || taskId!==this.interruptedTurn?.taskId)throw Error('Select the current interrupted turn.');
+    if(this.study.painting_file){
+      if(!this.reconciledTurnRevision || !this.study.bound || this.faulted)throw Error('Inspect the saved painting before resuming.');
+      const current=await super.callNative('observe');
+      if(current.document_id!==this.study.target_document_id || current.revision!==this.reconciledTurnRevision){
+        this.reconciledTurnRevision=undefined;
+        this.showTurnRecovery();
+        throw Error('The painting changed. Inspect it again.');
+      }
+    }
+    await acknowledgeDurableTurn(this.study.directory,taskId);
+    this.interruptedTurn=null;
+    this.reconciledTurnRevision=undefined;
+    this.emit({type:'turn_resumed'});
+    this.setActivity('idle','Conversation resumed. Choose the next step or send a direction. The interrupted request was not repeated.');
+  }
   async prompt(text, command = {},contextRequest) {
+    if(this.interruptedTurn)throw Error('Select Resume before continuing this conversation.');
     if (this.transition) throw new Error('Wait for the conversation to finish '+this.transition.kind+'.');
     if (this.bridgeCompatible === false) throw new Error('Reload the matching Creative Agent build in Krita before sending.');
     if (!this.session || !this.goal) throw new Error('Start a conversation first.');
@@ -4593,6 +4636,8 @@ export class StudioRuntime extends PaintingRuntime {
       this.goal.canvas_selection = this.canvasSelection; this.goal.region_selection=this.regionSelection;
       // A request held for the Sharpen goal card (holdForSharpen) is in the transcript already.
       const message = command.sharpen_resumed || command.reference_resumed ? this.goal.messages.findLast(m => m.role === 'user') : await this.remember('user', text,command.message_id);
+      this.turnMessageId=message?.id ?? randomUUID();
+      this.turnIndex=0;
       // /canvas-edit-ref (canvas-reference.ts): the studio's own command; the card waits for the artist, nothing paints.
       if (skillCommand(text)?.action === 'original_goal') { await this.restoreOriginalGoal(); this.setActivity('idle', 'Ready for your next message.'); return; }
       if (skillCommand(text)?.action === 'new_effect') { this.newEffectCommand(skillCommand(text).rest); this.setActivity('idle', 'Ready for your next message.'); return; }
@@ -4957,7 +5002,15 @@ export class StudioRuntime extends PaintingRuntime {
       return result?.snapshot ?? {status:'no_canvas',message:'No canvas is open. The user can open a painting or attach a reference.'};
     }
     let result;
-    try { result = await super.callNative(operation, params, operationId); }
+    if(this.turnCheckpoint && mutates(operation)){
+      operationId ??= randomUUID();
+      await this.turnCheckpoint({operation,operationId,canvasRevision:params.expected_revision ?? null,confirmed:false});
+    }
+    try {
+      result = await super.callNative(operation, params, operationId);
+      if(this.turnCheckpoint && mutates(operation))
+        await this.turnCheckpoint({confirmed:true,canvasRevision:result.revision ?? null});
+    }
     catch(error) {
       if (['outcome_unknown','partial_change','checkpoint_failed'].includes(error.code)) {
         // Active Agent runs recover and continue; anything else keeps the inspection pause.
@@ -5188,7 +5241,10 @@ export class StudioRuntime extends PaintingRuntime {
       this.goal.status = 'paused'; this.applyNativeRecovery(result);
       this.emit({type:'reconciled'});
       this.emit({type:'uncertain_operations',operations:[],message:'Inspection acknowledged. Resume explicitly when ready.'});
-      this.setActivity('paused','Inspection acknowledged. Your plan remains paused.');
+      if(this.interruptedTurn){
+        this.reconciledTurnRevision=result.revision ?? this.lastObservation?.revision;
+        this.showTurnRecovery();
+      }else this.setActivity('paused','Inspection acknowledged. Your plan remains paused.');
     });
   }
   /** The artist's go-ahead (Resume, or a new message in Agent mode) acknowledges a leftover uncertain action on the
@@ -5240,7 +5296,10 @@ export class StudioRuntime extends PaintingRuntime {
       const target = studyStageOf(this,move) === 0 ? this.singleGoal() : null;
       const groundTarget = target && (!target.folder_name || !this.folderStudy.excluded(target.folder_name)) ?
         await this.modelImage(target).catch(()=>undefined) : undefined;
-      const result = await assessCompletion({client:await this.luna(), before, after:after.content, evidence,groundTarget,
+      const baseline = move.stage_history?.baseline_path;
+      const stageStart = baseline && baseline !== move.stage_history.before_path
+        ? (await imageContent(this.study.directory,baseline).catch(()=>null))?.content : undefined;
+      const result = await assessCompletion({client:await this.luna(), before, after:after.content, evidence,groundTarget,stageStart,
         intent:move.intent ?? move.request, stage, technique:techniqueFor(move.skill_execution), signal:this.lunaSignal()});
       // A downsampled preview can miss a valid subtle edit. Never credit identical previews.
       return result.status==='visible' && before.data===after.content.data && !evidence?.pairs.some(p=>p.before!==p.after)
@@ -5343,6 +5402,10 @@ export class StudioRuntime extends PaintingRuntime {
     const study = this.goal.single_plan?.study_steps ? this.goal.single_plan : null;
     const firstStudyMove = studyStage >= 0 && study.intent_revision !== this.goal.revision;
     if (studyStage >= 0) move.intent = firstStudyMove ? this.goal.brief.objective : study.intent;
+    if (studyStage >= 0 && move.artist_message && move.request !== move.intent) {
+      move.correction = move.request;
+      move.intent = [move.intent, 'Current stage correction: ' + move.correction].filter(Boolean).join('\n');
+    }
     if (continued?.intent) move.intent = continued.intent;
     if (retried) move.intent = [retried.intent ?? retried.request,command.retry_note].filter(Boolean).join('\n').slice(-2000);
     if (studyStage===2 || (studyStage<0 && !move.step_key && move.kind!=='guides' && surfaceDefault(move.intent ?? move.request)))
@@ -5356,10 +5419,12 @@ export class StudioRuntime extends PaintingRuntime {
       // A change from the reference the artist asked for (goal-likeness.ts): measured and reported, never undone.
       const departure = firstStudyMove ? await this.noteDeparture({}, move.intent) : await this.noteDeparture(command, text);
       if (firstStudyMove) {
-        study.intent = move.intent;
+        study.intent = this.goal.brief.objective;
         study.intent_revision = this.goal.revision;
-      } else if (study && move.artist_message && this.singlePlanApproved() && returnToReference(move.request)) {
+      } else if (study && move.artist_message && this.singlePlanApproved() && returnToReference(move.request)
+        && /^(?:please\s+)?(?:match|follow|stick to|return to|go back to|back to|be faithful to) (?:the )?(?:reference|original|goal)(?: image)?(?: again)?[.!]?$/i.test(move.request.trim())) {
         study.intent = move.request;
+        move.intent = study.intent;
       }
       if (departure.departure) move.departure = departure.departure;
       if (departure.unclassified) move.departure_unclassified = true;
@@ -5380,6 +5445,11 @@ export class StudioRuntime extends PaintingRuntime {
       canvas = await this.ensureComicPage() ?? canvas;
       if (studyStage >= 0) move.stage_history = {step_id:move.step_key,title:this.goal.brief.steps[move.step].title,
         before_path:await this.stageSnapshot(canvas)};
+      if (move.stage_history) {
+        const prior = this.goal.moves.find(m=>m.step_key===move.step_key && m.plan_revision===move.plan_revision &&
+          m.stage_history?.before_path && m.status!=='undone');
+        move.stage_history.baseline_path=prior?.stage_history.before_path ?? move.stage_history.before_path;
+      }
       await this.checkLayerNeed(text, canvas);
       const maybeDone = !command.move_kind && this.layerNeed?.may_be_done && await this.underpainted(canvas) ? this.layerNeed.may_be_done : null;
       if (maybeDone) move.ask_next = {reason:maybeDone, elements:this.elementsToOffer()};
@@ -6289,6 +6359,7 @@ export class StudioRuntime extends PaintingRuntime {
       if (model && this.oauthProviders?.has(info.provider) && !this.models.hasConfiguredAuth(info.provider)) throw new Error(signInMessage(info.provider));
       if (!isInteractiveModel(model) || !this.models.hasConfiguredAuth(info.provider)) throw new Error('Reconnect the saved painting model first.');
       if(this.mode==='autopilot'&&!model.input.includes('image')){this.mode='ask';this.goal.mode='ask';}
+      await this.installTurnRuntime();
       await this.openSession(model,file);
       if (!goal && file) this.goal.messages = this.session.messages.filter(m=>['user','assistant'].includes(m.role)).map(m=>({role:m.role,id:randomUUID(),
         text:typeof m.content==='string'?m.content:m.content.filter(c=>c.type==='text').map(c=>c.text).join('\n')})).filter(m=>m.text.trim());
@@ -6304,7 +6375,8 @@ export class StudioRuntime extends PaintingRuntime {
       await this.persist(); this.publish();
       if (this.goal.question) this.emit({type:'question',...this.goal.question});
       if (this.goal.closeup_question) this.emit({type:'closeup_question',...this.goal.closeup_question});
-      this.setActivity('idle','Conversation restored and paused. Ask about the current canvas or resume your plan.');
+      if (this.interruptedTurn) this.showTurnRecovery();
+      else this.setActivity('idle','Conversation restored and paused. Ask about the current canvas or resume your plan.');
     } catch(error) {
       this.untrace?.(); this.untrace = undefined; this.session?.dispose(); this.session=undefined; this.study=undefined; this.goal=undefined; this.emit({type:'ended'}); throw error;
     }
@@ -6348,6 +6420,7 @@ export class StudioRuntime extends PaintingRuntime {
     this.folderIndex = undefined; this.folderBrief = undefined; this.pendingFolder = null;
     await this.tracing?.endSession(this.study?.id,{metadata:{goal_status:this.goal?.status,goal_revision:this.goal?.revision}});
     this.session?.dispose(); this.session=undefined; this.study=undefined; this.goal=undefined; this.faulted=false;
+    this.interruptedTurn=null; this.durableTurn=undefined; this.reconciledTurnRevision=undefined;
     this.contextSerial++; this.mode='ask'; this.emit({type:'ended'});
   }
 }

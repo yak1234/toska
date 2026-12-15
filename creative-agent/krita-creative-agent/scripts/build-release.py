@@ -214,7 +214,7 @@ def bundle_companion(root, dependency_root, companion, lock, arch):
     pi_ai = next((folder for folder in (dependency_root, dependency_root / '@earendil-works/pi-coding-agent/node_modules')
                   if (folder / '@earendil-works/pi-ai/package.json').exists()), None)
     if pi_ai is None: raise ValueError('@earendil-works/pi-ai is missing; run npm ci.')
-    result = subprocess.run([str(esbuild), str(root / 'src/release-entry.mjs'), '--bundle', '--platform=node', '--format=esm', '--target=node22',
+    result = subprocess.run([str(esbuild), str(root / 'src/release-entry.mjs'), '--bundle', '--alias:node:sqlite=./src/db.mjs', '--platform=node', '--format=esm', '--target=node22',
                              '--outfile=' + str(companion / 'src/main.mjs'), '--external:pyodide', *['--external:' + name for name in EXTERNAL_PACKAGES], '--log-level=warning', '--legal-comments=none', '--banner:js=' + BANNER],
                             cwd=root, text=True, capture_output=True, env={**os.environ, 'NODE_PATH': str(pi_ai)})
     if result.returncode or 'warning' in result.stderr.lower():
@@ -274,6 +274,8 @@ def validate_companion(node, companion):
                 raise ValueError('The bundled companion did not start: ' + process.stderr.read()[-2000:])
             process.stdin.write(json.dumps({'type': 'shutdown'}) + '\n'); process.stdin.flush()
             process.wait(timeout=30)
+            if process.returncode or process.stderr.read().strip():
+                raise ValueError('The bundled companion exited unsuccessfully or wrote to the panel error channel.')
         finally:
             if process.poll() is None: process.kill()
 

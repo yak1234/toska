@@ -9,8 +9,8 @@ export type CompletionResult={change?:Change; status:'visible'|'insufficient'|'u
 const hasImage=(part:DecisionPart)=>typeof part==='string' ? /^data:image\/png;base64,.+/i.test(part) : !!part?.data;
 
 /** Compare the artist's starting canvas with the cumulative result of the request. */
-export async function assessCompletion({client,before,after,intent,stage,technique,signal,evidence,groundTarget}:{
- client:DecisionMaker; before:DecisionPart; after:DecisionPart; intent?:string; stage?:string; technique?:string; signal?:AbortSignal; evidence?:Evidence; groundTarget?:DecisionPart;
+export async function assessCompletion({client,before,after,intent,stage,technique,signal,evidence,groundTarget,stageStart}:{
+ client:DecisionMaker; before:DecisionPart; after:DecisionPart; intent?:string; stage?:string; technique?:string; signal?:AbortSignal; evidence?:Evidence; groundTarget?:DecisionPart; stageStart?:DecisionPart;
 }):Promise<CompletionResult> {
  const change=intent?.trim();
  if(!change || !hasImage(before) || !hasImage(after))return {status:'unknown'};
@@ -34,7 +34,7 @@ export async function assessCompletion({client,before,after,intent,stage,techniq
  }
 
  const result=await client.decide({signal,purpose:'painting-completion',
-  parts:[...(groundTarget ? ['REFERENCE for placement and values only:',groundTarget] : []),`ARTIST REQUEST: ${change}`,...(phase ? [`CURRENT STAGE: ${phase}`] : []),'BEFORE:',before,'AFTER:',after,...details],
+  parts:[...(groundTarget ? ['REFERENCE for placement and values only:',groundTarget] : []),`ARTIST REQUEST: ${change}`,...(phase ? [`CURRENT STAGE: ${phase}`] : []),...(stageStart ? ['START OF STAGE for cumulative progress. Judge the current correction against BEFORE:',stageStart] : []),'BEFORE:',before,'AFTER:',after,...details],
   questions:{...(technique ? {technique:{type:'noul' as const,
     instructions:'Do the changes from BEFORE to AFTER visibly demonstrate this specific effect in the requested area? '+technique,
     criteria:{true:'The intended effect is newly visible.',false:'The effect is absent, already present before, unrelated or unclear.'}

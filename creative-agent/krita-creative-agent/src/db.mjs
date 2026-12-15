@@ -2,13 +2,18 @@
 // The companion's only SQLite module. Node's built-in node:sqlite is still marked experimental in
 // the bundled Node 22 runtime; that is accepted (storage-layout design 7), and only its warning is
 // silenced. Everything else uses this small interface, so an API change touches one file.
+import {createRequire} from 'node:module';
 const original = process.emitWarning;
 process.emitWarning = (warning, ...rest) => {
   if (String(warning?.message ?? warning).includes('SQLite is an experimental')) return;
   return original.call(process, warning, ...rest);
 };
-const { DatabaseSync } = await import('node:sqlite');
-process.emitWarning = original;
+// The release aliases Chord's static node:sqlite import to this module.
+// Use the Node loader here to avoid alias recursion and ESM import hoisting.
+export const {DatabaseSync} = (() => {
+  try { return createRequire(import.meta.url)('node:sqlite'); }
+  finally { process.emitWarning = original; }
+})();
 
 /**
  * Open a database: WAL, foreign keys, a busy timeout, numbered migrations through user_version and

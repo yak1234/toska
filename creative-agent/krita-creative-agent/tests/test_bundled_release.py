@@ -17,6 +17,14 @@ spec = importlib.util.spec_from_file_location('bundled_release_under_test', PLUG
 bundled_release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundled_release)
 
+class ConversationRuntime(unittest.TestCase):
+    def test_only_dev_selects_durable_by_default(self):
+        for name, port, expected in [('ToskaDev', 5680, 'durable'), ('KritaAgent', 5679, None), ('Other', 5680, None)]:
+            settings = bundled_release.settings_for({'build_id': 'test'}, pathlib.Path(name), 'runtime', 'node',
+                                                   'paintings', 'http://127.0.0.1:%d' % port, 'cache')
+            self.assertEqual(settings.get('conversation_runtime'), expected)
+
+
 BUILD_ID = hashlib.sha256(b'build').hexdigest()
 BUILD_ID_2 = hashlib.sha256(b'build2').hexdigest()
 

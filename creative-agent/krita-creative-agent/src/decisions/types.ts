@@ -29,9 +29,9 @@ export type DecisionUsage = { input_tokens: number; output_tokens: number; cost:
 export type FallbackReason = 'not_connected' | 'text_only_model' | 'images_unverified' | 'refused' | 'timeout'
   | 'cancelled' | 'service_or_response_error';
 export type DecisionAnswered = { answers: Answers; model: string; elapsed_ms: number; usage: DecisionUsage;
-  fallback?: undefined; status?: undefined };
+  fallback?: undefined; failure_kind?: undefined; status?: undefined };
 /** error: the failed request's error name and system code ("TypeError ECONNRESET"), never a message or a body. */
-export type DecisionFallback = { fallback: FallbackReason; elapsed_ms: number; status?: number; error?: string;
+export type DecisionFallback = { fallback: FallbackReason; failure_kind?: 'http'|'invalid_json'|'invalid_answers'|'network'; elapsed_ms: number; status?: number; error?: string;
   answers?: undefined; model?: undefined; usage?: undefined };
 /** What decide() returns: handle `fallback` first, then `answers` is there. */
 export type DecisionResult = DecisionAnswered | DecisionFallback;

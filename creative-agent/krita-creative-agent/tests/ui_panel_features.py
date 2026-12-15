@@ -105,6 +105,20 @@ class ProtectedSection(unittest.TestCase):
                                  'bridge': {}, 'build': {'version': '1', 'build_id': 'b'}})
         self.section = self.panel.features_section
 
+    def test_durable_resume_requires_click_and_carries_the_current_task(self):
+        self.commands.clear()
+        self.panel.handle_event({'type': 'interrupted_turn', 'task_id': 'old', 'inspect': True})
+        self.assertEqual(self.panel.recovery_button.text(), 'Inspect canvas')
+        self.panel.recovery_button.click()
+        self.assertEqual(self.commands[-1]['type'], 'inspect_result')
+        self.panel.handle_event({'type': 'interrupted_turn', 'task_id': 'current', 'inspect': False})
+        self.assertEqual(self.panel.recovery_button.text(), 'Resume')
+        self.assertEqual(len(self.commands), 1)
+        self.panel.recovery_button.click()
+        self.assertEqual(self.commands[-1], {'type': 'resume_turn', 'task_id': 'current'})
+        self.panel.handle_event({'type': 'turn_resumed'})
+        self.assertTrue(self.panel.recovery_button.isHidden())
+
     def tearDown(self):
         self.panel.process = None; self.panel.close(); KEEP.append(self.panel)
         for _ in range(4): app.processEvents()
