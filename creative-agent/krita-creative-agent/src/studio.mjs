@@ -886,6 +886,8 @@ export class StudioRuntime extends PaintingRuntime {
       }
     } catch {this.executionSettings=executionSettings();}
     await super.initialize();
+    // Only the companion holding the writer lock can retire abandoned revisions.
+    await this.store.recoverScenes?.().catch(()=>this.emit({type:'status',message:'Scene cleanup deferred.'}));
     // Plugin journals still kept as JSON move into each chat's journal database (phase C). The
     // plugin converts them, so only it writes its journal; a chat opened meanwhile converts itself.
     this.importJournals().catch(()=>{});

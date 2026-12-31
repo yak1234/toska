@@ -295,3 +295,36 @@ test('references of chats saved before they were images are imported, keeping th
   assert.equal(f.store.db.get('SELECT updated_at FROM chats WHERE id = ?', id).updated_at, '2026-01-01T00:00:00.000Z');
   assert.match((await f.store.load(id)).study.references[0].sha256, /^[0-9a-f]{64}$/);
 });
+
+test('SurrealKV owns the registry after legacy save. A failed SQLite publication preserves the previous revision',async t=>{
+  const {store,study,goal,open,root,id}=await fixture(t);
+  const element={name:'Lamp',aliases:[],move:1,bounds:[20,30,50,60],group_id:null,layer_ids:['ink'],depth:0,depth_source:'finder'};
+  study.elements=[element];
+  store.write(store.serialize(study,goal)); // original embedded registry
+  const legacy=await store.load(id);
+  assert.deepEqual(legacy.study.elements,[element]);
+  await store.saveStudy(legacy.study,legacy.goal);
+  const pointer=JSON.parse(store.recordText(id));
+  assert.equal(pointer.study.elements,undefined);
+  assert.match(pointer.scene_revision,/^[0-9a-f]{64}$/);
+  const write=store.write;
+  store.write=()=>{throw Error('injected SQLite failure')};
+  await assert.rejects(store.saveStudy({...study,elements:[{...element,name:'Chair'}]},goal),/injected SQLite/);
+  store.write=write;
+  store.close();
+  const resumed=open({projectRoot:root});
+  assert.deepEqual((await resumed.load(id)).study.elements,[element]);
+  await resumed.saveStudy({...study,elements:[]},goal);
+  assert.deepEqual((await resumed.load(id)).study.elements,[]);
+  await assert.rejects(resumed.portable(pointer),/missing/);
+});
+
+test('matching registry names in different chats do not share storage or deletion',async t=>{
+  const {store,study,goal,id}=await fixture(t);
+  const second=randomUUID();
+  const element={name:'Man',move:2,aliases:[],layer_ids:['figure'],bounds:[0,0,10,20]};
+  for(const chat of [id,second]) await store.saveStudy({...study,id:chat,elements:[element]},goal);
+  assert.notEqual(store.sceneRevision(id),store.sceneRevision(second));
+  await store.delete(id);
+  assert.deepEqual((await store.load(second)).study.elements,[element]);
+});

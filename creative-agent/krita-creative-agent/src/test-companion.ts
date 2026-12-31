@@ -142,7 +142,7 @@ export class TestCompanion {
     const config = { ...this.base, paintings_dir: this.folder, data_dir: data, output: data, legacy_output: undefined, loopGuards: options.loopGuards !== false };
     await writeFile(join(this.folder, 'companion-config.json'), JSON.stringify(config, null, 2));
     this.child = this.spawn(this.base.node, [this.base.companion], { cwd: dirname(this.base.companion),
-      env: companionEnv(process.env, join(this.folder, 'companion-config.json'), options.env) });
+      env: { ...companionEnv(process.env, join(this.folder, 'companion-config.json'), options.env), TOSKA_QA_TOOL_INDEX: "1" } });
     this.child.stdout.on('data', chunk => this.read(String(chunk)));
     this.child.stderr.on('data', chunk => { const text = String(chunk).trim(); if (text) this.status.errors.push(text.slice(0, 500)); });
     this.child.on('exit', () => { this.status.exited = true; this.notify(); });

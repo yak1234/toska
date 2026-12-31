@@ -49,13 +49,14 @@ export async function exportChats(store, destination, { ids } = /** @type {{ids?
       'exported_at', new Date().toISOString(), 'chats', String(chosen.length));
     for (const id of chosen) {
       // The journal must be complete in its main file before it is copied.
+      const chat = store.db.get(`SELECT ${CHAT_COLUMNS} FROM chats WHERE id = ? AND project_id = ?`, id, store.projectId);
+      if (!chat) throw new Error('Conversation not found: ' + id);
+      chat.record = JSON.stringify(await store.portable(JSON.parse(store.history.get([id],chat.record))));
       archive.transaction(() => {
-        const chat = store.db.get(`SELECT ${CHAT_COLUMNS} FROM chats WHERE id = ? AND project_id = ?`, id, store.projectId);
-        if (!chat) throw new Error('Conversation not found: ' + id);
         archive.run(`INSERT INTO chats(${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, ...CHAT_COLUMNS.split(', ').map(column => chat[column]));
         for (const row of store.db.all('SELECT chat_id, key, created_at FROM sessions WHERE chat_id = ?', id))
           archive.run('INSERT INTO sessions VALUES (?, ?, ?)', row.chat_id, row.key, row.created_at);
-        for (const row of store.db.all('SELECT chat_id, key, seq, entry FROM session_entries WHERE chat_id = ?', id))
+        for (const row of store.history.entries(store.db.all('SELECT chat_id, key, seq, entry FROM session_entries WHERE chat_id = ?', id)))
           archive.run('INSERT INTO session_entries VALUES (?, ?, ?, ?)', row.chat_id, row.key, row.seq, row.entry);
         for (const row of store.db.all('SELECT chat_id, key, seq, sha256 FROM entry_images WHERE chat_id = ?', id))
           archive.run('INSERT INTO entry_images VALUES (?, ?, ?, ?)', row.chat_id, row.key, row.seq, row.sha256);
@@ -97,6 +98,8 @@ export async function importArchive(store, source, { replace = false } = {}) {
     for (const chat of archive.all(`SELECT ${CHAT_COLUMNS} FROM chats ORDER BY id`)) {
       const existing = store.db.get('SELECT project_id FROM chats WHERE id = ?', chat.id);
       if (existing && !replace) { report.skipped.push(chat.id); continue; }
+      const portable=JSON.parse(chat.record);
+      if (portable.scene_revision || portable.study?.id!==chat.id) throw new Error('Invalid portable scene record.');
       if (existing) await store.delete(chat.id).catch(error => { throw new Error('Could not replace ' + chat.title + ': ' + error.message); });
       const directory = store.studyDirectory(chat.id);
       await rm(directory, { recursive: true, force: true });
@@ -106,13 +109,15 @@ export async function importArchive(store, source, { replace = false } = {}) {
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, file.bytes);
       }
+      chat.record=JSON.stringify(await store.scenes.stage(portable,store.sceneOwner(chat.id)));
       store.db.transaction(() => {
+        chat.record=store.history.put([chat.id],chat.record);
         store.db.run(`INSERT INTO chats(project_id, ${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           store.projectId, ...CHAT_COLUMNS.split(', ').map(column => chat[column]));
         for (const row of archive.all('SELECT key, created_at FROM sessions WHERE chat_id = ?', chat.id))
           store.db.run('INSERT INTO sessions(chat_id, key, created_at) VALUES (?, ?, ?)', chat.id, row.key, row.created_at);
         for (const row of archive.all('SELECT key, seq, entry FROM session_entries WHERE chat_id = ?', chat.id))
-          store.db.run('INSERT INTO session_entries(chat_id, key, seq, entry) VALUES (?, ?, ?, ?)', chat.id, row.key, row.seq, row.entry);
+          store.db.run('INSERT INTO session_entries(chat_id, key, seq, entry) VALUES (?, ?, ?, ?)', chat.id, row.key, row.seq, store.history.put([chat.id,row.key,row.seq],row.entry));
         for (const row of archive.all('SELECT DISTINCT i.sha256, i.mime, i.bytes, i.created_at FROM images i JOIN entry_images e ON e.sha256 = i.sha256 WHERE e.chat_id = ?', chat.id))
           store.db.run('INSERT INTO images(sha256, mime, bytes, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', row.sha256, row.mime, row.bytes, row.created_at);
         for (const row of archive.all('SELECT key, seq, sha256 FROM entry_images WHERE chat_id = ?', chat.id))

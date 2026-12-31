@@ -1,5 +1,5 @@
 // @ts-check
-/** Agent records for one project, in SQLite. Artwork is never moved, opened, or saved here.
+/** Agent records indexed in SQLite with local SurrealDB payloads. Artwork is never moved, opened, or saved here.
  *
  * The project folder holds only `.creative-agent/project.json` (its id). Records live in the data
  * directory: `records.sqlite` (every project's chats) and `chats/<id>/`, each chat's working folder
@@ -11,6 +11,8 @@ import { access, copyFile, cp, mkdir, readFile, readdir, realpath, rename, rm, r
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { openDatabase, readRows } from './db.mjs';
+import { openHistory } from './history.mjs';
+import { SceneStore } from './scene-store.mjs';
 import { SessionStore, sessionSchema, chatImageSchema } from './session-store.mjs';
 import { imageInfo } from './files.mjs';
 
@@ -80,6 +82,7 @@ export class ProjectStore {
       throw new Error('Agent records must use a separate folder inside the project.');
     // App files (settings, model connections, decision endpoints) live with the records.
     this.stateDirectory = resolve(dataDirectory ?? this.projectStateDirectory);
+    this.scenes = new SceneStore(this.stateDirectory);
     this.chatsDirectory = join(this.stateDirectory, 'chats');
     this.studiesDirectory = this.chatsDirectory;               // the name earlier modules use
     this.oldStudiesDirectory = join(this.projectStateDirectory, 'studies');
@@ -102,16 +105,26 @@ export class ProjectStore {
       const info = await readJson(manifest);
       if (info.version !== SCHEMA) throw new Error('This project needs a compatible Creative Agent version.');
       this.projectId = info.id;
-      this.db = openDatabase(join(this.stateDirectory, 'records.sqlite'), { migrations: MIGRATIONS });
-      this.sessions = new SessionStore(this.db, this.chatsDirectory);
+      const index = join(this.stateDirectory, 'records.sqlite');
+      if (!await exists(index) && await exists(join(this.stateDirectory,'chat-history')))
+        throw Error('Missing Toska records index. Restore records.sqlite with its matching chat-history.');
+      this.history = openHistory(this.stateDirectory);
+      this.db = openDatabase(index, { migrations: [...MIGRATIONS, db => {
+        this.history.migrate(db);
+        const view = db.get("SELECT sql FROM sqlite_master WHERE name='storage_usage'").sql;
+        db.exec('DROP VIEW storage_usage');
+        db.exec(view.replace('length(c.record)', "json_extract(c.record,'$.bytes')").replace('length(e.entry)', "json_extract(e.entry,'$.bytes')"));
+      }] });
+      this.history.collect(this.db);
+      this.sessions = new SessionStore(this.db, this.chatsDirectory, this.history);
       const now = new Date().toISOString();
       this.db.run(`INSERT INTO projects(id, root, created_at, last_opened_at) VALUES (?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET root = excluded.root, last_opened_at = excluded.last_opened_at`, info.id, this.projectRoot, info.created_at ?? now, now);
       if (this.stateDirectory !== this.projectStateDirectory) await this.moveAppFiles();
       return info;
-    })().catch(error => { this.initialized = null; throw error; });
+    })().catch(error => { this.close(); throw error; });
   }
-  close() { this.db?.close(); this.db = null; this.initialized = null; }
+  close() { this.db?.close(); this.db = null; this.history?.close(); this.history = null; this.initialized = null; }
   async moveAppFiles() {
     for (const name of APP_FILES) {
       const from = join(this.projectStateDirectory, name), to = join(this.stateDirectory, name);
@@ -158,13 +171,35 @@ export class ProjectStore {
     if (this.db.get('SELECT 1 AS found FROM chats WHERE id = ?', study.id)) throw new Error('This conversation already exists.');
     return this.saveStudy(study, goal);
   }
+  async recoverScenes() {
+    const rows=this.db.all("SELECT json_extract(record,'$.scene_revision') AS rev FROM chats");
+    await this.scenes.recover(new Set(rows.map(r=>r.rev).filter(Boolean)));
+  }
+  sceneOwner(id) { return JSON.stringify([this.projectId,id]); }
+  sceneRevision(id) {
+    return this.db.get("SELECT json_extract(record,'$.scene_revision') AS rev FROM chats WHERE id=? AND project_id=?",id,this.projectId)?.rev;
+  }
+  async portable(record) {
+    return this.scenes.expand(record,this.sceneOwner(record.study.id));
+  }
   async saveStudy(study, goal = null) {
     const record = this.serialize(structuredClone(study), structuredClone(goal));
     const task = this.writeQueue.catch(() => {}).then(async () => {
       await this.initialize();
       const directory = await this.checkDirectory(study.id);
       await this.storeReferences(record, study);
-      this.db.transaction(() => { this.write(record); this.holdReferences(record); });
+      const owner=this.sceneOwner(study.id), previous=this.sceneRevision(study.id);
+      const packed=await this.scenes.stage(record,owner,previous);
+      try {
+        this.db.transaction(() => { this.write(packed); this.holdReferences(record); });
+      } catch (error) {
+        if (packed.scene_revision && packed.scene_revision!==previous)
+          await this.scenes.discard(owner,packed.scene_revision).catch(()=>{});
+        throw error;
+      }
+      // A cleanup failure cannot invalidate an already published checkpoint.
+      if (previous && previous!==packed.scene_revision)
+        await this.scenes.discard(owner,previous).catch(()=>{});
       return this.hydrate(record, directory);
     });
     this.writeQueue = task;
@@ -183,7 +218,7 @@ export class ProjectStore {
       ON CONFLICT(id) DO UPDATE SET title = excluded.title, painting_file = excluded.painting_file, status = excluded.status,
         mode = excluded.mode, thumbnail = excluded.thumbnail, search_text = excluded.search_text, record = excluded.record, updated_at = excluded.updated_at`,
       study.id, this.projectId, title, study.painting_file ?? null, status, goal?.mode ?? 'ask', thumbnail ? decode(thumbnail) : null, search,
-      JSON.stringify(record), record.updated_at, record.updated_at);
+      this.history.put([study.id],JSON.stringify(record)), record.updated_at, record.updated_at);
   }
   // References live in the images table (each once, across chats); the file in the chat folder is
   // a copy recreated on open (storage-layout 2.2). A new reference is stored the first time it is saved.
@@ -231,7 +266,7 @@ export class ProjectStore {
     await this.initialize();
     let stored = 0;
     for (const { id, record: text } of this.db.all('SELECT id, record FROM chats WHERE project_id = ?', this.projectId)) {
-      const record = JSON.parse(text);
+      const record = JSON.parse(this.history.get([id],text));
       const missing = (record.study.references ?? []).filter(r => !r.sha256);
       if (!missing.length && this.db.get('SELECT 1 AS found FROM chat_images WHERE chat_id = ?', id)) continue;
       await this.storeReferences(record);
@@ -256,14 +291,14 @@ export class ProjectStore {
     return { study, goal, directory, paintingPath, missingPainting: !!paintingPath && !await exists(paintingPath), updated_at: record.updated_at };
   }
   /** The stored record text of a chat (for tools that look for file references in it). */
-  recordText(id) { return this.db?.get('SELECT record FROM chats WHERE id = ?', id)?.record ?? ''; }
+  recordText(id) { const row=this.db?.get('SELECT record FROM chats WHERE id = ?', id); return row ? this.history.get([id],row.record) : ''; }
   async load(id) {
     await this.initialize();
     const directory = this.studyDirectory(id);
     const row = this.db.get('SELECT project_id, record FROM chats WHERE id = ?', id);
     if (row) {
       if (row.project_id !== this.projectId) throw new Error('This conversation belongs to another project. Open that project to continue it.');
-      return this.hydrate(JSON.parse(row.record), directory);
+      return this.hydrate(await this.portable(JSON.parse(this.history.get([id],row.record))), directory);
     }
     if (await exists(join(this.oldStudiesDirectory, id, 'record.json')) || await exists(join(directory, 'record.json'))) {
       const report = await this.migrateProjectFolder({ id });
@@ -323,7 +358,10 @@ export class ProjectStore {
     const row = this.db.get('SELECT project_id FROM chats WHERE id = ?', id);
     if (!row) throw Object.assign(new Error('Conversation not found.'), { code: 'ENOENT' });
     if (row.project_id !== this.projectId) throw new Error('This conversation belongs to another project.');
+    const rev=this.sceneRevision(id);
     this.db.transaction(() => { this.sessions.deleteChat(id); this.db.run('DELETE FROM chats WHERE id = ?', id); });
+    this.history.collect(this.db);
+    await this.scenes.discard(this.sceneOwner(id),rev);
     await rm(this.studyDirectory(id), { recursive: true, force: true });
   }
   /** Bytes per chat of this project: its record and its working folder. */
@@ -420,7 +458,7 @@ export class ProjectStore {
         };
         const study = mapPaths(record.study, remap); study.id = identifier;
         const goal = mapPaths(record.goal, remap);
-        this.write({ ...this.serialize(study, goal), updated_at: record.updated_at ?? new Date().toISOString() });
+        this.db.transaction(()=>this.write({ ...this.serialize(study, goal), updated_at: record.updated_at ?? new Date().toISOString() }));
         for (const name of ['record.json', 'study.json', 'goal.json', '.paths-moved']) await rm(join(destination, name), { force: true });
         report.imported.push(identifier);
       } catch (error) { report.errors.push({ id: identifier, error: error.message }); }
@@ -443,7 +481,8 @@ export class ProjectStore {
     for (const { id } of this.db.all('SELECT id FROM chats WHERE project_id = ? ORDER BY id', this.projectId)) {
       const source = this.studyDirectory(id), destination = join(this.oldStudiesDirectory, id);
       try {
-        const record = JSON.parse(this.recordText(id));
+        const rev=this.sceneRevision(id);
+        const record = await this.portable(JSON.parse(this.recordText(id)));
         if (await exists(destination)) throw new Error('The project already has a folder for this chat.');
         const decode = this.decoder(id);
         const encode = path => {
@@ -471,6 +510,8 @@ export class ProjectStore {
         await atomicJson(join(source, 'record.json'), { version: SCHEMA, updated_at: record.updated_at, study, goal: mapPaths(record.goal, encode) });
         await moveFolder(source, destination);
         this.db.run('DELETE FROM chats WHERE id = ?', id);
+        this.history.collect(this.db);
+        await this.scenes.discard(this.sceneOwner(id),rev);
         report.restored.push(id);
       } catch (error) { report.errors.push({ id, error: error.message }); }
     }

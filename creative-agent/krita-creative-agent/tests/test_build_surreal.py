@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import importlib.util
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+spec = importlib.util.spec_from_file_location('scene_builder', Path(__file__).resolve().parents[1] / 'scripts/build-release.py')
+builder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(builder)
+
+
+class SceneRelease(TestCase):
+    def test_engine_license_is_copied_in_full_regardless_of_npm_metadata(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root / 'deps/@surrealdb/node-native-darwin-arm64'
+            package.mkdir(parents=True)
+            (package/'package.json').write_text('{"license":"Apache-2.0"}')
+            terms = 'Business Source License 1.1\nFull engine terms'
+            (package/'LICENSE').write_text(terms)
+            companion = root/'companion'
+            notice = builder.bundle_surreal(root/'deps', companion, 'arm64')
+            self.assertIn(terms, notice)
+            self.assertEqual((companion/'SURREALDB-NOTICE.txt').read_text(), notice)
+
+    def test_unexpected_engine_license_fails_build(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root / 'deps/@surrealdb/node-native-darwin-x64'
+            package.mkdir(parents=True)
+            (package/'package.json').write_text('{}')
+            (package/'LICENSE').write_text('Changed terms')
+            with self.assertRaisesRegex(ValueError, 'license'):
+                builder.bundle_surreal(root/'deps', root/'companion', 'x64')
+
+    def test_release_rejects_user_history(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'main.mjs').touch()
+            builder.reject_profile_data(root)
+            for name in ('records.sqlite', 'records.sqlite-wal', 'chat-history', 'scene-memory', 'chats', ':memory:.ses'):
+                (root/name).touch()
+                with self.assertRaisesRegex(ValueError, 'Private profile'):
+                    builder.reject_profile_data(root)
+                (root/name).unlink()

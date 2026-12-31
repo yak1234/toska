@@ -1,5 +1,5 @@
 // @ts-check
-// Chat logs in SQLite (storage-layout phase B). The Pi SDK's SessionManager keeps a session as a
+// Chat logs in SurrealDB with SQLite indexes (storage-layout phase B). The Pi SDK's SessionManager keeps a session as a
 // JSONL file; this adapter keeps the same entries as rows and every image once, by content hash.
 // The session's "file" path stays its identity (chats/<id>/sessions/<name>.jsonl) but no file is
 // written. The SDK is pinned (0.84.3); the members used here that are not public API are listed in
@@ -72,7 +72,7 @@ function restoreImages(value, image) {
 }
 
 export class SessionStore {
-  constructor(db, chatsDirectory) { this.db = db; this.chatsDirectory = resolve(chatsDirectory); }
+  constructor(db, chatsDirectory, history) { this.history = history; this.db = db; this.chatsDirectory = resolve(chatsDirectory); }
   /** chats/<chat>/<key> -> {chat, key}; null for a path outside the chat folders. */
   locate(path) {
     const part = relative(this.chatsDirectory, resolve(path)).split(sep);
@@ -91,7 +91,7 @@ export class SessionStore {
     for (const [sha256, { mime, bytes }] of found)
       this.db.run('INSERT INTO images(sha256, mime, bytes, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', sha256, mime, bytes, now);
     this.db.run('INSERT INTO session_entries(chat_id, key, seq, entry) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id, key, seq) DO UPDATE SET entry = excluded.entry',
-      where.chat, where.key, seq, JSON.stringify(stored));
+      where.chat, where.key, seq, this.history.put([where.chat,where.key,seq],JSON.stringify(stored)));
     this.db.run('DELETE FROM entry_images WHERE chat_id = ? AND key = ? AND seq = ?', where.chat, where.key, seq);
     for (const sha256 of found.keys())
       this.db.run('INSERT INTO entry_images(chat_id, key, seq, sha256) VALUES (?, ?, ?, ?)', where.chat, where.key, seq, sha256);
@@ -110,11 +110,11 @@ export class SessionStore {
       if (!cache.has(sha256)) cache.set(sha256, Buffer.from(this.db.get('SELECT bytes FROM images WHERE sha256 = ?', sha256)?.bytes ?? []).toString('base64'));
       return cache.get(sha256);
     };
-    return this.db.all('SELECT entry FROM session_entries WHERE chat_id = ? AND key = ? ORDER BY seq', where.chat, where.key)
+    return this.history.entries(this.db.all('SELECT chat_id,key,seq,entry FROM session_entries WHERE chat_id = ? AND key = ? ORDER BY seq', where.chat, where.key))
       .map(row => restoreImages(JSON.parse(row.entry), image));
   }
   /** Entries as stored (images as references), for diagnostics. */
-  stored(where) { return this.db.all('SELECT entry FROM session_entries WHERE chat_id = ? AND key = ? ORDER BY seq', where.chat, where.key).map(row => JSON.parse(row.entry)); }
+  stored(where) { return this.history.entries(this.db.all('SELECT chat_id,key,seq,entry FROM session_entries WHERE chat_id = ? AND key = ? ORDER BY seq', where.chat, where.key)).map(row => JSON.parse(row.entry)); }
   /** Stored PNG images larger than minBytes, largest first: candidates for a JPEG copy. */
   pngImages(minBytes = 100 * 1024) {
     // Only chat-log images: references must keep their exact pixels (the reference painter samples them).
@@ -140,7 +140,7 @@ export class SessionStore {
       };
       for (const use of this.db.all('SELECT chat_id, key, seq FROM entry_images WHERE sha256 = ?', oldSha)) {
         const row = this.db.get('SELECT entry FROM session_entries WHERE chat_id = ? AND key = ? AND seq = ?', use.chat_id, use.key, use.seq);
-        this.db.run('UPDATE session_entries SET entry = ? WHERE chat_id = ? AND key = ? AND seq = ?', JSON.stringify(swap(JSON.parse(row.entry))), use.chat_id, use.key, use.seq);
+        this.db.run('UPDATE session_entries SET entry = ? WHERE chat_id = ? AND key = ? AND seq = ?', this.history.put([use.chat_id,use.key,use.seq],JSON.stringify(swap(JSON.parse(this.history.get([use.chat_id,use.key,use.seq],row.entry))))), use.chat_id, use.key, use.seq);
         this.db.run('INSERT INTO entry_images(chat_id, key, seq, sha256) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', use.chat_id, use.key, use.seq, newSha);
       }
       this.db.run('DELETE FROM entry_images WHERE sha256 = ?', oldSha);

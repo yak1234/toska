@@ -77,7 +77,7 @@ def bundle_image_resizing(dependency_root, companion, esbuild, root, pi_ai):
 
 # Packages the bundle leaves outside and loads from node_modules beside it: VTracer (the mass map, guide-masses.ts) reads
 # its WebAssembly from its own folder. Pure JS and wasm, no install script, no dependencies.
-EXTERNAL_PACKAGES = ('@visioncortex/vtracer',)
+EXTERNAL_PACKAGES = ('@visioncortex/vtracer', '@surrealdb/node-native')
 
 
 def copy_external_packages(dependency_root, companion, names=EXTERNAL_PACKAGES):
@@ -206,6 +206,17 @@ def validate_shape_worker(node, companion):
         raise ValueError('The bundled shape worker did not start with onnxruntime-node: ' + (result.stdout + result.stderr)[-2000:])
 
 
+def bundle_surreal(dependency_root, companion, arch):
+    package = '@surrealdb/node-native-darwin-' + arch
+    copy_external_packages(dependency_root, companion, (package,))
+    license_text = (dependency_root / package / 'LICENSE').read_text()
+    if 'Business Source License 1.1' not in license_text:
+        raise ValueError('Review the SurrealDB engine license before shipping.')
+    notice = 'Toska uses SurrealDB 4.1.6 for local painting memory.\nhttps://surrealdb.com/legal\n\n' + license_text
+    (companion / 'SURREALDB-NOTICE.txt').write_text(notice)
+    return notice
+
+
 def bundle_companion(root, dependency_root, companion, lock, arch):
     esbuild = dependency_root / '.bin' / 'esbuild'
     if not esbuild.exists(): raise ValueError('esbuild is missing; run npm ci (it is a pinned devDependency).')
@@ -219,6 +230,10 @@ def bundle_companion(root, dependency_root, companion, lock, arch):
                             cwd=root, text=True, capture_output=True, env={**os.environ, 'NODE_PATH': str(pi_ai)})
     if result.returncode or 'warning' in result.stderr.lower():
         raise ValueError('Bundling the companion failed or warned: ' + (result.stderr or result.stdout)[-2000:])
+    subprocess.run([str(esbuild), str(root / 'src/history-worker.mjs'), '--bundle', '--platform=node', '--format=esm',
+                    '--target=node22', '--external:@surrealdb/node-native', '--banner:js=' + BANNER,
+                    '--outfile=' + str(companion / 'src/history-worker.mjs')], cwd=root, check=True,
+                   env={**os.environ, 'NODE_PATH': str(pi_ai)})
     bundle_image_resizing(dependency_root, companion, esbuild, root, pi_ai)
     copy_external_packages(dependency_root, companion)
     bundle_shape_worker(root, companion, esbuild, dependency_root, arch)
@@ -242,7 +257,7 @@ def bundle_companion(root, dependency_root, companion, lock, arch):
     (companion / 'pi-package').mkdir()
     shutil.copy2(dependency_root / '@earendil-works/pi-coding-agent/package.json', companion / 'pi-package/package.json')
     # Bundled code keeps its licenses: one file with every shipped package's license text.
-    sections = []
+    sections = [bundle_surreal(dependency_root, companion, arch)]
     for name, entry in sorted(lock['packages'].items()):
         if not name or entry.get('dev'): continue
         folder = dependency_root.parent / name
@@ -314,6 +329,14 @@ def sign_native_files(companion, identity, runner=subprocess.run):
     return signed
 
 
+def reject_profile_data(staging):
+    for path in staging.rglob('*'):
+        name = path.name.lower()
+        if name in {'chat-history', 'scene-memory', 'chats', 'creative-agent-config.json'} or name.endswith(
+                ('.sqlite', '.sqlite-wal', '.sqlite-shm', '.sqlite-journal', '.surrealkv', '.ses')):
+            raise ValueError('Private profile data in release staging: ' + str(path.relative_to(staging)))
+
+
 def finish_release(staging, package, details, node_spec, packages):
     """Stamp the build identity and write the manifest of every file (signed native files included: sign them first)."""
     companion = staging / 'companion'
@@ -321,6 +344,7 @@ def finish_release(staging, package, details, node_spec, packages):
     # from their own digest and then separately covered by the file list.
     old_info = companion / 'build-info.json'
     if old_info.exists(): old_info.unlink()
+    reject_profile_data(staging)
     payload = inventory(staging)
     build_id = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     info = {'version': package['version'], 'protocol_version': 2, 'build_id': build_id,
@@ -394,6 +418,10 @@ def build(destination, node=None, root=ROOT, plugin=None, node_spec=None, depend
         validate_shape_worker(node, companion)
         validate_upscale_worker(node, companion)
         validate_external_packages(node, companion)
+        subprocess.run([str(node), '--input-type=module', '-e',
+                        "import {SurrealNodeEngine} from '@surrealdb/node-native'; "
+                        "const db=await SurrealNodeEngine.connect('mem://',{}); await db.free()"],
+                       cwd=companion, check=True, capture_output=True, timeout=30)
         manifest = finish_release(staging, package, details, node_spec, packages)
         staging.rename(destination)
         return {key: manifest[key] for key in ('version','build_id','platform','architecture','node','validation','live_krita_verified','clean_mac_verified')}

@@ -18,10 +18,14 @@ const TEST_TIMEOUT_MS = 120000;
 // shell would send unit tests to a paid endpoint and make them pass or fail by machine. Tests that need a key set their own.
 const env = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch };
 for (const name of ['OPENROUTER_API_KEY', 'OPENAI_API_KEY', 'TYPESAFE_API_KEY']) delete env[name];
-const child = spawn(process.execPath, ['--test', `--test-timeout=${TEST_TIMEOUT_MS}`, ...process.argv.slice(2), ...tests], {
-  cwd: root, stdio: 'inherit', env });
-const stop = signal => child.kill(signal);
+// Node also applies --test-timeout to each isolated file. Studio has hundreds
+// of real database fixtures. Run it alone so only individual tests use that limit.
+const studio = join('tests','studio.test.mjs');
+const groups = [tests.filter(file => file !== studio), ['--experimental-test-isolation=none',studio]];
+const children = groups.map(args => spawn(process.execPath, ['--test', `--test-timeout=${TEST_TIMEOUT_MS}`, ...process.argv.slice(2), ...args], {
+  cwd: root, stdio: 'inherit', env }));
+const stop = signal => children.forEach(child => child.kill(signal));
 process.on('SIGINT', stop); process.on('SIGTERM', stop);
-const code = await new Promise(resolve => child.on('close', (status, signal) => resolve(status ?? (signal ? 1 : 0))));
+const codes = await Promise.all(children.map(child => new Promise(resolve => child.on('close', (status, signal) => resolve(status ?? (signal ? 1 : 0))))));
 await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
-process.exit(code);
+process.exit(codes.find(Boolean) ?? 0);

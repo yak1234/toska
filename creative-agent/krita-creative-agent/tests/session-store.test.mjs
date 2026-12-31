@@ -69,7 +69,7 @@ test('each image is stored once however often it is sent; deleting the chat remo
   for (let i = 0; i < 20; i++) { manager.appendMessage(user('again ' + i, [image])); manager.appendMessage(reply('ok')); }
   assert.equal(f.store.db.get('SELECT count(*) AS n FROM images').n, 1);
   assert.equal(f.store.db.get('SELECT count(*) AS n FROM entry_images').n, 20);
-  const stored = f.store.db.get("SELECT entry FROM session_entries WHERE entry LIKE '%\"ref\"%' LIMIT 1").entry;
+  const stored = f.store.history.entries(f.store.db.all('SELECT * FROM session_entries')).find(r=>r.entry.includes('"ref"')).entry;
   assert.ok(!stored.includes(png), 'entries hold a reference, not the bytes');
   const usage = await f.store.storageUsage();
   assert.ok(usage.chats[0].image_bytes > 0 && usage.chats[0].image_bytes < 200);

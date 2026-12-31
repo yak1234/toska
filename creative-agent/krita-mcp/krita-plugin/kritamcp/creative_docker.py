@@ -2107,10 +2107,33 @@ class CreativeAgentDocker(DockWidget):
         self.protected_action.setEnabled(self.protect_button.isEnabled())
         self.refresh_canvas_action.setEnabled(self.canvas_refresh.isEnabled()); self.detach_canvas_action.setEnabled(self.canvas_remove.isEnabled())
 
+    def show_scene_license(self):
+        try:
+            config = bundled_release.load_config(self.config_path())
+            root = os.path.dirname(os.path.dirname(config['companion']))
+            notice = os.path.join(root, 'SURREALDB-NOTICE.txt')
+            if not os.path.isfile(notice):
+                machine = 'arm64' if os.uname().machine == 'arm64' else 'x64'
+                notice = os.path.join(root, 'node_modules', '@surrealdb', 'node-native-darwin-' + machine, 'LICENSE')
+            with open(notice, encoding='utf-8') as handle:
+                license_text = handle.read()
+        except (KeyError, ValueError, OSError, AttributeError):
+            license_text = 'SurrealDB 4.1.6 • Business Source License 1.1\nhttps://surrealdb.com/legal'
+        dialog = QDialog(self)
+        dialog.setWindowTitle('SurrealDB • Local painting memory')
+        layout = QVBoxLayout(dialog)
+        view = QPlainTextEdit(dialog)
+        view.setReadOnly(True)
+        view.setPlainText(license_text)
+        layout.addWidget(view)
+        dialog.resize(660, 500)
+        dialog.exec()
+
     def refresh_more_menu(self):
         """What was the footer: the painting's state, its file and the chat's traces, plus Settings."""
         menu = self.more_menu; menu.clear()
         menu.addAction('Settings…', self.options_button.click)
+        menu.addAction('SurrealDB license…', self.show_scene_license)
         menu.addSeparator()
         state = menu.addAction(self.save_status.text()); state.setEnabled(False)
         shown = menu.addAction(self.folder_button.text(), self.folder_button.click); shown.setEnabled(self.folder_button.isEnabled())

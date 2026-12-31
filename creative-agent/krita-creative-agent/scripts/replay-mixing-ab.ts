@@ -16,7 +16,7 @@
 // <out>/replay-log.json (every step, what was sent, what the plugin answered, the image hash after it).
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 // The companion's .mjs modules carry no types for the strict config (allowJs off): typed here by what the replay uses.
 type Canvas = { width: number; height: number };
@@ -24,6 +24,9 @@ const { contourCommands } = await import('../src/contour-tool.mjs' as string) as
 const { generateStrokes } = await import('../src/stroke-generator.mjs' as string) as { generateStrokes: (recipe: unknown, canvas: Canvas) => unknown };
 import { passMixing, presetMixing, type MixingCatalog } from '../src/colour-mixing/pass-mixing.ts';
 
+const {openHistory} = await import('../src/history.mjs' as string) as {
+  openHistory(dir:string): {entries(rows:{entry:string}[]):{entry:string}[];close():void}
+};
 export type Arm = 'A' | 'B';
 export type Json = Record<string, any>;
 /** One painting action of the recording, with what its result said. */
@@ -51,7 +54,11 @@ export function readEntries(records: string, chatId?: string): { chatId: string;
     const chats = db.prepare('SELECT DISTINCT chat_id FROM session_entries').all() as { chat_id: string }[];
     const chosen = chatId ?? (chats.length === 1 ? chats[0].chat_id : undefined);
     if (!chosen) throw new Error(`records.sqlite holds ${chats.length} chats; name one with --chat.`);
-    const rows = db.prepare('SELECT entry FROM session_entries WHERE chat_id = ? ORDER BY key, seq').all(chosen) as { entry: string }[];
+    let rows = db.prepare('SELECT chat_id,key,seq,entry FROM session_entries WHERE chat_id = ? ORDER BY key, seq').all(chosen) as { entry: string }[];
+    if ((db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version >= 4) {
+      const history = openHistory(dirname(records));
+      try { rows = history.entries(rows); } finally { history.close(); }
+    }
     if (!rows.length) throw new Error('No session entries for chat ' + chosen);
     return { chatId: chosen, entries: rows.map(r => JSON.parse(r.entry)) };
   } finally { db.close(); }

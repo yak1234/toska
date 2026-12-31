@@ -21,6 +21,16 @@ In **Agent**, “Inspect the painting” also runs a read-only review. For whole
 
 The painter gets an overview and overlapping close-ups at actual canvas resolution. Large canvases can take multiple turns and use more image tokens. The report counts assessed views. If the canvas changes or the review stops early, check the coverage message before relying on the result.
 
+## Local chat history
+
+The first startup migrates this profile’s chat records and ordered session entries into embedded SurrealDB under `chat-history/`. The app checks the saved content before switching the index. A new profile starts empty. Toska updates include the migration code only. No conversation database is downloaded. SQLite retains search metadata, ordering, image bytes and links. If history is missing or damaged, restore the complete matching backup.
+
+Existing chats move their scene data on the next save. Use chat export to transfer a conversation. When making a manual backup, close Toska first and include the entire data directory, especially `chat-history/`, `scene-memory/`, `records.sqlite` and `chats/`, together with the painting files. Older builds cannot read the new scene records.
+
+### SurrealDB notice
+
+Toska includes SurrealDB 4.1.6 for local painting memory. The embedded engine ships under the Business Source License 1.1. See **More → SurrealDB license** in the companion panel or `SURREALDB-NOTICE.txt` in the companion bundle for the complete terms. No database server or cloud account is required.
+
 ## Tests
 
 `agent/ci.sh` at the root of the repository runs everything. To run one part:

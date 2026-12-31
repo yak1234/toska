@@ -82,3 +82,26 @@ test('a whole project exports; an unknown archive format is refused', async t =>
   await assert.rejects(importArchive(b.store, path), /different Creative Agent version/);
   assert.deepEqual(await b.store.list(), []);
 });
+
+test('portable scene archives restore both registry and directed edges in a fresh store',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'surreal archive '));
+  const a=await machine(root,'one'), b=await machine(root,'two');
+  t.after(async()=>{a.store.close();b.store.close();await rm(root,{recursive:true,force:true});});
+  const id=randomUUID(),path=join(root,'painting.archive');
+  const elements=['Man','Door'].map((name,i)=>({name,aliases:[],bounds:[i,3,40,100],layer_ids:[],move:1}));
+  const moves=[{number:1,status:'kept',request:'Place the man',scene_links:[{from:'Man',to:'Door',type:'IN_FRONT_OF',origin:'finder',confidence:.89,fromMove:1,toMove:1}]}];
+  await a.store.scenes.guidance(a.store.projectId,{op:'save',scope:'artist',text:'Never export this'});
+  await a.store.saveStudy({id,name:'Hall',references:[],elements,scene_notes:[{scope:'chat',id:'1',text:'Distinct doors'}]},{moves});
+  await exportChats(a.store,path);
+  await a.store.delete(id);
+  await importArchive(b.store,path);
+  const saved=await b.store.load(id);
+  assert.deepEqual(saved.study.elements,elements);
+  assert.deepEqual(saved.goal.moves,moves);
+  const graph=await b.store.scenes.query(b.store.sceneOwner(id),b.store.sceneRevision(id),saved.study.elements,saved.goal.moves,[],{subject:'Door'});
+  assert.equal(graph.backend,'surrealdb');
+  assert.equal(graph.edges[0].type,'IN_FRONT_OF');
+  const recall=await b.store.scenes.recall(b.store.sceneOwner(id),b.store.sceneRevision(id),saved.study.elements,saved.goal.moves,[],{query:'man'},b.store.projectId,saved.study.scene_notes);
+  assert.deepEqual(recall.guidance,['Distinct doors']);
+  assert.equal(recall.past[0].request,'Place the man');
+});

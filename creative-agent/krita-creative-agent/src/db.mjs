@@ -49,9 +49,11 @@ export function openDatabase(path, { migrations = [], synchronous = 'NORMAL' } =
     backup(destination) { db.prepare('VACUUM INTO ?').run(destination); },
     close() { statements.clear(); db.close(); },
   };
-  for (let index = version; index < migrations.length; index++) {
-    api.transaction(() => { migrations[index](api); db.exec(`PRAGMA user_version = ${index + 1}`); });
-  }
+  try {
+    for (let index = version; index < migrations.length; index++) {
+      api.transaction(() => { migrations[index](api); db.exec(`PRAGMA user_version = ${index + 1}`); });
+    }
+  } catch(error) { api.close(); throw error; }
   return api;
 }
 

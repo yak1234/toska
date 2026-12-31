@@ -59,7 +59,7 @@ async function chat(scenario: Scenario, run: number): Promise<Run> {
   const config = { ...base, paintings_dir: dir, data_dir: data, output: data, legacy_output: undefined, loopGuards: !args['no-guards'] };
   await writeFile(join(dir, 'companion-config.json'), JSON.stringify(config, null, 2));
   const companion: ChildProcessWithoutNullStreams = spawn(base.node, [base.companion], { cwd: dirname(base.companion),
-    env: { ...process.env, KRITA_CREATIVE_CONFIG: join(dir, 'companion-config.json') } });
+    env: { ...process.env, TOSKA_QA_TOOL_INDEX: '1', KRITA_CREATIVE_CONFIG: join(dir, 'companion-config.json') } });
   let buffer = '', ready = false, busy = false, busyStarts = 0, idleSince = Date.now(), chatId: string | null = null;
   let lastMove: any = null, goal: any = null;
   const waiters = new Set<{ test: () => boolean; done: () => void }>();

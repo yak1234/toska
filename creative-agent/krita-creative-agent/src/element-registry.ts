@@ -16,6 +16,12 @@ export type ElementRecord = {
   bounds: [number, number, number, number];
   fitted_id?: string | null;
   asset_name?: string | null;
+  origin?: 'transfer' | 'native' | 'edit' | 'foundation';
+  source_ids?: string[];
+  depth?: number;
+  depth_source?: 'placement' | 'finder' | 'painter';
+  canvas?: { width: number; height: number; target: number };
+  foundation?: { width: number; height: number; target: number };
   move: number;
   updated_at: string;
 };
@@ -72,6 +78,12 @@ export function registerElement(elements: readonly ElementRecord[], entry: Eleme
     bounds: [...entry.bounds] as ElementRecord['bounds'],
     move: entry.move,
     updated_at,
+    ...(entry.origin ? {origin:entry.origin} : {}),
+    ...(entry.source_ids?.length ? {source_ids:[...new Set(entry.source_ids)]} : {}),
+    ...(entry.canvas ? {canvas:{...entry.canvas}} : {}),
+    ...(entry.depth_source && typeof entry.depth === 'number' && entry.depth >= 0 && entry.depth <= 1
+      ? {depth:entry.depth,depth_source:entry.depth_source} : {}),
+    ...(entry.foundation ? { foundation: { ...entry.foundation } } : {}),
     ...(entry.fitted_id !== undefined ? { fitted_id: entry.fitted_id } : {}),
     ...(entry.asset_name !== undefined ? { asset_name: entry.asset_name } : {}),
   };
