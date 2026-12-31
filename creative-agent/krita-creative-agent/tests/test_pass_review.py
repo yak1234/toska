@@ -110,4 +110,20 @@ class PassReviewTests(unittest.TestCase):
         self.assertIn('review-failure', h._creative_unresolved(h._creative_session))
 
 
+
+
+
+class AutomaticLayerEvidence(unittest.TestCase):
+    def test_only_new_visible_layers_of_requested_move_and_clipped_bounds(self):
+        from types import SimpleNamespace
+        h = Harness()
+        paint(h, 'first', 'move-1')
+        paint(h, 'second', 'move-2', 'Woman left — coat')
+        paint(h, 'hidden', 'move-2')
+        h.doc.nodes[-1].setVisible(False)
+        h.doc.nodes[1].bounds = lambda: SimpleNamespace(x=lambda: -5, y=lambda: 23, width=lambda: 40, height=lambda: 50)
+        result = h.cmd_creative(dict(operation='list_passes', session_id='session', params={'element_stage': 'move-2'}))
+        self.assertEqual(result['element_layers'], [dict(layer_id='layer-2', group_id=None, title='Woman left — coat', bounds=[0, 23, 35, 50])])
+
+
 if __name__ == '__main__': unittest.main()

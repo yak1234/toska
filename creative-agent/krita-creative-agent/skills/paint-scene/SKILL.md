@@ -5,6 +5,8 @@ description: Paint a whole scene from a description on an empty or early canvas,
 
 # Paint a scene
 
+Check the recalled subjects and past corrections while planning. Use `search_scene` to locate older or repeated features by description or region. Inspect distinct instances at working scale. Preserve their individual character and the artist’s requested level of detail.
+
 1. **Plan the layout** before painting: horizon line height, the sky band, the ground, and each subject's
    target rectangle (size by distance), plus the light source. Say it in one or two lines.
 **AI images:** your instructions say how many this chat allows. Each step below uses its skill's AI image
@@ -24,3 +26,6 @@ route only while one is available; otherwise its hand-painted route. Never call 
 
 Keep one consistent style phrase in every asset prompt and the same palette in hand-painted steps (for example *"oil painting, visible impasto
 brushstrokes, cool blue night with warm gold lights"*) so the parts belong together.
+
+### Check the last kept move
+When local scene evidence includes `last_kept_visual_change`, inspect changed subjects individually. A closer match to another source can flag a swapped asset. Confirm it in the painting. Similarity can fall when adding another subject or improving a flawed AI reference. Preserve intentional changes. Never use a score to declare success, reject work or undo a move.

@@ -43,3 +43,17 @@ and tidies as stages are approved.
 On a copy of New Moscow in Toska (live, per AGENTS.md): after the underpainting and two element steps the stack reads
 like the structure above, no hidden leftovers remain, Met merges, the snapshot list holds at most 3 Toska snapshots,
 and snapshot time/memory are reported.
+
+## Extension — reversible element layers
+
+### Why
+A painted location and a layer are different things. A flattened scene can contain many visible elements without separately editable pixels. The artist needs to hide a later addition, compare with the painted foundation and restore the work without duplicating large documents.
+
+### What Changes
+Record the completed foundation and explicitly named element edits in the existing pass journal. Connect the element registry to owned layers and name eligible groups. Offer reversible visibility in Review painting changes. Keep numbered stages available. Leave references and artist layers alone.
+
+### Capabilities
+- `element-layer-review` adds reversible review of kept elements and work above the foundation.
+
+### Impact
+Companion keep paths, native pass metadata, review and tests. Builds on register-foundation-elements. This extension is independent of the deferred snapshot and filter experiments.

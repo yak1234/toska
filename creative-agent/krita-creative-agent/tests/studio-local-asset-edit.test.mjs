@@ -268,6 +268,7 @@ test('Stage 4: Paint it lands one move in move_ready; Keep leaves its layers, ti
     assert.equal(h.passes[2].args.count, 400);
     const element = h.runtime.study.elements.find(e => e.name === 'Vintage convertible');
     assert.ok(element); assert.equal(element.move, move.number); assert.equal(element.fitted_id, kept.id); assert.equal(element.asset_name, '05-vintage-convertible.png');
+    assert.deepEqual(element.source_ids, [kept.id, 'ref-car']);
     assert.deepEqual(element.layer_ids, ['layer-base', 'layer-finish', 'layer-accents']);
     assert.ok(h.events.some(e => e.type === 'asset_edit_closed' && e.id === id && e.reason === 'painted'));
 
@@ -277,6 +278,7 @@ test('Stage 4: Paint it lands one move in move_ready; Keep leaves its layers, ti
     await h.runtime.moveAction({ action: 'keep', move: move.number });
     assert.ok(!h.calls.some(c => c.operation === 'merge_passes'), 'Keep never flattens the edit\'s layers');
     assert.ok(h.calls.some(c => c.operation === 'tidy_kept' && c.params.stage_id === 'move-' + move.number), 'its rejected or replaced passes are still tidied');
+    assert.equal(h.calls.find(c => c.operation === 'tidy_kept' && c.params.stage_id === 'move-' + move.number).params.element, 'Vintage convertible');
     assert.deepEqual(ticked, [move.number], 'the folder step is ticked');
     assert.ok(h.runtime.study.elements.some(e => e.name === 'Vintage convertible' && e.move === move.number), 'the element stays registered');
   } finally { await h.close(); }

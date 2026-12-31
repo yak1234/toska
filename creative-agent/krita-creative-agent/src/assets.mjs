@@ -324,7 +324,7 @@ export function assetTools(runtime, { fetchImpl } = /** @type {{fetchImpl?: type
       }
       // The image exists (and may have cost money), so it counts; attach saves the chat with the new count.
       if (runtime.goal) runtime.goal.ai_images_used = (runtime.goal.ai_images_used ?? 0) + 1;
-      const reference = await attachAsset(runtime, { id: prepared.id, file: prepared.file, name: params.name, notes: params.prompt, source: { mode: params.mode, model: image.model } });
+      const reference = await attachAsset(runtime, { id: prepared.id, file: prepared.file, name: params.name, notes: params.prompt, source: { mode: params.mode, model: image.model, ...(params.edit_reference_id ? {edited_from:params.edit_reference_id} : {}) } });
       const note = verdict && !verdict.fallback ? { asset_check: { findings: verdict.findings.map(id => ADVICE[id]),
         probabilities: Object.fromEntries(Object.entries(verdict.probabilities).map(([k, v]) => [k, Math.round(v * 100) / 100])),
         ...(verdict.retried_tolerance ? { cutout_retried_at_tolerance: verdict.retried_tolerance } : {}) } } : {};

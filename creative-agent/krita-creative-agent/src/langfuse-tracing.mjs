@@ -66,16 +66,17 @@ export function maskSecrets(value, secrets = []) {
 
 // Pi message → OpenAI chat format, which Langfuse renders as a conversation
 // (tool calls as cards, images as media).
+const sceneTool=name=>name==='search_scene'||name==='query_scene';
 export function chatMessage(message) {
   const parts = content => typeof content === 'string' ? content : content.map(part =>
     part.type === 'image' ? { type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.data}` } }
       : { type: 'text', text: part.text ?? '' });
   if (message.role === 'user') return { role: 'user', content: parts(message.content) };
-  if (message.role === 'toolResult') return { role: 'tool', tool_call_id: message.toolCallId, name: message.toolName, content: parts(message.content) };
+  if (message.role === 'toolResult') return { role: 'tool', tool_call_id: message.toolCallId, name: message.toolName, content: sceneTool(message.toolName)?'[local scene]':parts(message.content) };
   if (message.role === 'assistant') {
     const text = message.content.filter(p => p.type === 'text').map(p => p.text).join('\n');
     const thinking = message.content.filter(p => p.type === 'thinking' && !p.redacted).map(p => p.thinking).join('\n');
-    const calls = message.content.filter(p => p.type === 'toolCall').map(p => ({ id: p.id, type: 'function', function: { name: p.name, arguments: JSON.stringify(p.arguments ?? {}) } }));
+    const calls = message.content.filter(p => p.type === 'toolCall').map(p => ({ id: p.id, type: 'function', function: { name: p.name, arguments: sceneTool(p.name)?'{}':JSON.stringify(p.arguments ?? {}) } }));
     return { role: 'assistant', content: text, ...(thinking ? { thinking } : {}), ...(calls.length ? { tool_calls: calls } : {}) };
   }
   return { role: message.role ?? 'custom', content: JSON.stringify(message) };
@@ -160,6 +161,7 @@ export class LangfuseTracing {
           run.pending = [output]; run.lastText = output.content || run.lastText;
           run.turnStart = new Date();
         } else if (event.type === 'tool_execution_start') {
+          if (sceneTool(event.toolName)) return;
           tools.set(event.toolCallId, this.start(run.root, event.toolName, { input: event.args }, { asType: 'tool' }, run.trace));
         } else if (event.type === 'tool_execution_end') {
           const tool = tools.get(event.toolCallId); tools.delete(event.toolCallId);

@@ -97,7 +97,7 @@ export interface LocalAssetEditHost {
   /** blendIntoGoal of the picture over `crop` with the feathered mask, into the goal and its sharpened view. */
   updateGoalFromLocalCrop(update: { edit: EditedCrop; crop: Rect; mask: MaskFile }, signal?: AbortSignal): Promise<void>;
   /** registerElement into the chat (pass fitted_id and asset_name every time). */
-  registerPaintedElement(entry: { name: string; group_id: string | null; layer_ids: string[]; bounds: Rect; fitted_id: string | null; asset_name: string | null }): void | Promise<void>;
+  registerPaintedElement(entry: { name: string; group_id: string | null; layer_ids: string[]; bounds: Rect; fitted_id: string | null; asset_name: string | null; source_ids?: string[] }): void | Promise<void>;
   /** An asset's name for the prompt and the move. */
   assetLabel?(id: string): string | null;
   emit(event: Record<string, unknown>): void;
@@ -269,6 +269,6 @@ export async function executeHybridCrispPaint(host: LocalAssetEditHost, state: L
   const split = (closing as { split?: unknown } | null)?.split;
   if (split) host.emit({ type: 'asset_edit_split', id: state.id, split, message: 'Krita split this edit into two undo steps (a pause over 120 s inside it).' });
   await host.registerPaintedElement({ name: part.trim() || moveName, group_id: groupId, layer_ids: [...layerIds], bounds: mask.bounds, fitted_id: edit.referenceId,
-    asset_name: names.length ? names.join(', ') : null });
+    source_ids: [...assetIds], asset_name: names.length ? names.join(', ') : null });
   return { moveName, groupId, layerIds, sharpened, finishDetail, accentCount, ...(split ? { split } : {}) };
 }

@@ -130,6 +130,7 @@ class Measures(unittest.TestCase):
     def test_the_footer_is_in_the_more_menu(self):
         self.panel.more_menu.aboutToShow.emit()
         labels = [action.text() for action in self.panel.more_menu.actions()]
+        self.assertIn('SurrealDB license…', labels)
         self.assertIn('Settings…', labels); self.assertIn(self.panel.folder_button.text(), labels)
         self.assertIn(self.panel.save_status.text(), labels)
 

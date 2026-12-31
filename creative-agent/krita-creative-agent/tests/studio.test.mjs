@@ -983,7 +983,7 @@ test('parallel preparation runs two isolated model requests beside one painter t
     assert.equal(peak,2);assert.equal(proposals,2);assert.equal(h.runtime.goal.status,'complete');
     assert.equal(h.calls.filter(c=>c.operation==='paint_pass').length,1);
     const id=h.runtime.study.id;await h.runtime.end();await h.runtime.resume(id);
-    assert.deepEqual(h.runtime.executionSettings,{concurrency:2,reasoning:'high',routing:'off',native_craft:true,move_size:'subject',merge_kept:true,auto_approve:'off',guides:true,reference_first:true,assets:'codex',ai_images:0,preview_additions:false,custom_effects:false,painting_skills:false,keep_screen_awake:false,sharpen_goal:'always',view_size:'auto',planner_model:'default',finder_model:'default',study_folder:true,decisions:{endpoint:'openrouter',model:'openai/gpt-6-luna-decisions'}});
+    assert.deepEqual(h.runtime.executionSettings,{concurrency:2,reasoning:'high',routing:'off',native_craft:true,move_size:'subject',merge_kept:true,auto_approve:'off',guides:true,reference_first:true,assets:'codex',ai_images:0,preview_additions:false,custom_effects:false,painting_skills:false,keep_screen_awake:false,sharpen_goal:'always',view_size:'auto',planner_model:'default',finder_model:'default',discover_elements:true,study_folder:true,decisions:{endpoint:'openrouter',model:'openai/gpt-6-luna-decisions'}});
     assert.equal(h.runtime.session.thinkingLevel,'off');
     assert.equal(h.runtime.goal.status,'paused');
   } finally {await h.close();}
@@ -4665,7 +4665,19 @@ test('34deca0e replay: the underpainting move closes when its transfer completes
   const luna=readingLuna({reference:text=>/than the reference/.test(text) ? 'change' : /closer to the reference/.test(text) ? 'return' : 'neither'});
   h.runtime.lunaClient=luna; await h.runtime.setExecutionSettings({routing:'evaluate'}); await h.runtime.setMode('agent');
   const classified=()=>luna.requests.filter(r=>r.purpose==='read-message').map(r=>r.parts.at(-1));
+  const scans=[];
+  h.runtime.boxReader=async ({images})=>{
+    scans.push(images);
+    return {text:JSON.stringify([{name:'left arch',bbox_2d:[125,250,500,750]}]),model:'test',cost:0};
+  };
   await h.runtime.prompt('Underpainting from the goal image.');
+  assert.equal(scans.length,1);
+  assert.equal(scans[0].length,1);
+  const [arch]=h.runtime.canvasElements();
+  assert.deepEqual(arch.bounds,[96,256,288,512]);
+  assert.equal(arch.move,1);
+  assert.deepEqual((await h.runtime.store.load(h.runtime.study.id)).study.elements,[arch]);
+  assert.match(h.runtime.context('agent'),/left arch/);
   const [first]=h.runtime.goal.moves;
   assert.equal(painter[1],1,'move 1 ended with its transfer: the painter was not asked again');
   assert.equal(first.finished,true); assert.equal(first.underpainting?.closed,true);
@@ -6299,4 +6311,166 @@ test('Agent respects a request to skip inspection',async()=>{
     await h.start('agent','Paint the entire composition without inspection.');
     assert.ok(h.requests.every(r=>!r.tools.some(t=>t.function.name==='inspect_canvas')));
   } finally {await h.close();}
+});
+
+test('foundation discovery only reads a completed move once and rejects stale or failed results', async()=>{
+ const h=await harness(()=>({content:'Ready.'}));
+ try {
+  await h.start('ask');
+  const r=h.runtime;
+  r.study.target_document_id='doc';
+  r.decodeImage=async()=>({width:2,height:2,data:Buffer.alloc(16)});
+  r.lastObservation={width:768,height:1024};
+  const begin=number=>(r.currentMove={number,actions:1,underpainting:{closed:true}});
+  let reads=0;
+  const ok=async()=>{ reads++; return {text:'[{"name":"arch","bbox_2d":[125,250,500,750]}]',model:'test',cost:0}; };
+  r.boxReader=ok;
+  const partial=begin(1); partial.underpainting.closed=false;
+  await r.discoverFoundation(partial);
+  r.executionSettings={...r.executionSettings,discover_elements:false};
+  await r.discoverFoundation(begin(2));
+  assert.equal(reads,0);
+  r.executionSettings.discover_elements=true;
+  const completed=begin(3);
+  await r.discoverFoundation(completed);
+  await r.discoverFoundation(completed);
+  assert.equal(reads,1);
+  assert.equal(r.assetEditDeps().elements()[0].name,'arch');
+  const original=r.study.elements;
+  r.boxReader=async()=>{throw new Error('offline');};
+  const replacement=begin(4);
+  await r.discoverFoundation(replacement);
+  assert.deepEqual(r.study.elements,[]);
+  r.reviewPass=async()=>{};
+  await r.rejectMove(replacement);
+  assert.deepEqual(r.study.elements,original);
+  r.boxReader=async()=>{r.study.target_document_id='another';return ok();};
+  await r.discoverFoundation(begin(5));
+  assert.deepEqual(r.study.elements,[]);
+  r.study.target_document_id='doc';
+  r.boxReader=async()=>{r.visualAbort.abort();return ok();};
+  await r.discoverFoundation(begin(6));
+  assert.deepEqual(r.study.elements,[]);
+  assert.equal(reads,3);
+ } finally {await h.close();}
+});
+
+test('automatic placement registers real layer bounds, source ancestry and depth in SQLite and restores on undo',async()=>{
+ const h=await harness(()=>({content:'Ready.'}));
+ try {
+  await layoutChat(h);
+  const r=h.runtime, [stock,man]=r.study.references, id='a'.repeat(32);
+  man.source={mode:'edit',edited_from:stock.id};
+  r.study.target_document_id='doc';
+  r.goal.composition={source_ids:[stock.id,man.id],appearances:[{source:2,name:'near leaf',depth:.9,foot:[.78,.95],height:.6}]};
+  r.goal.reference_jobs={[id]:[4]};
+  const move=r.currentMove={number:4,actions:1,finished:true};
+  r.goal.moves=[move];
+  const dir=join(r.study.directory,'reference-paintings');
+  await mkdir(dir,{recursive:true});
+  await writeFile(join(dir,id+'.json'),JSON.stringify({id,completed:32,status:'complete',recipe:{reference_id:man.id,target:[554,176,90,310]},layer_ids:['paint']}));
+  const evidence={document_id:'doc',width:768,height:512,element_layers:[{layer_id:'paint',title:'Man — underpainting',bounds:[557,179,85,304]}]};
+  r.bridge.call=async(op,args)=>{assert.equal(op,'list_passes');assert.equal(args.element_stage,'move-4');return evidence;};
+  await r.registerPaintedMove(move);
+  await r.persist();
+  const [saved]=(await r.store.load(r.study.id)).study.elements;
+  assert.equal(saved.name,'leaf');
+  assert.deepEqual(saved.bounds,[557,179,85,304]);
+  assert.deepEqual(saved.source_ids,[man.id,stock.id]);
+  assert.deepEqual(saved.layer_ids,['paint']);
+  assert.equal(saved.depth,.9);
+  assert.equal(saved.depth_source,'placement');
+  r.reviewPass=async()=>{};
+  await r.rejectMove(move);
+  assert.deepEqual(r.study.elements,[]);
+ } finally {await h.close();}
+});
+
+test('automatic native registration keeps separate subjects and ignores a stale document',async()=>{
+ const h=await harness(()=>({content:'Ready.'}));
+ try {
+  await h.start('ask');
+  const r=h.runtime;
+  r.study.target_document_id='doc';
+  const move=r.currentMove={number:5,actions:2,finished:true};
+  const result={document_id:'other',width:768,height:512,element_layers:[
+    {layer_id:'a',title:'Woman left — face',group_id:'shared',bounds:[20,30,10,10]},
+    {layer_id:'b',title:'Woman left — coat',group_id:'shared',bounds:[10,40,30,80]},
+    {layer_id:'c',title:'Woman right — face',group_id:'shared',bounds:[60,40,12,15]}]};
+  r.bridge.call=async()=>result;
+  await r.registerPaintedMove(move);
+  assert.equal(r.study.elements?.length ?? 0,0);
+  result.document_id='doc';
+  await r.registerPaintedMove(move);
+  assert.equal(move.preserve_layers,true);
+  const [left,right]=r.study.elements;
+  assert.deepEqual(left.bounds,[10,30,30,90]);
+  assert.deepEqual(left.layer_ids,['a','b']);
+  assert.deepEqual(right.layer_ids,['c']);
+  assert.equal(left.group_id,null);
+  assert.equal(left.depth,undefined);
+ } finally {await h.close();}
+});
+
+test('automatic registration runs on a normal painting turn and Keep preserves multiple named subjects',async()=>{
+ let painted=false;
+ const layers=['left','right'].map((side,i)=>({layer_id:side,title:'Woman '+side+' — coat',bounds:[20+i*100,100,60,120]}));
+ const h=await harness(req=>{
+  if(!req.tools.some(t=>t.function.name==='paint_batch')) return {content:'Hello.'};
+  if(painted) return call('finish_move',{summary:'Two women',request_done:true,scene_links:[{from:'Woman left',type:'FACING',to:'Woman right',confidence:.8}],subject_depths:[{name:'Woman left',depth:.45},{name:'unpainted',depth:.8}]});
+  painted=true;
+  return call('paint_batch',{summary:'Two women',actions:layers.map(l=>({tool:'paint_pass',arguments:{...pass,name:l.title}}))});
+ },async(operation,params,_study,id)=>{
+  if(operation==='list_passes' && params.element_stage==='move-1')
+   return {document_id:'doc',width:768,height:1024,element_layers:layers};
+  if(operation!=='paint_pass')return;
+  const path=join(h.runtime.study.directory,'view.png');
+  await writeFile(path,png);
+  return {status:'ok',document_id:'doc',name:'Untitled',filename:'',modified:true,width:768,height:1024,image_path:path,layers:[],revision:'r-'+id,content_id:'c-'+id,passes:[]};
+ });
+ try {
+  await h.start('ask','Hello'); await h.runtime.setMode('agent');
+  await h.runtime.prompt('Paint two women.');
+  await h.runtime.moveAction({action:'keep',move:1});
+  assert.deepEqual(h.calls.find(c=>c.operation==='tidy_kept').params.layer_elements,{left:'Woman left',right:'Woman right'});
+  assert.ok(!h.calls.some(c=>c.operation==='merge_passes'));
+  const saved=await h.runtime.store.load(h.runtime.study.id);
+  assert.deepEqual(saved.study.elements.map(e=>e.layer_ids),[['left'],['right']]);
+  assert.equal(saved.study.elements[0].depth,.45);
+  assert.equal(saved.study.elements[0].depth_source,'painter');
+  assert.equal(saved.study.elements[1].depth,undefined);
+  assert.equal(saved.goal.moves[0].scene_links[0].type,'FACING');
+  const tool=h.runtime.buildTools().find(t=>t.name==='query_scene');
+  const result=await tool.execute('look',{subject:'Woman right'});
+  assert.equal(result.details.backend,'surrealdb');
+  assert.ok(result.details.edges.some(e=>e.type==='FACING' && e.origin==='painter' && e.confidence===.8));
+  await assert.rejects(tool.execute('invalid',{subject:'Woman right',cypher:'DELETE n'}),/Invalid structured/);
+ } finally {await h.close();}
+});
+
+test('scene memory hook refreshes before a real Pi request without persisting approved guidance',async()=>{
+ const h=await harness((req,n)=>n===2?call('search_scene',{query:'azure entrance'}):{content:'Done.'});
+ try {
+  await h.start('ask','Hello');
+  const r=h.runtime,chat=r.study.id;
+  r.study.elements=[{name:'Blue doorway',aliases:['azure entrance'],move:1,layer_ids:['base'],bounds:[10,20,60,80]}];
+  await r.persist();
+  await assert.rejects(r.memoryCommand({op:'save',chat,text:'test',scope:'project'}),/Confirm/);
+  await r.memoryCommand({op:'save',scope:'chat',chat,confirmed:true,text:'Use lost edges'});
+  const note=h.events.findLast(e=>e.type==='scene_memory').notes[0];
+  await r.memoryCommand({op:'save',scope:'project',id:note.id,chat,confirmed:true,text:'Favor muted indigo'});
+  const saved=h.events.findLast(e=>e.type==='scene_memory').notes.find(n=>n.scope==='project');
+  await r.prompt('Describe the azure entrance.');
+  assert.ok(h.requests[1].tools.some(t=>t.function.name==='search_scene'));
+  assert.match(JSON.stringify(h.requests[1].messages),/Local scene evidence/);
+  assert.match(JSON.stringify(h.requests[1].messages),/Favor muted indigo/);
+  assert.match(JSON.stringify(h.requests[2].messages),/full_text/);
+  assert.doesNotMatch(JSON.stringify(r.session.agent.state.messages),/Favor muted indigo/);
+  await r.memoryCommand({op:'forget',chat,id:saved.id,confirmed:true});
+  await r.prompt('Where is the doorway?');
+  assert.doesNotMatch(JSON.stringify(h.requests.at(-1).messages),/Favor muted indigo/);
+  assert.match(JSON.stringify(h.requests.at(-1).messages),/Use lost edges/);
+  await r.memoryCommand({op:'forget',chat,id:note.id,confirmed:true});
+  assert.deepEqual((await r.store.load(chat)).study.scene_notes,[]);
+ } finally {await h.close();}
 });

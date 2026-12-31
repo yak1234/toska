@@ -32,8 +32,8 @@
 - [ ] 5.4 Document local storage, privacy controls, fallback behavior and measured limits. Run regression checks and strict OpenSpec validation.
 
 ## 6. Agent integration
-- [ ] 6.1 Add a bounded search_scene tool and refresh local evidence in the per-request context hook. Keep guidance out of stored prompts and suppress memory tool telemetry.
-- [ ] 6.2 Update painting skills and loop guards for search, placement, source checks and correction workflows. Verify simulated tool calls.
+- [x] 6.1 Add a bounded search_scene tool and refresh local evidence in the per-request context hook. Keep guidance out of stored prompts and suppress memory tool telemetry.
+- [x] 6.2 Update painting skills and loop guards for search, placement, source checks and correction workflows. Verify simulated tool calls.
 
 ## 7. Local conversation history
 - [x] 7.1 Move chat records and ordered Pi transcripts into profile-local SurrealKV, verify content before publishing pointers, and retain image links, search, rollback and deletion.

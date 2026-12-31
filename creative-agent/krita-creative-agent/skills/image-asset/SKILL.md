@@ -5,6 +5,8 @@ description: Make an image asset with an image model (a subject such as a tree, 
 
 # Image assets
 
+Check `search_scene` for existing sources and related layers before generating a replacement. Use `query_scene` for source ancestry. Compare against the original and the current canvas. Correct accidental distortions in generated assets and respect rejected attempts.
+
 **Only within the chat's AI image allowance.** Your instructions say how many AI images this chat allows.
 With AI images off or used up, do not call `make_asset`, even when the artist invokes this skill: say that
 the allowance is 0 (or used up) and that they can raise AI images for this chat in the panel, then stop.

@@ -42,6 +42,7 @@ const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
  *   applyExecutionSettings?: () => void, systemInstructions?: string, sessionManagers?: any,
  *   paintingsDirectory?: string, executionSettings?: any, executionPhase?: string, transition?: {kind?: string} | null,
  *   diagnostics?: {record: (event: object) => void}, extensionFactories?: () => any[],
+ *   sceneContext?: (messages: any[]) => Promise<any[]>,
  *   withholdImages?: (messages: any[]) => any[],
  * }} RuntimeHooks
  */
@@ -385,7 +386,11 @@ export class PaintingRuntime {
       // transform runs first.
       const transform = this.session.agent.transformContext;
       // An image the artist excluded since it was sent is withheld from every request (studio withholdImages, folder-study).
-      this.session.agent.transformContext = async (messages, signal) => keepRecentImages(trimOldToolResults((m => hooks(this).withholdImages?.(m) ?? m)(transform ? await transform(messages, signal) : messages)));
+      this.session.agent.transformContext = async (messages, signal) => {
+        const transformed=transform ? await transform(messages, signal) : messages;
+        const trimmed=keepRecentImages(trimOldToolResults(hooks(this).withholdImages?.(transformed) ?? transformed));
+        return hooks(this).sceneContext?.(trimmed) ?? trimmed;
+      };
       stopAfterTurn(this.session.agent, () => this.turns, turns => this.cancelRequested || this.faulted || turns >= 24);
       this.session.subscribe(event => this.onEvent(event));
       this.untrace?.(); this.untrace = hooks(this).traceSession?.(this.session, 'painter');

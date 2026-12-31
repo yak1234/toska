@@ -89,6 +89,9 @@ export const SETTINGS = Object.freeze([
   { key: 'finder_model', type: 'model', default: 'default', panel: 'generic', label: 'Finder model', accessible: 'Finder model',
     error: 'Finder model: choose the default or a connected provider/model.', options: [['default', 'Default: the planner model when it reads images']],
     tooltip: 'The vision model that finds a named part on the painting (Find it for me, a project folder\'s elements): it answers with a box and points, and the shapes model outlines the part there. Any connected model that reads images works, with your own key for its provider. Without one, parts are found by the slower grid of cells.' },
+  { key: 'discover_elements', type: 'boolean', default: true, panel: 'generic', label: 'Find foundation elements', accessible: 'Find foundation elements',
+    error: 'Find foundation elements must be On or Off.', options: [[true, 'On: locate visible elements'], [false, 'Off: find only on request']],
+    tooltip: 'After an Agent underpainting, send one unguided canvas view to the Finder model. Save approximate locations for later moves and edits. Provider charges may apply.' },
   // Folder study (folder-study.ts, approved 2026-10-24): a vision model writes a short note per project folder image, so the
   // planner and painter read the notes as text and open an image only when they need it. Off: file names only, as before.
   { key: 'study_folder', type: 'boolean', default: true, panel: 'generic', label: 'Study folder images', accessible: 'Study folder images',

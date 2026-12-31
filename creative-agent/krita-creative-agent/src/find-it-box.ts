@@ -51,7 +51,7 @@ export function readBox(text: string): Box | null {
   return box[2] - box[0] >= BOX_MIN && box[3] - box[1] >= BOX_MIN ? box : null;
 }
 
-const png = (picture: Rgba, pixels: number) => {
+export const finderPng = (picture: Rgba, pixels: number) => {
   const shown = reduceRgba(picture, pixels), rgb = new Uint8Array(shown.width * shown.height * 3);
   for (let k = 0; k < shown.width * shown.height; k++) for (let n = 0; n < 3; n++) rgb[k * 3 + n] = shown.data[k * 4 + n] ?? 0;
   return { data: encodeRgb({ width: shown.width, height: shown.height, data: rgb }).toString('base64'), mimeType: 'image/png' };
@@ -66,8 +66,8 @@ export function boxLocator(reader: () => Promise<StudyReader | null>): BoxLocato
     const limit = AbortSignal.timeout(BOX_TIMEOUT_MS);
     try {
       const reply = await read({ signal: signal ? AbortSignal.any([signal, limit]) : limit, images: [
-        { label: 'PAINTING: a painting in progress, possibly an early underpainting (soft, without detail).', picture: png(view, BOX_PIXELS) },
-        ...(like ? [{ label: `REFERENCE: a separate study of "${name}" as it will look when painted. Its place and size in the painting are not given by this picture.`, picture: png(like, BOX_LIKE_PIXELS) }] : [])],
+        { label: 'PAINTING: a painting in progress, possibly an early underpainting (soft, without detail).', picture: finderPng(view, BOX_PIXELS) },
+        ...(like ? [{ label: `REFERENCE: a separate study of "${name}" as it will look when painted. Its place and size in the painting are not given by this picture.`, picture: finderPng(like, BOX_LIKE_PIXELS) }] : [])],
         prompt: `Locate "${name}" in the PAINTING (the first image): all of it, and as little else as possible. Output only JSON: {"bbox_2d":[x1,y1,x2,y2]} `
           + 'with coordinates relative to the first image on a 0-1000 scale. If it is not in the painting, output {"bbox_2d":null}.' });
       const box = readBox(reply.text);
@@ -86,7 +86,7 @@ export function typedLocator(ask: (request: TypedRequest, signal?: AbortSignal) 
   return async (part, view, like, signal) => {
     const started = performance.now();
     let answer: TypedAnswer | null;
-    try { answer = await ask({ part, painting: png(view, BOX_PIXELS).data, like: like ? png(like, BOX_LIKE_PIXELS).data : null }, signal); }
+    try { answer = await ask({ part, painting: finderPng(view, BOX_PIXELS).data, like: like ? finderPng(like, BOX_LIKE_PIXELS).data : null }, signal); }
     catch (error) { if (signal?.aborted) throw error; return null; }
     const given = answer?.box;
     if (!answer || answer.error || !answer.present || !Array.isArray(given) || given.length !== 4 || !given.every(Number.isFinite)) return null;

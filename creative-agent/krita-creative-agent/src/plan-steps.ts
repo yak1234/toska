@@ -68,7 +68,7 @@ export interface PlanStepHost {
   /** A folder chat: tick the kept move's step by identity (NOTES.md, its guide, PLAN.md). Returns the first open step. */
   tickFolderStep(move: Move): Promise<number>;
   /** Undo the move: its passes hidden, its status undone. */
-  rejectMove(move: Move): Promise<void>;
+  rejectMove(move: Move, note?:string): Promise<void>;
   /** Paint the undone move's step again, with what to change when given. */
   retryMove(move: Move, note?: string): Promise<void>;
   /** Agent mode: paint the current step's move (Start painting's continuation). */
@@ -354,7 +354,7 @@ export function planStepControls(host: PlanStepHost) {
       const goal = goalOf(), { index } = checkReady(goal, move);
       working = true;
       try {
-        await host.rejectMove(move);
+        await host.rejectMove(move,note);
         mark(goal, keysOf(goal)[index], m => ({ ...m, redone: (m.redone ?? 0) + 1 }));
         await lesson(goal, 'redo', index, move, note);
         await save();

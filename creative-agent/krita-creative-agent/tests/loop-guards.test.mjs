@@ -150,3 +150,9 @@ test('a fresh session with native craft off gets no hints', { timeout: 20000 }, 
   const toolText = await lookFourTimes({ native_craft: false });
   assert.doesNotMatch(toolText[4], /looked/);
 });
+
+test('memory lookup preserves the repeated inspection guard',()=>{
+ const g=guards();
+ for(let i=0;i<6;i++){g.look();g.result(i%2?'search_scene':'query_scene');}
+ assert.match(g.look(),/looked/);
+});

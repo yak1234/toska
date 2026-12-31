@@ -127,6 +127,99 @@ class WholeMergeTests(region_tests.RegionSetup, unittest.TestCase):
     def merge(self, identifier, stage='move-1', **extra):
         return run(self.h, 'merge_passes', dict({'stage_id': stage, 'name': 'Finish', 'whole': True}, **extra), identifier)
 
+    def keep(self, stage, **meta):
+        return run(self.h, 'tidy_kept', {'stage_id': stage, **meta})
+
+    def compare(self, key, visible, operation):
+        return run(self.h, 'review_pass', {'pass_id': key, 'action': 'visibility', 'value': visible}, operation)
+
+    def test_two_subjects_kept_together_are_individually_reviewable(self):
+        base = self.stroke('base')['layer_id']
+        left = self.stroke('left', 'move-2')['layer_id']
+        right = self.stroke('right', 'move-2')['layer_id']
+        self.keep('move-2', layer_elements={left: 'left woman', right: 'right woman', base: 'unrelated'})
+        rows = self.h._creative_passes(self.h._creative_session)
+        elements = {e['title']: e['id'] for e in rows if e['kind'] == 'comparison'}
+        self.assertEqual(set(elements), {'Element · left woman', 'Element · right woman'})
+        self.compare(elements['Element · left woman'], False, 'hide-left')
+        self.assertFalse(self.node(left).visible())
+        self.assertTrue(self.node(right).visible())
+        self.assertTrue(self.node(base).visible())
+
+    def test_foundation_and_named_edits_are_reversible_without_revealing_hidden_work(self):
+        self.stroke('base')
+        base = self.node(self.merge('foundation', lock=True)['layer_id'])
+        self.keep('move-1', foundation=True)
+        left = self.node(self.stroke('left', 'move-2')['layer_id'])
+        self.keep('move-2', element='left figure')
+        right = self.node(self.stroke('right', 'move-3')['layer_id'])
+        self.keep('move-3', element='right figure')
+        gloss = self.node(self.stroke('gloss', 'move-4')['layer_id'])
+        self.keep('move-4', element='left figure')
+        self.assertIn('left figure', left.parentNode().name())
+        rows = self.h._creative_passes(self.h._creative_session)
+        key = next(e['id'] for e in rows if e['title'] == 'Element · left figure')
+        self.compare(key, False, 'hide-left')
+        self.assertEqual([n.visible() for n in (base,left,right,gloss)], [True,False,True,False])
+        self.compare(key, True, 'show-left')
+        self.assertTrue(left.visible() and gloss.visible())
+        self.compare('right', False, 'already-hidden')
+        self.compare('compare:foundation', False, 'hide-later')
+        self.assertEqual([n.visible() for n in (base,left,right,gloss)], [True,False,False,False])
+        self.assertTrue(self.background.visible())
+        self.compare('compare:foundation', True, 'restore-later')
+        self.assertEqual([n.visible() for n in (base,left,right,gloss)], [True,True,False,True])
+
+    def test_pending_comparison_survives_journal_reload_and_is_visibility_only(self):
+        self.stroke('base')
+        self.keep('move-1', foundation=True)
+        tree = self.node(self.stroke('tree', 'move-2')['layer_id'])
+        self.keep('move-2', element='tree')
+        with self.assertRaisesRegex(ValueError, 'visibility'):
+            run(self.h, 'review_pass', {'pass_id': 'compare:foundation', 'action': 'reject'}, 'reject-base')
+        self.compare('compare:foundation', False, 'compare')
+        del self.h._creative_session['passes']
+        rows = self.h._creative_passes(self.h._creative_session)
+        self.assertFalse(next(p for p in rows if p['id'] == 'compare:foundation')['visible'])
+        with self.assertRaisesRegex(ValueError, 'Restore'):
+            self.stroke('more', 'move-3')
+        self.compare('compare:foundation', True, 'restore')
+        self.assertTrue(tree.visible())
+
+    def test_appearance_with_later_shared_layer_is_not_hidden(self):
+        tree = self.node(self.stroke('tree')['layer_id'])
+        self.keep('move-1', element='tree')
+        passes = self.h._creative_session['passes']
+        passes.append(dict(passes[-1], id='later', kind='adjust_layer', element=None, stage_id='move-2'))
+        rows = self.h._creative_passes(self.h._creative_session)
+        key = next(e['id'] for e in rows if e['title'] == 'Element · tree')
+        with self.assertRaisesRegex(ValueError, 'share'):
+            self.compare(key, False, 'compare')
+        self.assertTrue(tree.visible())
+
+    def test_leave_comparison_after_manual_changes_preserves_artist_state(self):
+        self.stroke('base')
+        self.keep('move-1', foundation=True)
+        extra = self.node(self.stroke('extra', 'move-2')['layer_id'])
+        self.compare('compare:foundation', False, 'compare')
+        extra.setOpacity(127)
+        with self.assertRaisesRegex(ValueError, 'artist'):
+            self.compare('compare:foundation', True, 'restore')
+        self.compare('compare:leave', True, 'leave')
+        self.assertFalse(extra.visible())
+        self.assertEqual(extra.opacity(), 127)
+        self.assertFalse(any(p.get('hidden_for') for p in self.h._creative_session['passes']))
+
+    def test_compare_preserves_an_artist_edit_and_checks_every_layer_first(self):
+        self.stroke('base')
+        self.keep('move-1', foundation=True)
+        first = self.node(self.stroke('tree', 'move-2')['layer_id'])
+        other = self.node(self.stroke('house', 'move-3')['layer_id'])
+        other.setOpacity(117)
+        with self.assertRaisesRegex(ValueError, 'artist'):
+            self.compare('compare:foundation', False, 'compare')
+        self.assertTrue(first.visible() and other.visible())
+
     def test_met_merges_the_whole_move_into_one_named_layer(self):
         walls, towers = self.stroke('Walls'), self.stroke('Towers')
         texture = self.stroke('Brick texture', blend_mode='overlay')

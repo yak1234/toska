@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {addFoundation} from '../src/foundation-elements.ts';
 import {projectScene,validateLinks,neighborhood} from '../src/scene-graph.ts';
 import {SceneStore} from '../src/scene-store.mjs';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -26,6 +27,16 @@ test('visual evidence cannot assign layer ownership, guess ambiguous names, or s
   assert.deepEqual(validateLinks([claim],scene,3,'painter'),[]);
   assert.deepEqual(validateLinks([claim],[...scene,{...door,aliases:['traveller']}],2,'painter'),[]);
   assert.equal(validateLinks([claim,{...claim,confidence:.5}],scene,2,'painter')[0].confidence,.85);
+});
+
+test('Finder keeps an observed relationship but cannot invent an unknown endpoint',()=>{
+  const claims=[];
+  const elements=addFoundation([],JSON.stringify([{name:'Lamp',bbox_2d:[0,0,100,120],relations:[
+    {type:'LEFT_OF',to:'Door',confidence:.97},{type:'CASTS',to:'Light',confidence:.2}]},
+    {name:'Door',bbox_2d:[300,0,500,800]}]),{width:1200,height:800,target:0},1,['stock'],claims);
+  const links=validateLinks(claims,elements,1,'finder');
+  assert.equal(links.length,1); assert.equal(links[0].origin,'finder');
+  assert.deepEqual(links[0].to,'Door');
 });
 
 test('queries show incoming and outgoing dependencies, assets and layers. Undo and replacement remove stale links',async t=>{

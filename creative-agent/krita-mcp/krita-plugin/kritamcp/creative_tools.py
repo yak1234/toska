@@ -28,6 +28,7 @@ from .comic import ComicCraft
 from .merge_craft import MergeCraft
 from .flatten_craft import FlattenCraft
 from .native_craft import NativeCraft, compact_actions
+from .element_review import comparison_rows, comparison_targets, painted_layers
 from .protection import ProtectionCraft, PANEL_ONLY as PROTECTION_PANEL_ONLY
 from .script_steps import one_step
 from . import bridge_move
@@ -500,9 +501,15 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
                     'source': 'Rendered canvas projection, 8-bit RGBA. These are observed colours, not an invented palette.',
                     **({'guides_note': guides_note} if guides_note else {})}
         if operation == 'list_passes':
-            fields(params, ('output_dir',))
+            fields(params, ('output_dir', 'element_stage'))
             session = getattr(self, '_creative_session', None)
             if session and request.get('session_id') == session['id']:
+                if 'element_stage' in params:
+                    if 'passes' not in session:
+                        self._creative_passes(session)  # load a resumed journal once
+                    doc = self._creative_document(session['document_id'])
+                    return dict(status='ok', document_id=session['document_id'], width=doc.width(), height=doc.height(),
+                                element_layers=painted_layers(self, doc, session, params['element_stage']))
                 return {'status': 'ok', 'passes': self._creative_passes(session)}
             destination = self._creative_output(request)
             return {'status': 'ok', 'passes': self._creative_passes({'output': destination})}
@@ -692,6 +699,8 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
             if previous[0] != fingerprint:
                 raise ValueError('An operation ID cannot be reused with different painting instructions')
             return self._creative_replay(doc, session, previous[1])
+        if operation != 'review_pass' and any(p.get('hidden_for') for p in session.get('passes', [])):
+            raise ValueError('Restore the comparison in Review changes before painting.')
         # The artist pressed Stop: nothing new starts, even if the companion has not heard yet.
         if stop_requested.is_set() and operation != 'review_pass':
             return {'status': 'stopped', 'error': 'Stopped by the artist before this action ran; nothing was painted.',
@@ -2019,6 +2028,7 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
                      'rejected': all(entry.get('rejected', False) for entry in entries), 'warning': warning,
                      'review_actions': ['strength', 'visibility', 'reject'] if owned else ['reject']}
             result.append(group)
+        result.extend(comparison_rows(session['passes']))
         return result
 
     def _creative_settle(self, doc, session, node):
@@ -2166,6 +2176,23 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
         group = identifier.startswith('stage:')
         entries = [entry for entry in session['passes'] if
                    (entry.get('stage_id') == identifier[6:] if group else entry['id'] == identifier)]
+        comparison = identifier.startswith('compare:')
+        leave = identifier == 'compare:leave'
+        if leave:
+            if action != 'visibility' or not params['value'] or not any(p.get('hidden_for') for p in session['passes']):
+                raise ValueError('No comparison to exit.')
+            # The artist changed a hidden layer and wants to handle its visibility in Layers.
+            # Drop just our comparison marks. No journal ownership or layer state is rewritten.
+            for entry in session['passes']:
+                entry.pop('hidden_for', None)
+            self._creative_store_passes(session)
+            return dict(self._creative_observe(doc, session), passes=self._creative_passes(session))
+        if comparison:
+            if action != 'visibility':
+                raise ValueError('Comparisons only change visibility.')
+            entries = comparison_targets(self, session, identifier, params['value'])
+        elif any(p.get('hidden_for') for p in session['passes']):
+            raise ValueError('Restore the comparison in Review painting changes first.')
         if not group and entries and entries[0].get('merged_into'):
             raise ValueError('This pass was merged with others into one layer; review the merged pass instead.')
         entries = [entry for entry in entries if not entry.get('merged_into')]
@@ -2220,6 +2247,12 @@ class CreativeTools(LayerCraft, RegionCraft, FilterCraft, ColorizeCraft, Transfo
                         self._filter_fade(session, node, node.opacity() / 255)
                     else:
                         node.setVisible(params['value'])
+                if comparison:
+                    for entry in entries:
+                        if params['value']:
+                            entry.pop('hidden_for', None)
+                        else:
+                            entry['hidden_for'] = identifier
                 if group and action == 'strength':
                     for entry in entries:
                         entry['stage_strength'] = params['value']

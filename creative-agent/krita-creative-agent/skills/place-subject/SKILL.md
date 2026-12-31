@@ -5,6 +5,8 @@ description: Add one subject to a painting (a tree, figure, animal, lamp post, c
 
 # Place a subject
 
+Use local scene evidence to find the ground, scale and nearby subjects. If a location is unclear, use `search_scene` with a landmark or region, then `query_scene` on its exact name. Check depth and feet against the current canvas. Overlap alone cannot establish which subject is closer.
+
 **Which route:** your instructions say how many AI images this chat allows. With one available, use the
 **AI image route**; with AI images off or used up, use the **hand-painted route** and do not call `make_asset`.
 Tool details for the AI image route are in the `image-asset` skill.

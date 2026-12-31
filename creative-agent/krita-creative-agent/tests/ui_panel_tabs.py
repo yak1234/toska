@@ -82,6 +82,20 @@ class Tabs(unittest.TestCase):
         self.qa_params = {'document_id': document_id(self.doc)}
         return self.panel.toggleViewAction()
 
+    def test_scene_memory_requires_confirmation_and_defaults_to_chat(self):
+        from unittest.mock import patch
+        self.panel.study_id = 'chat'
+        sent = []
+        self.panel.send = sent.append
+        event = dict(type='scene_memory', chat='chat', notes=[])
+        with patch.object(module.QInputDialog, 'getItem', side_effect=lambda *args: (args[3][0], True)), \
+             patch.object(module.QInputDialog, 'getText', return_value=('Lost edges', True)), \
+             patch.object(self.panel, 'confirm', side_effect=[False, True]):
+            self.panel.handle_event(event)
+            self.assertFalse(sent)
+            self.panel.handle_event(event)
+        self.assertEqual(sent, [dict(type='scene_memory',chat='chat',op='save',scope='chat',text='Lost edges',confirmed=True)])
+
     def test_dev_qa_restores_visible_and_hidden_states(self):
         action = self.prepare_dev()
         triggered = []

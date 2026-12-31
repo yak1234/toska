@@ -94,7 +94,7 @@ export interface StudioAssetEditDeps {
   blendGoal(update: { id: string; editPath: string; crop: Rect; mask: { path: string; bounds: Rect } }, signal?: AbortSignal): Promise<void>;
   hasGoal(): boolean;
   /** registerElement into the chat (the record it replaces kept with the move for its Undo). */
-  registerElement(entry: { name: string; group_id: string | null; layer_ids: string[]; bounds: Rect; fitted_id: string | null; asset_name: string | null }): Promise<void>;
+  registerElement(entry: { name: string; group_id: string | null; layer_ids: string[]; bounds: Rect; fitted_id: string | null; asset_name: string | null; source_ids?: string[] }): Promise<void>;
   /** Stage 4 as one host move (Agent): the move record, move_ready, Keep / Undo. Throws when it may not paint now. */
   paintMove(info: PaintInfo, paint: (signal: AbortSignal | undefined, counted: () => void) => Promise<HybridCrispResult>): Promise<HybridCrispResult>;
   emit(event: Record<string, unknown>): void;

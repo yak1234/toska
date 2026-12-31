@@ -12,7 +12,7 @@ export const MASS_SHARE = 0.12;
 const STROKE_TOOLS = ['paint_pass', 'paint_recipe', 'repaint_surface'];
 const MARK_TOOLS = ['paint_contours', 'painting_toolbox'];
 // Calls that read or prepare without acting: they neither count as a look nor reset the count.
-const READING_TOOLS = ['view_reference', 'sample_canvas_colors', 'list_brushes', 'krita_capabilities', 'painting_tool_help', 'read'];
+const READING_TOOLS = ['query_scene', 'search_scene', 'view_reference', 'sample_canvas_colors', 'list_brushes', 'krita_capabilities', 'painting_tool_help', 'read'];
 
 export type Action = { tool: string; args: Record<string, any> };
 type Details = { width?: number; height?: number; revision?: string };

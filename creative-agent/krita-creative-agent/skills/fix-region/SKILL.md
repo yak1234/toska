@@ -5,6 +5,8 @@ description: Repair one area of a painting by editing a crop of it (a patchy or 
 
 # Fix a region
 
+Use `search_scene` with the affected region to find nearby elements and prior corrections. Confirm the right layer with `query_scene` and inspect the current pixels. Protect unrelated details and avoid repeating a rejected fix.
+
 **An image the artist attached for this part comes first.** When the artist names an attached image for the part
 ("paint the buildings with this reference"), neither route below applies: call `repaint_from_asset` with that image
 and the part. The host asks for the part's area, checks that the image fits it and repaints only there. Do not make

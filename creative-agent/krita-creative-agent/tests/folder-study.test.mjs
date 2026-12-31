@@ -289,3 +289,24 @@ test('piReader asks the model through Pi\'s completeSimple and returns the text 
   assert.equal(studyModelRoute({ painter: text, planner: null, fallback: null }), null);
   assert.equal(STUDY_MODEL, 'openrouter/qwen/qwen3-vl-235b-a22b-instruct');
 });
+
+test('scene inventories and layouts use the model output allowance and reject incomplete replies', async () => {
+  const {readFoundation}=await import('../src/foundation-elements.ts');
+  const signal=new AbortController().signal;
+  const input={prompt:'test',images:[],signal};
+  for(const [maxTokens,expected] of [[32768,32768],[8192,8192],[65536,32768],[undefined,32768]]) {
+    const budgets=[];
+    let stopReason='stop';
+    const read=piReader({completeSimple:async(_model,_context,options)=>{
+      budgets.push(options.maxTokens);
+      return {content:[{type:'text',text:'[]'}],stopReason};
+    }},{provider:'test',id:'vision',input:['image'],maxTokens});
+    await readFoundation(read,{width:1,height:1,data:Buffer.from([0,0,0,255])},signal);
+    await read({...input,layout:true});
+    await read(input);
+    assert.deepEqual(budgets,[expected,expected,600]);
+    stopReason='length';
+    await assert.rejects(read({...input,foundation:true}),/truncated_reply/);
+    await assert.rejects(read({...input,layout:true}),/truncated_reply/);
+  }
+});

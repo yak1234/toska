@@ -18,6 +18,7 @@ from krita import Krita, Selection
 from .creative_validation import fields, numeric, text
 from .creative_document_identity import document_id, open_documents
 from . import canvas_projection
+from .element_review import remember_layers
 
 AGENT_GROUP = 'Creative Agent ·'      # the agent's stage and clip groups; everything it paints lives in one
 ACTIONS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'krita_actions.json')
@@ -318,7 +319,15 @@ class NativeCraft:
         replaced. Keep means there is no way back to them. Only the agent's own hidden layers; their history entries
         are marked tidied. Not a canvas change (they are hidden), so no pass; the next checkpoint saves it. Like _native_tidy it
         removes hidden layers and writes no pixels, so protection does not apply."""
-        fields(params, ('stage_id', 'undone'), ('stage_id',))
+        fields(params, ('stage_id', 'undone', 'element', 'foundation', 'layer_elements'), ('stage_id',))
+        element = text(params['element'], 'element', 120) if 'element' in params else None
+        foundation = params.get('foundation', False)
+        labels = params.get('layer_elements', {})
+        if not isinstance(labels, dict):
+            raise ValueError('Expected per-layer element names.')
+        labels = {key: text(value, 'element', 120) for key, value in labels.items()}
+        if not isinstance(foundation, bool) or sum(map(bool, (foundation, element, labels))) > 1:
+            raise ValueError('Choose one layer role.')
         stage = text(params['stage_id'], 'stage_id', 100)
         undone = params.get('undone', False)
         if not isinstance(undone, bool):
@@ -368,7 +377,15 @@ class NativeCraft:
             self._creative_store_passes(session)
             session['unsaved_operations'] = session.get('unsaved_operations', 0) + 1
             doc.refreshProjection()
-        return {'status': 'ok', 'removed_layers': len(removed)}
+        if labels and not undone:
+            # Membership comes from this stage's native journal, never an arbitrary client layer.
+            for entry in passes:
+                key = entry.get('layer_id')
+                if key in labels and self._creative_new_contribution(entry) and not entry.get('rejected'):
+                    entry['element'] = labels[key]
+            self._creative_store_passes(session)
+        metadata = remember_layers(self, doc, session, stage, passes, element, foundation) if not undone and (element or foundation) else {}
+        return {'status': 'ok', 'removed_layers': len(removed), **metadata}
 
     # ----- vetted actions ----------------------------------------------------------
     def _native_actions(self, version):

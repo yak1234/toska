@@ -5,6 +5,8 @@ description: Repeat or mirror a painted motif (lamp posts, windows, trees, fence
 
 # Repeat a motif
 
+Use `search_scene` to compare existing instances. If the artist wants individual variation, keep shared proportions but paint distinct silhouettes, lighting and accents instead of duplicating the finished motif.
+
 Paint the motif once, on its own layer, then let Krita copy it.
 
 1. **One motif, one layer:** paint the first lamp post (or window, tree) on its own layer, finished.

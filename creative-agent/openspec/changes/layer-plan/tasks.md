@@ -23,3 +23,12 @@
 
 ## 6. Release
 - [ ] 6.1 Live check in Toska on a copy of the New Moscow folder: Underpainting Met (one locked "Underpainting" layer), Finish Met, a refine step Met (one layer each), Redo of an unkept move, layer count and Krita memory before and after; then reviews, merge, CI, publish, package, install
+
+## 7. Reversible element layers
+- [x] 7.1 Record the painted foundation and named local edit ownership at Keep and Met. Preserve existing stage IDs and editable groups.
+- [x] 7.2 Offer named element and foundation comparisons in Review painting changes. Preflight ownership and dependencies, preserve hidden work, and test restoration.
+- [x] 7.3 Verify companion, native and panel integration and document the controls.
+- [x] 7.4 Live-test on a disposable document including reopen, artist changes, repeated subjects, restoration and memory cost.
+
+## Verification
+Assisted live verification passed twice on port 5680 in an isolated, recompiled Dev copy with the layer patch. At 1200 × 799, independent edits to two doorways and undo of a third passed. Hiding one element, restoring it, isolating the foundation, reopening the KRA and restoring all work matched expected pixels. A simulated artist edit prevented hiding and stayed intact. The last run sampled process RSS of 768,160 KiB idle, 798,768 KiB with the foundation isolated, 833,136 KiB after the artist edit and 832,992 KiB after closing. These figures include caches and document history. They cannot isolate feature overhead. No 6000 × 4500 snapshot measurement was made. The runner drove native calls directly, with local companion code outside the installed app. Earlier attempts encountered an export race and stale packaged bytecode. Waiting for background saves and recompiling the temporary copy resolved both. No release promotion.

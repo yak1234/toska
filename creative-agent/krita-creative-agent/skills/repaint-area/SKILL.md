@@ -5,6 +5,8 @@ description: Repaint, regrade or relight an area already on the canvas (a sky be
 
 # Repaint an existing area
 
+Look up the target and its neighbors with `search_scene` when the current evidence is incomplete. Check the owning layers and previous corrections before repainting.
+
 ## Refine or replace
 
 Decide first. "Finish", "soften", "add light to", "give volume to" mean **refine**: the area already has form worth

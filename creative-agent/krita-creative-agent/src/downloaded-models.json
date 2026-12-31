@@ -6,6 +6,9 @@
       "download": "https://huggingface.co/onnx-community/sam2.1-hiera-base-plus-ONNX (ONNX export, revision bab18593f44e652f04cf18b60b3690f60e8996b0)" },
     { "name": "real-esrgan-x4plus", "title": "Real-ESRGAN x4plus (Sharpen goal)", "licence": "BSD-3-Clause",
       "copyright": "Copyright (c) 2021, Xintao Wang", "source": "https://github.com/xinntao/Real-ESRGAN",
-      "download": "Qualcomm AI Hub's ONNX export (https://huggingface.co/qualcomm/Real-ESRGAN-x4plus, release v0.65.0, real_esrgan_x4plus-onnx-float.zip)" }
+      "download": "Qualcomm AI Hub's ONNX export (https://huggingface.co/qualcomm/Real-ESRGAN-x4plus, release v0.65.0, real_esrgan_x4plus-onnx-float.zip)" },
+    { "name": "clipstral-1b-q8", "title": "Clipstral 1B Q8 (local painting progress)", "licence": "Apache-2.0",
+      "copyright": "Clipstral contributors and Quixotic AI", "source": "https://huggingface.co/QuixoticAI/Clipstral-1B-GGUF",
+      "download": "QuixoticAI/Clipstral-1B-GGUF revision 90337f42814a8a293645111edca17c3db39b3a15 and jinfer 0.4.1 from https://github.com/qxoticai/qxotic/releases/tag/v0.4.1 (runtime terms in its LICENSE and NOTICE)" }
   ]
 }

@@ -1,4 +1,5 @@
 // @ts-check
+import { prepareProgress } from './agent-progress.mjs';
 import { paintFolder } from './folder-paintings.mjs';
 import { LiveDiagnostics } from './live-diagnostics.mjs';
 import { readFile } from 'node:fs/promises';
@@ -47,6 +48,8 @@ async function handle(command) {
         const result = await runtime.diagnostics.report();
         emit({type:'diagnostics_exported',...result}); break;
       }
+      case 'setup_clipstral': await prepareProgress(runtime,command); break;
+      case 'scene_memory': await runtime.memoryCommand(command); break;
       case 'history': await runtime.history(command.query); break;
       case 'relink': await runtime.relink(command.id,command.path); break;
       case 'delete_chat': await runtime.deleteChat(command.id); break;

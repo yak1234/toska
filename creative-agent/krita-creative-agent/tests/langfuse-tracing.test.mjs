@@ -139,3 +139,11 @@ test('a decision is one event trace whose id derives from the decision id; verdi
   await tracing.scoreDecision('c:pass-keep:p1', { value: false, comment: 'Reject pass' });
   assert.deepEqual(tracing.recorded.scores.map(s => [s.traceId, s.name, s.value]), [[traceId, 'artist-verdict', 0]]);
 });
+
+test('scene search arguments and evidence are withheld from tracing',()=>{
+ for(const name of ['search_scene','query_scene']){
+  const request=chatMessage({role:'assistant',content:[{type:'toolCall',name,arguments:{query:'private'}}]});
+  const response=chatMessage({role:'toolResult',toolName:name,content:[{type:'text',text:'private'}]});
+  assert.doesNotMatch(JSON.stringify([request,response]),/private/);
+ }
+});

@@ -1374,6 +1374,10 @@ class PassReviewDialog(QDialog):
         self.strength = QSlider(Qt.Orientation.Horizontal); self.strength.setRange(0, 100); self.strength.setAccessibleName('Agent pass strength')
         self.strength.sliderReleased.connect(lambda: self.change('strength', self.strength.value() / 100)); controls.addWidget(self.strength, 1)
         self.percent = QLabel('100%'); self.strength.valueChanged.connect(lambda v: self.percent.setText(str(v) + '%')); controls.addWidget(self.percent)
+        self.leave_comparison = QPushButton('Leave layers as shown')
+        self.leave_comparison.setToolTip('Finish comparing without restoring hidden layers. Manage their visibility in Layers.')
+        self.leave_comparison.clicked.connect(lambda: self.panel.send({'type':'review_pass','pass_id':'compare:leave','action':'visibility','value':True}))
+        controls.addWidget(self.leave_comparison)
         self.reject_pass = QPushButton('Reject pass'); self.reject_pass.clicked.connect(lambda: self.change('reject')); controls.addWidget(self.reject_pass)
         layout.addLayout(controls)
         note = QLabel('Changes apply only to recorded agent layers. If an artist has edited a layer, it is protected.'); note.setWordWrap(True); note.setObjectName('muted'); layout.addWidget(note)
@@ -1401,7 +1405,10 @@ class PassReviewDialog(QDialog):
             self.before_image = QPixmap(); self.after_image = QPixmap(); self.warning.setText('No recorded agent changes yet.')
         enabled = bool(entry and not entry.get('rejected') and not self.panel.busy)
         available = (entry or {}).get('review_actions', ['visibility', 'strength', 'reject'])
-        self.visible.setText('Show step' if entry and entry.get('kind') == 'stage' else 'Show pass')
+        self.leave_comparison.setVisible(bool(entry and entry.get('kind') == 'comparison' and not entry.get('visible', True)))
+        self.leave_comparison.setEnabled(enabled)
+        self.visible.setText('Show changes' if entry and entry.get('kind') == 'comparison' else
+                             'Show step' if entry and entry.get('kind') == 'stage' else 'Show pass')
         self.reject_pass.setText('Reject step' if entry and entry.get('kind') == 'stage' else 'Reject pass')
         for action, widget in [('visibility', self.visible), ('strength', self.strength), ('reject', self.reject_pass)]: widget.setEnabled(enabled and action in available)
         self.visible.blockSignals(False); self.strength.blockSignals(False); self.render_images()
@@ -2107,6 +2114,55 @@ class CreativeAgentDocker(DockWidget):
         self.protected_action.setEnabled(self.protect_button.isEnabled())
         self.refresh_canvas_action.setEnabled(self.canvas_refresh.isEnabled()); self.detach_canvas_action.setEnabled(self.canvas_remove.isEnabled())
 
+    def manage_scene_memory(self, event):
+        if not self.study_id or self.study_id != event.get('chat'):
+            return
+        notes = event.get('notes', [])
+        choices = ['Add a note'] + ['%d. [%s] %s' % (i+1, n['scope'], n['text']) for i, n in enumerate(notes)]
+        selection = event.get('selection') or {}
+        matches = ['%s (%s)' % (e['name'], ', '.join(e['why'])) for e in selection.get('selected', [])]
+        label = 'Last matches — ' + ', '.join(matches) if matches else 'No recent matches'
+        choice, ok = QInputDialog.getItem(self, 'Local painting memory', label + '\nChoose a note or add a technique or preference.', choices, 0, False)
+        if not ok:
+            return
+        index = choices.index(choice)
+        note = notes[index-1] if index else {}
+        cmd = dict(type='scene_memory', chat=self.study_id, confirmed=True)
+        if note:
+            actions = ['Edit', 'Forget']
+            if note['scope'] == 'chat':
+                actions.insert(1, 'Copy to a wider scope')
+            action, ok = QInputDialog.getItem(self, 'Saved guidance', note['text'], actions, 0, False)
+            if not ok:
+                return
+            cmd.update(id=note['id'])
+            if action == 'Forget':
+                if self.confirm('Forget guidance', 'Remove this saved note from future recall?'):
+                    self.send(dict(cmd, op='forget', scope=note['scope']))
+                return
+            scopes = ['project', 'artist'] if action != 'Edit' else [note['scope']]
+        else:
+            scopes = ['chat', 'project', 'artist']
+        text, ok = QInputDialog.getText(self, 'Painting guidance', 'Preference or technique, up to 240 characters', text=note.get('text', ''))
+        if not ok or not text.strip():
+            return
+        labels = {'chat': 'Only this chat', 'project': 'All chats in this project', 'artist': 'All projects in this profile'}
+        scope = scopes[0]
+        if len(scopes) > 1:
+            options = [labels[k] for k in scopes]
+            selected, ok = QInputDialog.getItem(self, 'Use guidance in', 'Scope', options, 0, False)
+            if not ok:
+                return
+            scope = scopes[options.index(selected)]
+        if self.confirm('Save painting guidance', labels[scope] + '\n' + text + '\nStored locally. Selected text can be sent to the configured painting model. Leave out private paths and credentials.'):
+            self.send(dict(cmd, op='save', scope=scope, text=text))
+
+    def setup_clipstral(self):
+        if self.confirm('Set up Clipstral', 'Download Clipstral 1B Q8 and jinfer (1.34 GB) from Hugging Face and GitHub? '
+                        'Apple Silicon with FFmpeg required. After installation, Agent compares subjects locally after painting moves. '
+                        'Compact observations may go to your configured painter. No substitute model is used.'):
+            self.send(dict(type='setup_clipstral', confirmed=True))
+
     def show_scene_license(self):
         try:
             config = bundled_release.load_config(self.config_path())
@@ -2133,6 +2189,9 @@ class CreativeAgentDocker(DockWidget):
         """What was the footer: the painting's state, its file and the chat's traces, plus Settings."""
         menu = self.more_menu; menu.clear()
         menu.addAction('Settings…', self.options_button.click)
+        memory = menu.addAction('Painting memory…', lambda: self.send(dict(type='scene_memory', chat=self.study_id, op='list')))
+        memory.setEnabled(bool(self.study_id))
+        menu.addAction('Set up Clipstral…', self.setup_clipstral)
         menu.addAction('SurrealDB license…', self.show_scene_license)
         menu.addSeparator()
         state = menu.addAction(self.save_status.text()); state.setEnabled(False)
@@ -3790,6 +3849,8 @@ class CreativeAgentDocker(DockWidget):
             self.show_move(event['move']); self.arm_auto_approve()
         elif kind == 'decisions':
             self.show_decisions(event)
+        elif kind == 'scene_memory':
+            self.manage_scene_memory(event)
         elif kind == 'skills':
             self.skills = [s for s in event.get('skills', []) if s.get('name') and s.get('description')]
             commands = [c for c in event.get('commands') or [] if isinstance(c, dict) and str(c.get('command', '')).startswith('/')]
