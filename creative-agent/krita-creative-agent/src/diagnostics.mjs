@@ -40,13 +40,14 @@ export async function exportDiagnostics({stateDirectory,studyId,record,sessions=
   if(studyId){
     const chats=join(stateDirectory,'chats',studyId);
     const directory=await readdir(chats).then(()=>chats,()=>join(stateDirectory,'studies',studyId));
-    // The chat record lives in SQLite since storage-layout; older chats still have record.json.
+    // The chat record lives in SurrealDB since storage-layout; older chats still have record.json.
     if(record){try{report.records['record.json']=sanitize(JSON.parse(record),redact);}catch{report.omissions.push('record.json: unreadable');}}
     // The plugin's journal database (phase C): receipts and passes.
     {
-      const {readRows}=await import('./db.mjs'), journal=join(directory,'journal.sqlite');
-      const operations=readRows(journal,'SELECT operation_id, fingerprint, receipt FROM operations ORDER BY updated_at');
-      const passes=readRows(journal,'SELECT entry FROM passes ORDER BY seq');
+      const {journalSnapshot}=await import('./journal.mjs');
+      let operations=[],passes=[];
+      try {({operations,passes}=journalSnapshot(directory));}
+      catch {report.omissions.push('journal unavailable while painting');}
       if(operations.length)report.records['journal/operations']=sanitize(Object.fromEntries(operations.slice(-500).map(r=>[r.operation_id,[r.fingerprint,JSON.parse(r.receipt)]])),redact);
       if(passes.length)report.records['journal/passes']=sanitize(passes.slice(-500).map(r=>JSON.parse(r.entry)),redact);
     }

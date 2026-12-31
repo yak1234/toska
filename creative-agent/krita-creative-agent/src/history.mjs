@@ -36,17 +36,10 @@ function digest(owner,body) {
 function document(owner,body) {return {owner,body,digest:digest(owner,body)};}
 function pointer(item) {
   const scene_revision=item.owner.length===1 ? JSON.parse(item.body).scene_revision : undefined;
-  // Only disposable QA profiles need a live tool-call projection for the external test driver.
-  let message;
-  if(process.env.TOSKA_QA_TOOL_INDEX==='1' && item.owner.length===3) {
-    const m=JSON.parse(item.body)?.message;
-    if(m?.role==='assistant' && Array.isArray(m.content))
-      message={role:m.role,content:m.content.filter(p=>p?.type==='toolCall')};
-  }
-  return JSON.stringify({history:item.digest,bytes:Buffer.byteLength(item.body),scene_revision,message});
+  return JSON.stringify({history:item.digest,bytes:Buffer.byteLength(item.body),scene_revision});
 }
-export function openHistory(directory) {
-  const path=join(directory,'chat-history');
+export function openHistory(directory, name='chat-history') {
+  const path=join(directory,name);
   mkdirSync(path,{recursive:true,mode:0o700});
   const dir=realpathSync(path);
   const engine=engines.get(dir) ?? connect(dir);
@@ -63,6 +56,7 @@ export function openHistory(directory) {
   }
   let closed=false;
   return {
+    engine,
     close() {
       if(closed) return;
       closed=true;
@@ -85,28 +79,10 @@ export function openHistory(directory) {
       }
       return out;
     },
-    migrate(db,publish=true,verifyOnly=false) {
-      const existing=new Set(engine.call('keys'));
-      if(existing.size && !db.all('SELECT 1 FROM chats LIMIT 1').length && !db.all('SELECT 1 FROM session_entries LIMIT 1').length)
-        throw Error('Existing history without a matching records index. Restore the matching backup.');
-      for(const [source,column] of [['chats','record'],['session_entries','entry']]) {
-        let last=null;
-        for(;;) {
-          const rows=db.all('SELECT rowid,* FROM '+source+' WHERE (? IS NULL OR rowid>?) ORDER BY rowid LIMIT 64',last,last);
-          if(!rows.length) break;
-          const items=rows.map(r=>document(source==='chats'?[r.id]:[r.chat_id,r.key,r.seq],r[column]));
-          const missing=items.filter(r=>!existing.has(r.digest));
-          if(verifyOnly && missing.length) throw Error("Incomplete history");
-          if(missing.length) checked('put',missing);
-          if(missing.length<items.length) checked('read',items.filter(r=>existing.has(r.digest)));
-          if(publish) rows.forEach((r,i)=>db.run('UPDATE '+source+' SET '+column+'=? WHERE rowid=?',pointer(items[i]),r.rowid));
-          last=rows.at(-1).rowid;
-        }
-      }
-    },
     collect(db) {
       db.transaction(()=>{
-        const live=new Set(db.all("SELECT json_extract(record,'$.history') AS k FROM chats UNION ALL SELECT json_extract(entry,'$.history') AS k FROM session_entries").map(r=>r.k));
+        const live=new Set([...db.rows('chats').map(r=>JSON.parse(r.record).history),
+          ...db.rows('session_entries').map(r=>JSON.parse(r.entry).history)]);
         const keys=new Set(engine.call('keys'));
         for(const k of live) {
           if(!keys.delete(k)) throw Error('Missing Toska history. Restore chat-history with its matching records index.');

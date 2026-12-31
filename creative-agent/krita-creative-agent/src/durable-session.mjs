@@ -1,111 +1,94 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// One durable task per Toska model turn. Pi Coding Agent still owns the model
-// stream, extensions and tools within the turn. Never replay a partially run
-// stream, which can have written layers or spent an image allowance.
-import {openDatabase} from './db.mjs';
+// Pi owns the model stream. Only Toska's request checkpoint and receipts
+// survive it. Never replay a callback after it might have painted.
 import {join} from 'node:path';
-import {existsSync} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {BACKGROUND_CONTEXT as context} from '@earendil-works/chord/context';
-import {createModels} from '@earendil-works/pi-ai/models';
-import {Harness,createRegistry,defineExtension,defineTask,defineDoc} from '@earendil-works/pi-durable';
+import {existsSync,realpathSync} from 'node:fs';
+import {createHash,randomUUID} from 'node:crypto';
+import {openReadOnly} from './db.mjs';
+import {openHistory} from './history.mjs';
 
+const writers=new Set();
+const name='turn-history';
+function legacy(directory) {
+  const path=join(directory,'durable.sqlite');
+  if(!existsSync(path))return {pending:null,receipts:{}};
+  const db=openReadOnly(path);
+  try {
+    const rows=db.all("SELECT id FROM documents WHERE kind='toska.turns' AND retired_at IS NULL");
+    if(!rows.length&&!db.get('SELECT 1 FROM tasks LIMIT 1'))return {pending:null,receipts:{}};
+    if(rows.length!==1)throw Error('Ambiguous legacy turn ledger.');
+    const row=db.get('SELECT * FROM document_revisions WHERE document_id=? ORDER BY seq DESC LIMIT 1',rows[0].id);
+    if(row?.kind!=='base'||row.version!==1)throw Error('Unsupported legacy turn checkpoint.');
+    return JSON.parse(row.content);
+  } finally {db.close();}
+}
 
-const ledger=defineDoc({
- kind:'toska.turns',version:1,scope:'conversation',history:'latest',fork:'initial',
- initial:()=>({pending:null,receipts:{}}),checkpointWhen:()=>true,
-});
-const database=directory=>join(directory,'durable.sqlite');
-const keyFor=id=>createHash('sha256').update(id).digest('hex');
+async function ledger(directory,body) {
+  const path=realpathSync(directory);
+  if(writers.has(path))throw Error('This conversation is already running.');
+  writers.add(path);
+  let handle;
+  try {
+    // SurrealKV holds its exclusive filesystem lock until this turn ends.
+    handle=openHistory(path,name);
+    const call=handle.engine.call;
+    const rows=call('catalog');
+    const state=rows.length===0?legacy(path):JSON.parse(rows[0]);
+    if(rows.length>1||!state.receipts||!Object.hasOwn(state,'pending'))throw Error('Invalid turn checkpoint.');
+    const save=()=>call('commit',[{key:'ledger',payload:JSON.stringify(state),remove:false}]);
+    if(!rows.length)save();
+    return await body(state,save);
+  } finally {
+    try {handle?.close();} finally {writers.delete(path);}
+  }
+}
 
-async function withHarness(directory,body){
- // The SQLite connection lock is released by the OS on process death. A second
- // writer must never recover a task that a live process is still executing.
- // Chord statically imports node:sqlite. Load after db.mjs has initialized
- // SQLite so the bundled Node 22 warning cannot enter the panel error channel.
- const {openNodeSqliteStorage}=await import('@earendil-works/pi-durable/storage/sqlite/node');
- const lock=openDatabase(join(directory,'durable-writer.sqlite'));
- let harness;
- try{
-  try {lock.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');}
-  catch(error){if(error.errcode===5)throw Error('This conversation is already running.');throw error;}
-  const registry=createRegistry();
-  let invoke, failure, root;
-  const turn=defineTask({
-   name:'toska.turn', version:1,initial:()=>({phase:'dispatch'}),
-   phases:{async dispatch(task,runtime,ctx){
-    let result='interrupted';
-    if(invoke && invoke.id===task.id){
-     const run=invoke.run;
-     invoke=null;
-     try{
-      await run(async patch=>root.commit(async tx=>{
-       const state=await tx.doc(ledger,root.id);
-       if(state.pending?.taskId!==task.id)throw Error('Painting task changed during dispatch.');
-       Object.assign(state.pending,patch);
-      },ctx));
-      result='completed';}
-     catch(error){failure=error;result='failed';}
+export async function inspectDurableTurn(directory) {
+  if(!existsSync(join(directory,name))&&!existsSync(join(directory,'durable.sqlite')))return null;
+  return ledger(directory,state=>state.pending);
+}
+
+export async function acknowledgeDurableTurn(directory,taskId) {
+  return ledger(directory,(state,save)=>{
+    if(!taskId||state.pending?.taskId!==taskId)throw Error('The interrupted turn changed.');
+    state.receipts[state.pending.key]='interrupted';
+    state.pending=null;
+    save();
+  });
+}
+
+export async function runDurableTurn({directory,requestId,phase,stage=null,revision=null,canvasRevision=null},run) {
+  if(!requestId)throw Error('Missing durable request ID.');
+  const key=createHash('sha256').update(requestId).digest('hex');
+  return ledger(directory,async(state,save)=>{
+    if(state.pending)throw Error('Inspect the interrupted turn and select Resume.');
+    const previous=state.receipts[key];
+    if(previous==='completed')return 'duplicate';
+    if(previous)throw Error('This turn previously '+previous+'. Review the canvas before continuing.');
+    state.pending={taskId:randomUUID(),key,phase,stage,revision,canvasRevision};
+    save();
+    let outcome='failed';
+    try {
+      await run(async patch=>{Object.assign(state.pending,patch);save();});
+      outcome='completed';
+      return outcome;
+    } finally {
+      state.receipts[key]=outcome;
+      state.pending=null;
+      save();
     }
-    await runtime.commit(async tx=>{
-     const state=await tx.doc(ledger,root.id);
-     if(state.pending?.taskId!==task.id)throw Error('Unexpected painting task.');
-     state.receipts[task.input.key]=result;
-     state.pending=null;
-     return {status:'terminal',outcome:{status:'completed',result}};
-    },ctx);
-   }},
-   abort:(_task,runtime,ctx)=>runtime.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),ctx),
   });
-  registry.install(defineExtension({name:'toska',tasks:[turn]}));
-  const storage=await openNodeSqliteStorage(database(directory));
-  try { harness=await Harness.open(storage,{models:createModels(),registry},context); }
-  catch(error){await storage.close(context);throw error;}
-  root=await harness.root(context);
-  return await body({
-   snapshot:()=>harness.snapshot(ledger,root.id,context),
-   async dispatch(input,run){
-    const id=await root.commit(async tx=>{
-     const state=await tx.doc(ledger,root.id);
-     if(state.pending)throw Error('Inspect the interrupted turn and select Resume.');
-     const previous=state.receipts[input.key];
-     if(previous==='completed')return null;
-     if(previous)throw Error('This turn previously '+previous+'. Review the canvas before continuing.');
-     const taskId=await tx.createTask(turn,input,{ownership:{kind:'conversation'}});
-     state.pending={taskId,...input};
-     return taskId;
-    },context);
-    if(!id)return 'duplicate';
-    invoke={id,run};
-    const done=await harness.waitForTask(id,context);
-    if(failure)throw failure;
-    if(done.state.outcome.result!=='completed')throw Error('Painting turn did not complete.');
-    return 'completed';
-   },
-   async retire(id){
-    // A recovered task has no live callback. It can only mark itself interrupted.
-    const task=await harness.waitForTask(id,context);
-    if(task.state.outcome.result!=='interrupted')throw Error('Could not reconcile interrupted turn.');
-   }
+}
+
+export async function exportTurn(directory) {
+  if(!existsSync(join(directory,name)))return legacy(directory);
+  return ledger(directory,state=>state);
+}
+export async function importTurn(directory,checkpoint) {
+  if(!checkpoint?.receipts||!Object.hasOwn(checkpoint,'pending'))throw Error('Invalid turn ledger.');
+  return ledger(directory,(state,save)=>{
+    state.pending=checkpoint.pending;
+    state.receipts=checkpoint.receipts;
+    save();
   });
- }finally{
-  try{await harness?.close(context);}finally{lock.close();}
- }
-}
-
-export async function inspectDurableTurn(directory){
- if(!existsSync(database(directory)))return null;
- return withHarness(directory,async host=>(await host.snapshot()).pending);
-}
-
-export async function acknowledgeDurableTurn(directory,taskId){
- return withHarness(directory,async host=>{
-  if(!taskId || (await host.snapshot()).pending?.taskId!==taskId)throw Error('The interrupted turn changed.');
-  await host.retire(taskId);
- });
-}
-
-export async function runDurableTurn({directory,requestId,phase,stage=null,revision=null,canvasRevision=null},run){
- if(!requestId)throw Error('Missing durable request ID.');
- return withHarness(directory,host=>host.dispatch({key:keyFor(requestId),phase,stage,revision,canvasRevision},run));
 }

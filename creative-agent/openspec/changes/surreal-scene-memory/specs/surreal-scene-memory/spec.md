@@ -93,3 +93,14 @@ The packaged native engine SHALL use a bundle-relative install name before signi
 #### Scenario: Upstream build path
 - **WHEN** the npm module identifies itself with an absolute build path
 - **THEN** the staged copy has a relative identifier and the signed bytes match the release manifest
+
+### Requirement: SurrealDB-only live profile
+Toska SHALL use embedded SurrealDB for live catalogs, images, turn checkpoints and painting journals. SQLite access SHALL be limited to legacy reads.
+
+#### Scenario: New installation
+- **WHEN** an artist creates, searches, paints, resumes and exports a chat
+- **THEN** no Toska SQLite database is created and duplicate painting operations stay suppressed
+
+#### Scenario: Upgrade an existing profile
+- **WHEN** a local legacy profile is opened
+- **THEN** Toska verifies the imported data before switching, preserves original records and refuses incomplete state

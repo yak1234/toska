@@ -67,24 +67,24 @@ test('each image is stored once however often it is sent; deleting the chat remo
   const f = await fixture(t);
   const manager = f.managers.create(f.directory, join(f.directory, 'sessions'));
   for (let i = 0; i < 20; i++) { manager.appendMessage(user('again ' + i, [image])); manager.appendMessage(reply('ok')); }
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM images').n, 1);
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM entry_images').n, 20);
-  const stored = f.store.history.entries(f.store.db.all('SELECT * FROM session_entries')).find(r=>r.entry.includes('"ref"')).entry;
+  assert.equal(f.store.db.rows('images').length, 1);
+  assert.equal(f.store.db.rows('entry_images').length, 20);
+  const stored = f.store.history.entries(f.store.db.rows('session_entries')).find(r=>r.entry.includes('"ref"')).entry;
   assert.ok(!stored.includes(png), 'entries hold a reference, not the bytes');
   const usage = await f.store.storageUsage();
   assert.ok(usage.chats[0].image_bytes > 0 && usage.chats[0].image_bytes < 200);
   await f.store.delete(f.id);
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM images').n, 0);
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM session_entries').n, 0);
+  assert.equal(f.store.db.rows('images').length, 0);
+  assert.equal(f.store.db.rows('session_entries').length, 0);
 });
 
 test('nothing is stored until the model replies, as the SDK does', async t => {
   const f = await fixture(t);
   const manager = f.managers.create(f.directory, join(f.directory, 'sessions'));
   manager.appendMessage(user('hello'));
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM session_entries').n, 0);
+  assert.equal(f.store.db.rows('session_entries').length, 0);
   manager.appendMessage(reply('hi'));
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM session_entries').n, 3, 'header, question and reply together');
+  assert.equal(f.store.db.rows('session_entries').length, 3, 'header, question and reply together');
 });
 
 test('JSONL logs import into the database and the files go; a mismatch keeps the file', async t => {
@@ -102,7 +102,7 @@ test('JSONL logs import into the database and the files go; a mismatch keeps the
   const reopened = f.managers.open(fileManager.getSessionFile(), join(f.directory, 'sessions'), f.directory);
   assert.deepEqual(reopened.buildSessionContext(), expected);
   assert.deepEqual(f.store.sessions.keys(f.id, 'reviews/').length, 1);
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM images').n, 1, 'the same image across logs is one row');
+  assert.equal(f.store.db.rows('images').length, 1, 'the same image across logs is one row');
   // A file that disagrees with what is already stored is kept, not overwritten.
   await writeFile(fileManager.getSessionFile(), JSON.stringify({ type: 'session', version: 3, id: 'x', timestamp: 't', cwd: '/' }) + '\n');
   const again = await f.store.importSessionLogs();
@@ -118,9 +118,9 @@ test('an image can be replaced by a smaller copy: entries follow it and the old 
   const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2w==', 'base64');                 // stands in for Krita's copy
   const saved = f.store.sessions.replaceImage(sha256, jpeg, 'image/jpeg');
   assert.equal(saved, Buffer.from(png, 'base64').length - jpeg.length);
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM images').n, 1, 'the PNG row is gone');
-  assert.equal(f.store.db.get("SELECT mime FROM images").mime, 'image/jpeg');
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM entry_images WHERE sha256 = ?', sha256).n, 0);
+  assert.equal(f.store.db.rows('images').length, 1, 'the PNG row is gone');
+  assert.equal(f.store.db.rows('images')[0].mime, 'image/jpeg');
+  assert.equal(f.store.db.rows('entry_images',{sha256}).length, 0);
   const reopened = f.managers.open(manager.getSessionFile(), join(f.directory, 'sessions'), f.directory);
   const images = reopened.getEntries().flatMap(e => e.message?.content ?? []).filter(c => c.type === 'image');
   assert.equal(images.length, 3);

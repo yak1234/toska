@@ -5,7 +5,7 @@
 // run B with `mixing_model: spectral` on the passes whose preset has a spectral card (brush-catalog.json mixing), the others
 // rgb in both. Everything else (strokes, presets, colours, sizes, layers, fills, layer visibility) is the recording's, so the
 // only difference between the two canvases is the mixing.
-//   node scripts/replay-mixing-ab.ts --records <chat data>/records.sqlite --out <folder> [--chat <id>] [--arms A,B]
+//   node scripts/replay-mixing-ab.ts --records <chat data> --out <folder> [--chat <id>] [--arms A,B]
 // What is replayed: the painter's paint_batch calls (and paint_pass, paint_recipe, paint_contours, fill_region, adjust_layer
 // called on their own), action by action as the companion translated them (paint_recipe through generateStrokes in 256-curve
 // chunks, paint_contours through contourCommands into painting_toolbox). Skipped: observe/read-only calls, calls refused before
@@ -18,6 +18,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {existsSync} from 'node:fs';
+import {readTranscript} from './read-transcript.ts';
 // The companion's .mjs modules carry no types for the strict config (allowJs off): typed here by what the replay uses.
 type Canvas = { width: number; height: number };
 const { contourCommands } = await import('../src/contour-tool.mjs' as string) as { contourCommands: (args: unknown, canvas: Canvas) => Json };
@@ -49,6 +51,7 @@ export const batchPrefix = (id: string) => 'batch-' + createHash('sha256').updat
 
 /** The session entries (Pi's transcript lines) of one chat in a records.sqlite, oldest first. */
 export function readEntries(records: string, chatId?: string): { chatId: string; entries: Json[] } {
+  if(existsSync(join(records,'catalog-version')))return readTranscript(records,chatId);
   const db = new DatabaseSync(records, { readOnly: true });
   try {
     const chats = db.prepare('SELECT DISTINCT chat_id FROM session_entries').all() as { chat_id: string }[];
@@ -178,7 +181,7 @@ type Logged = { step: number; batch: number; action: number; tool: string; opera
 
 async function live(argv: string[]) {
   const args: Record<string, string> = Object.fromEntries(argv.flatMap((a, i) => a.startsWith('--') ? [[a.slice(2), argv[i + 1] ?? 'yes']] : []));
-  if (!args.records || !args.out) throw new Error('usage: node scripts/replay-mixing-ab.ts --records <records.sqlite> --out <folder> [--chat <id>] [--arms A,B]');
+  if (!args.records || !args.out) throw new Error('usage: node scripts/replay-mixing-ab.ts --records <data directory or legacy records.sqlite> --out <folder> [--chat <id>] [--arms A,B]');
   const url = process.env.KRITA_URL ?? 'http://127.0.0.1:5679';
   const out = resolve(args.out), arms = (args.arms ?? 'A,B').split(',') as Arm[];
   const catalog = JSON.parse(await readFile(new URL('../src/brush-catalog.json', import.meta.url), 'utf8')) as MixingCatalog;

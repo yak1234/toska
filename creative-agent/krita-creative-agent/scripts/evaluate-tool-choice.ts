@@ -11,7 +11,7 @@ import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import {readTranscript} from './read-transcript.ts';
 import { compareReports, scoreToolChoice, summarizeRuns, toolCallsFromEntries, type Report, type Run, type Scenario } from '../src/tool-choice.ts';
 
 type Event = { type: string; [key: string]: any };
@@ -105,10 +105,7 @@ async function chat(scenario: Scenario, run: number): Promise<Run> {
     if (!closed.closed) throw new Error('Krita did not close the copy ' + copy + ': ' + (closed.error ?? 'still open') + '. Close it, then rerun.');
     await rm(copy, { force: true }); await rm(copy + '~', { force: true });
   }
-  const db = new DatabaseSync(join(data, 'records.sqlite'), { readOnly: true });
-  const rows = db.prepare('SELECT entry FROM session_entries WHERE chat_id = ? ORDER BY key, seq').all(chatId) as { entry: string }[];
-  db.close();
-  const calls = toolCallsFromEntries(rows.map(row => JSON.parse(row.entry)));
+  const calls=toolCallsFromEntries(readTranscript(data,chatId??undefined).entries);
   const scored = scoreToolChoice(calls, scenario, canvas);
   await writeFile(join(dir, 'calls.json'), JSON.stringify({ calls, ...scored }, null, 2));
   log(scenario.id, run, '·', scored.used.join(' ') || 'nothing', '· score', scored.score);

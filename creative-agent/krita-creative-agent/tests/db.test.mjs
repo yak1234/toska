@@ -6,35 +6,34 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { openDatabase } from '../src/db.mjs';
+import {openReadOnly} from '../src/db.mjs';
+import {openHistory} from '../src/history.mjs';
+import {openCatalog} from '../src/catalog.mjs';
+import {DatabaseSync} from 'node:sqlite';
 
-const migrations = [db => db.exec('CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL) STRICT'),
-  db => db.exec('ALTER TABLE notes ADD COLUMN tag TEXT')];
-
-test('migrations run once in order; a newer database is refused', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'db-')); t.after(() => rm(dir, { recursive: true, force: true }));
-  const path = join(dir, 'a.sqlite');
-  let db = openDatabase(path, { migrations: migrations.slice(0, 1) });
-  db.run('INSERT INTO notes(text) VALUES (?)', 'first'); db.close();
-  db = openDatabase(path, { migrations });
-  assert.equal(db.get('PRAGMA user_version').user_version, 2);
-  assert.equal(db.get('SELECT text, tag FROM notes').text, 'first');
-  assert.equal(db.get('PRAGMA journal_mode').journal_mode, 'wal');
-  assert.equal(db.get('PRAGMA foreign_keys').foreign_keys, 1);
-  db.close();
-  assert.throws(() => openDatabase(path, { migrations: migrations.slice(0, 1) }), { code: 'DB_NEWER' });
+test('legacy reader never creates a database and rejects writes',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'legacy-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const path=join(dir,'old.sqlite');
+ assert.throws(()=>openReadOnly(path));
+ const fixture=new DatabaseSync(path);fixture.exec('CREATE TABLE notes(text)');fixture.close();
+ const db=openReadOnly(path);
+ try{assert.throws(()=>db.all("INSERT INTO notes VALUES ('test')"),/readonly/);}finally{db.close();}
 });
 
-test('a transaction commits all or nothing; nested calls join it; backup is a full copy', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'db-')); t.after(() => rm(dir, { recursive: true, force: true }));
-  const db = openDatabase(join(dir, 'a.sqlite'), { migrations });
-  assert.throws(() => db.transaction(() => { db.run('INSERT INTO notes(text) VALUES (?)', 'lost'); db.run('INSERT INTO notes(text) VALUES (NULL)'); }));
-  assert.equal(db.get('SELECT count(*) AS n FROM notes').n, 0);
-  db.transaction(() => { db.run('INSERT INTO notes(text) VALUES (?)', 'a'); db.transaction(() => db.run('INSERT INTO notes(text) VALUES (?)', 'b')); });
-  assert.equal(db.get('SELECT count(*) AS n FROM notes').n, 2);
-  db.backup(join(dir, 'copy.sqlite')); db.close();
-  const copy = openDatabase(join(dir, 'copy.sqlite'), { migrations });
-  assert.deepEqual(copy.all('SELECT text FROM notes ORDER BY id').map(r => r.text), ['a', 'b']); copy.close();
+test('nested catalog transactions publish all or nothing across restart',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'atomic-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const history=openHistory(dir),db=openCatalog(dir,history);
+ try{
+   db.put('settings',{key:'a',value:1});
+   assert.throws(()=>db.transaction(()=>{
+     db.put('settings',{key:'a',value:2});
+     db.transaction(()=>db.put('settings',{key:'b',value:3}));
+     throw Error('interrupt');
+   }));
+   assert.equal(db.get('settings','a').value,1);
+ }finally{history.close();}
+ const next=openHistory(dir);
+ try{assert.deepEqual(openCatalog(dir,next).rows('settings'),[{key:'a',value:1}]);}finally{next.close();}
 });
 
 // A shell with NODE_NO_WARNINGS set (or --no-warnings in NODE_OPTIONS) hides every warning, so the
@@ -48,7 +47,7 @@ function quietless() {
 test('only the SQLite experimental warning is silenced', () => {
   const module = fileURLToPath(new URL('../src/db.mjs', import.meta.url));
   const run = spawnSync(process.execPath, ['--input-type=module', '-e',
-    `await import(${JSON.stringify(pathToFileURL(module).href)}); process.emitWarning('other warning'); await new Promise(r => setTimeout(r, 50));`], { encoding: 'utf8', env: quietless() });
+    `const {openReadOnly}=await import(${JSON.stringify(pathToFileURL(module).href)});try{openReadOnly("/no-such-dir/toska.sqlite")}catch{}; process.emitWarning('other warning'); await new Promise(r => setTimeout(r, 50));`], { encoding: 'utf8', env: quietless() });
   assert.equal(run.status, 0, run.stderr);
   assert.doesNotMatch(run.stderr, /SQLite/); assert.match(run.stderr, /other warning/);
 });

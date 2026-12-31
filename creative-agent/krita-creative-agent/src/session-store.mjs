@@ -1,5 +1,5 @@
 // @ts-check
-// Chat logs in SurrealDB with SQLite indexes (storage-layout phase B). The Pi SDK's SessionManager keeps a session as a
+// Chat logs in SurrealDB with embedded indexes (storage-layout phase B). The Pi SDK's SessionManager keeps a session as a
 // JSONL file; this adapter keeps the same entries as rows and every image once, by content hash.
 // The session's "file" path stays its identity (chats/<id>/sessions/<name>.jsonl) but no file is
 // written. The SDK is pinned (0.84.3); the members used here that are not public API are listed in
@@ -13,41 +13,6 @@ import { SessionManager, migrateSessionEntries } from '@earendil-works/pi-coding
 
 /** Non-public SessionManager members this adapter relies on (it overrides the first three). */
 export const SDK_INTERNALS = ['_setSessionFile', '_rewriteFile', '_persist', 'fileEntries', 'flushed', '_buildIndex', 'newSession'];
-
-/** Schema v2: sessions, their entries, images stored once and which entries use them. */
-export function sessionSchema(db) {
-  db.exec(`
-    CREATE TABLE sessions (chat_id TEXT NOT NULL, key TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (chat_id, key)) STRICT;
-    CREATE TABLE session_entries (chat_id TEXT NOT NULL, key TEXT NOT NULL, seq INTEGER NOT NULL, entry TEXT NOT NULL,
-      PRIMARY KEY (chat_id, key, seq), FOREIGN KEY (chat_id, key) REFERENCES sessions(chat_id, key) ON DELETE CASCADE) STRICT;
-    CREATE TABLE images (sha256 TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL, created_at TEXT NOT NULL) STRICT;
-    CREATE TABLE entry_images (chat_id TEXT NOT NULL, key TEXT NOT NULL, seq INTEGER NOT NULL, sha256 TEXT NOT NULL REFERENCES images(sha256),
-      PRIMARY KEY (chat_id, key, seq, sha256), FOREIGN KEY (chat_id, key, seq) REFERENCES session_entries(chat_id, key, seq) ON DELETE CASCADE) STRICT;
-    CREATE INDEX entry_images_by_image ON entry_images(sha256);
-    DROP VIEW storage_usage;
-    CREATE VIEW storage_usage AS SELECT c.id AS chat_id, c.project_id, c.title, length(c.record) AS record_bytes,
-      (SELECT coalesce(sum(length(e.entry)), 0) FROM session_entries e WHERE e.chat_id = c.id) AS session_bytes,
-      (SELECT coalesce(sum(length(i.bytes)), 0) FROM images i WHERE i.sha256 IN (SELECT sha256 FROM entry_images x WHERE x.chat_id = c.id)) AS image_bytes
-      FROM chats c;
-  `);
-}
-
-/** Schema v3: images a chat holds outside its log (references) and derived copies (variants). */
-export function chatImageSchema(db) {
-  db.exec(`
-    CREATE TABLE chat_images (chat_id TEXT NOT NULL, role TEXT NOT NULL, sha256 TEXT NOT NULL REFERENCES images(sha256),
-      PRIMARY KEY (chat_id, role, sha256)) STRICT;
-    CREATE INDEX chat_images_by_image ON chat_images(sha256);
-    CREATE TABLE image_variants (source TEXT NOT NULL, kind TEXT NOT NULL, sha256 TEXT REFERENCES images(sha256),
-      PRIMARY KEY (source, kind)) STRICT;
-    DROP VIEW storage_usage;
-    CREATE VIEW storage_usage AS SELECT c.id AS chat_id, c.project_id, c.title, length(c.record) AS record_bytes,
-      (SELECT coalesce(sum(length(e.entry)), 0) FROM session_entries e WHERE e.chat_id = c.id) AS session_bytes,
-      (SELECT coalesce(sum(length(i.bytes)), 0) FROM images i WHERE i.sha256 IN (SELECT sha256 FROM entry_images x WHERE x.chat_id = c.id)
-        OR i.sha256 IN (SELECT sha256 FROM chat_images y WHERE y.chat_id = c.id)) AS image_bytes
-      FROM chats c;
-  `);
-}
 
 // Replace inline images with references, collecting the bytes; and the reverse.
 function extractImages(value, found) {
@@ -79,113 +44,103 @@ export class SessionStore {
     if (part.length < 2 || part[0] === '..') return null;
     return { chat: part[0], key: part.slice(1).join('/') };
   }
-  has({ chat, key }) { return !!this.db.get('SELECT 1 AS found FROM sessions WHERE chat_id = ? AND key = ?', chat, key); }
-  count({ chat, key }) { return this.db.get('SELECT count(*) AS n FROM session_entries WHERE chat_id = ? AND key = ?', chat, key).n; }
-  /** Session keys of a chat under a folder ("sessions/", "reviews/"), oldest first. */
-  keys(chat, folder = '') {
-    return this.db.all('SELECT key FROM sessions WHERE chat_id = ? AND key LIKE ? ORDER BY key', chat, folder + '%').map(row => row.key);
+  has({chat,key}) {return !!this.db.get('sessions',chat,key);}
+  count({chat,key}) {return this.db.entries(chat,key).length;}
+  keys(chat,folder='') {
+    return this.db.rows('sessions',{chat_id:chat}).map(r=>r.key).filter(k=>k.startsWith(folder)).sort();
   }
-  write(where, seq, entry) {
-    const found = new Map(), stored = extractImages(entry, found), now = new Date().toISOString();
-    this.db.run('INSERT INTO sessions(chat_id, key, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', where.chat, where.key, now);
-    for (const [sha256, { mime, bytes }] of found)
-      this.db.run('INSERT INTO images(sha256, mime, bytes, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', sha256, mime, bytes, now);
-    this.db.run('INSERT INTO session_entries(chat_id, key, seq, entry) VALUES (?, ?, ?, ?) ON CONFLICT(chat_id, key, seq) DO UPDATE SET entry = excluded.entry',
-      where.chat, where.key, seq, this.history.put([where.chat,where.key,seq],JSON.stringify(stored)));
-    this.db.run('DELETE FROM entry_images WHERE chat_id = ? AND key = ? AND seq = ?', where.chat, where.key, seq);
-    for (const sha256 of found.keys())
-      this.db.run('INSERT INTO entry_images(chat_id, key, seq, sha256) VALUES (?, ?, ?, ?)', where.chat, where.key, seq, sha256);
+  ensure({chat,key}) {
+    if(!this.db.get('sessions',chat,key))this.db.put('sessions',{chat_id:chat,key,created_at:new Date().toISOString()});
+  }
+  write(where,seq,entry) {
+    const found=new Map(),stored=extractImages(entry,found);
+    this.ensure(where);
+    for(const [sha256,image] of found)this.db.addImage({sha256,...image});
+    const {chat:chat_id,key}=where;
+    this.db.put('session_entries',{chat_id,key,seq,entry:this.history.put([chat_id,key,seq],JSON.stringify(stored))});
+    this.db.drop('entry_images',{chat_id,key,seq});
+    for(const sha256 of found.keys())this.db.put('entry_images',{chat_id,key,seq,sha256});
   }
   append(where, seq, entry) { this.db.transaction(() => this.write(where, seq, entry)); }
   replace(where, entries) {
     this.db.transaction(() => {
-      this.db.run('DELETE FROM session_entries WHERE chat_id = ? AND key = ?', where.chat, where.key);
+      for(const table of ['entry_images','session_entries'])this.db.drop(table,{chat_id:where.chat,key:where.key});
       entries.forEach((entry, seq) => this.write(where, seq, entry));
-      if (!entries.length) this.db.run('INSERT INTO sessions(chat_id, key, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', where.chat, where.key, new Date().toISOString());
+      if (!entries.length) this.ensure(where);
     });
   }
   load(where) {
     const cache = new Map();
     const image = sha256 => {
-      if (!cache.has(sha256)) cache.set(sha256, Buffer.from(this.db.get('SELECT bytes FROM images WHERE sha256 = ?', sha256)?.bytes ?? []).toString('base64'));
+      if (!cache.has(sha256)) cache.set(sha256, this.db.image(sha256).toString('base64'));
       return cache.get(sha256);
     };
-    return this.history.entries(this.db.all('SELECT chat_id,key,seq,entry FROM session_entries WHERE chat_id = ? AND key = ? ORDER BY seq', where.chat, where.key))
+    return this.history.entries(this.db.entries(where.chat,where.key))
       .map(row => restoreImages(JSON.parse(row.entry), image));
   }
   /** Entries as stored (images as references), for diagnostics. */
-  stored(where) { return this.history.entries(this.db.all('SELECT chat_id,key,seq,entry FROM session_entries WHERE chat_id = ? AND key = ? ORDER BY seq', where.chat, where.key)).map(row => JSON.parse(row.entry)); }
+  stored(where) { return this.history.entries(this.db.entries(where.chat,where.key)).map(row => JSON.parse(row.entry)); }
   /** Stored PNG images larger than minBytes, largest first: candidates for a JPEG copy. */
   pngImages(minBytes = 100 * 1024) {
     // Only chat-log images: references must keep their exact pixels (the reference painter samples them).
-    return this.db.all(`SELECT sha256, length(bytes) AS size FROM images WHERE mime = 'image/png' AND length(bytes) > ?
-      AND sha256 NOT IN (SELECT sha256 FROM chat_images) AND sha256 NOT IN (SELECT sha256 FROM image_variants WHERE sha256 IS NOT NULL)
-      ORDER BY size DESC`, minBytes);
+    const held=new Set([...this.db.rows('chat_images'),...this.db.rows('image_variants')].map(r=>r.sha256));
+    return this.db.rows('images',{mime:'image/png'}).filter(r=>r.size>minBytes&&!held.has(r.sha256)).sort((a,b)=>b.size-a.size);
   }
-  imageBytes(sha256) { return Buffer.from(this.db.get('SELECT bytes FROM images WHERE sha256 = ?', sha256).bytes); }
+  imageBytes(sha256) {return this.db.image(sha256);}
   /** Replace an image with a smaller encoding in one transaction: the new row, every entry that
    *  points to it, and the old row deleted. Returns the bytes saved. */
   replaceImage(oldSha, bytes, mime) {
     const newSha = createHash('sha256').update(bytes).digest('hex');
     if (newSha === oldSha) return 0;
     return this.db.transaction(() => {
-      const before = this.db.get('SELECT length(bytes) AS n FROM images WHERE sha256 = ?', oldSha)?.n;
-      if (before === undefined) return 0;
-      this.db.run('INSERT INTO images(sha256, mime, bytes, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', newSha, mime, bytes, new Date().toISOString());
+      const before=this.db.get('images',oldSha)?.size;
+      if(before===undefined)return 0;
+      this.putImage(bytes,mime);
       const swap = value => {
         if (Array.isArray(value)) return value.map(swap);
         if (!value || typeof value !== 'object') return value;
         if (value.type === 'image' && value.ref === oldSha) return { ...value, ref: newSha, mimeType: mime };
         return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, swap(item)]));
       };
-      for (const use of this.db.all('SELECT chat_id, key, seq FROM entry_images WHERE sha256 = ?', oldSha)) {
-        const row = this.db.get('SELECT entry FROM session_entries WHERE chat_id = ? AND key = ? AND seq = ?', use.chat_id, use.key, use.seq);
-        this.db.run('UPDATE session_entries SET entry = ? WHERE chat_id = ? AND key = ? AND seq = ?', this.history.put([use.chat_id,use.key,use.seq],JSON.stringify(swap(JSON.parse(this.history.get([use.chat_id,use.key,use.seq],row.entry))))), use.chat_id, use.key, use.seq);
-        this.db.run('INSERT INTO entry_images(chat_id, key, seq, sha256) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', use.chat_id, use.key, use.seq, newSha);
+      for(const {chat_id,key,seq} of this.db.rows('entry_images',{sha256:oldSha})) {
+        const owner=[chat_id,key,seq],row=this.db.get('session_entries',...owner);
+        const body=swap(JSON.parse(this.history.get(owner,row.entry)));
+        this.db.put('session_entries',{...row,entry:this.history.put(owner,JSON.stringify(body))});
+        this.db.put('entry_images',{chat_id,key,seq,sha256:newSha});
       }
-      this.db.run('DELETE FROM entry_images WHERE sha256 = ?', oldSha);
-      this.db.run('DELETE FROM images WHERE sha256 = ?', oldSha);
-      return before - bytes.length;
+      this.db.drop('entry_images',{sha256:oldSha});
+      this.db.collectImages();
+      return before-bytes.length;
     });
   }
-  /** Delete a chat's sessions and held images, then any image nothing uses any more. */
-  deleteChat(chat) {
-    this.db.transaction(() => {
-      this.db.run('DELETE FROM sessions WHERE chat_id = ?', chat);
-      this.db.run('DELETE FROM chat_images WHERE chat_id = ?', chat);
+  deleteChat(chat_id) {
+    this.db.transaction(()=>{
+      for(const t of ['sessions','session_entries','entry_images','chat_images'])this.db.drop(t,{chat_id});
       this.collectImages();
     });
   }
-  /** Remove images no log entry or chat uses, and variants of them. */
-  collectImages() {
-    const used = 'SELECT sha256 FROM entry_images UNION SELECT sha256 FROM chat_images';
-    this.db.run(`DELETE FROM image_variants WHERE source NOT IN (${used})`);
-    this.db.run(`DELETE FROM images WHERE sha256 NOT IN (${used}) AND sha256 NOT IN (SELECT sha256 FROM image_variants WHERE sha256 IS NOT NULL)`);
-  }
-  /** Store bytes once; returns their SHA-256. */
-  putImage(bytes, mime) {
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    this.db.run('INSERT INTO images(sha256, mime, bytes, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', sha256, mime, bytes, new Date().toISOString());
+  collectImages() {this.db.collectImages();}
+  putImage(bytes,mime) {
+    const sha256=createHash('sha256').update(bytes).digest('hex');
+    this.db.addImage({sha256,mime,bytes});
     return sha256;
   }
-  hasImage(sha256) { return !!this.db.get('SELECT 1 AS found FROM images WHERE sha256 = ?', sha256); }
-  /** The images a chat holds in a role (e.g. its references) become exactly these. */
-  holdImages(chat, role, shas) {
-    this.db.transaction(() => {
-      this.db.run('DELETE FROM chat_images WHERE chat_id = ? AND role = ?', chat, role);
-      for (const sha256 of new Set(shas)) this.db.run('INSERT INTO chat_images(chat_id, role, sha256) VALUES (?, ?, ?)', chat, role, sha256);
+  hasImage(sha256) {return !!this.db.get('images',sha256);}
+  holdImages(chat_id,role,shas) {
+    this.db.transaction(()=>{
+      this.db.drop('chat_images',{chat_id,role});
+      for(const sha256 of new Set(shas))this.db.put('chat_images',{chat_id,role,sha256});
     });
   }
-  /** A derived copy of an image: undefined = not made yet, null = the original serves, else {bytes, mime}. */
-  variant(source, kind) {
-    const row = this.db.get('SELECT v.sha256, i.mime, i.bytes FROM image_variants v LEFT JOIN images i ON i.sha256 = v.sha256 WHERE v.source = ? AND v.kind = ?', source, kind);
-    if (!row) return undefined;
-    return row.sha256 ? { bytes: Buffer.from(row.bytes), mime: row.mime } : null;
+  variant(source,kind) {
+    const row=this.db.get('image_variants',source,kind);
+    if(!row)return undefined;
+    return row.sha256 ? {bytes:this.db.image(row.sha256),mime:this.db.get('images',row.sha256).mime}:null;
   }
-  putVariant(source, kind, bytes, mime) {
-    this.db.transaction(() => {
-      const sha256 = bytes ? this.putImage(bytes, mime) : null;
-      this.db.run('INSERT INTO image_variants(source, kind, sha256) VALUES (?, ?, ?) ON CONFLICT(source, kind) DO UPDATE SET sha256 = excluded.sha256', source, kind, sha256);
+  putVariant(source,kind,bytes,mime) {
+    this.db.transaction(()=>{
+      const sha256=bytes?this.putImage(bytes,mime):null;
+      this.db.put('image_variants',{source,kind,sha256});
     });
   }
   /** SessionManager factory with the SDK's create/open shape, storing in this database. */
@@ -248,7 +203,7 @@ export class SessionStore {
           const entries = [];
           const lines = createInterface({ input: createReadStream(path, 'utf8'), crlfDelay: Infinity });
           for await (const line of lines) { if (!line.trim()) continue; try { entries.push(JSON.parse(line)); } catch { /* a torn last line */ } }
-          if (!entries.length) { await rm(path); continue; }
+          if (!entries.length) this.ensure(where);
           migrateSessionEntries(entries);
           if (this.has(where) && this.count(where) !== entries.length) throw new Error('Already imported with a different number of entries; the file was kept.');
           if (!this.has(where)) this.replace(where, entries);

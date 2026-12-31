@@ -6163,7 +6163,7 @@ test('durable chats retain their runtime on reopening and old chats stay legacy'
   await h.runtime.end();
   await h.start('ask','New');
   const {id,directory}=h.runtime.study;
-  assert.ok((await readdir(directory)).includes('durable.sqlite'));
+  assert.ok((await readdir(directory)).includes('turn-history'));
   const n=h.requests.length;
   await h.runtime.end();
   h.runtime.config.conversation_runtime='legacy';

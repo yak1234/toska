@@ -8,7 +8,7 @@ import { spawn as spawnProcess, type ChildProcessWithoutNullStreams } from 'node
 import { access, copyFile, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import {readFileSync} from 'node:fs';
 import { toolCallsFromEntries, type Call } from './tool-choice.ts';
 import { copyProjectFolder, copyReferences } from './test-fixtures.ts';
 import { panelCommand, type AreaCommand, type AssetEditCard, type FoundEvent, type Question, type ReferenceCard, type SharpenCard } from './test-commands.ts';
@@ -207,12 +207,8 @@ export class TestCompanion {
   toolCalls(): Call[] {
     if (!this.status.chat_id) return [];
     try {
-      // A short lock wait: a state poll must never hang behind the companion's own writes (a 375 s wait was seen live).
-      const db = new DatabaseSync(join(this.folder, 'data', 'records.sqlite'), { readOnly: true, timeout: 500 });
-      try {
-        const rows = db.prepare('SELECT entry FROM session_entries WHERE chat_id = ? ORDER BY key, seq').all(this.status.chat_id) as { entry: string }[];
-        return toolCallsFromEntries(rows.map(row => JSON.parse(row.entry)));
-      } finally { db.close(); }
+      const rows=JSON.parse(readFileSync(join(this.folder,'data','qa-calls.json'),'utf8'));
+      return toolCallsFromEntries(rows.filter((r:{chat:string})=>r.chat===this.status.chat_id));
     } catch { return []; }
   }
 

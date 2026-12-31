@@ -230,7 +230,7 @@ def bundle_companion(root, dependency_root, companion, lock, arch):
     pi_ai = next((folder for folder in (dependency_root, dependency_root / '@earendil-works/pi-coding-agent/node_modules')
                   if (folder / '@earendil-works/pi-ai/package.json').exists()), None)
     if pi_ai is None: raise ValueError('@earendil-works/pi-ai is missing; run npm ci.')
-    result = subprocess.run([str(esbuild), str(root / 'src/release-entry.mjs'), '--bundle', '--alias:node:sqlite=./src/db.mjs', '--platform=node', '--format=esm', '--target=node22',
+    result = subprocess.run([str(esbuild), str(root / 'src/release-entry.mjs'), '--bundle', '--platform=node', '--format=esm', '--target=node22',
                              '--outfile=' + str(companion / 'src/main.mjs'), '--external:pyodide', *['--external:' + name for name in EXTERNAL_PACKAGES], '--log-level=warning', '--legal-comments=none', '--banner:js=' + BANNER],
                             cwd=root, text=True, capture_output=True, env={**os.environ, 'NODE_PATH': str(pi_ai)})
     if result.returncode or 'warning' in result.stderr.lower():
@@ -239,6 +239,9 @@ def bundle_companion(root, dependency_root, companion, lock, arch):
                     '--target=node22', '--external:@surrealdb/node-native', '--banner:js=' + BANNER,
                     '--outfile=' + str(companion / 'src/history-worker.mjs')], cwd=root, check=True,
                    env={**os.environ, 'NODE_PATH': str(pi_ai)})
+    subprocess.run([str(esbuild), str(root / 'src/journal-host.mjs'), '--bundle', '--platform=node', '--format=esm',
+                    '--target=node22', '--banner:js=' + BANNER, '--outfile=' + str(companion / 'src/journal-host.mjs')],
+                   cwd=root, check=True)
     bundle_image_resizing(dependency_root, companion, esbuild, root, pi_ai)
     copy_external_packages(dependency_root, companion)
     bundle_shape_worker(root, companion, esbuild, dependency_root, arch)
@@ -337,7 +340,7 @@ def sign_native_files(companion, identity, runner=subprocess.run):
 def reject_profile_data(staging):
     for path in staging.rglob('*'):
         name = path.name.lower()
-        if name in {'chat-history', 'scene-memory', 'chats', 'creative-agent-config.json'} or name.endswith(
+        if name in {'chat-history', 'paint-journal', 'turn-history', 'catalog-version', 'scene-memory', 'chats', 'creative-agent-config.json'} or name.endswith(
                 ('.sqlite', '.sqlite-wal', '.sqlite-shm', '.sqlite-journal', '.surrealkv', '.ses')):
             raise ValueError('Private profile data in release staging: ' + str(path.relative_to(staging)))
 

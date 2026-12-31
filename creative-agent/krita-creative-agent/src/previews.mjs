@@ -7,7 +7,7 @@
 // review then shows "No snapshot" for its passes. Storage-layout phase D.
 import { readFile, readdir, rm, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { readRows } from './db.mjs';
+import {journalSnapshot} from './journal.mjs';
 import { pruneShapes } from './shapes/use.ts';
 
 const VIEW = /view-[0-9a-f]{32}\.(?:png|jpg)/g;
@@ -24,7 +24,7 @@ export async function prunePreviews(directory, { keepPasses = 0, keepRecent = 2,
   let files;
   try { files = (await readdir(folder)).filter(name => /^view-[0-9a-f]{32}\.(?:png|jpg)$/.test(name)); }
   catch { return { kept: 0, removed: 0, bytes: 0 }; }
-  const keep = new Set(names(extraText));            // the chat's record, which now lives in SQLite
+  const keep = new Set(names(extraText));            // the chat's record, which now lives in SurrealDB
   for (const name of RECORDS) for (const view of names(await text(join(directory, name)))) keep.add(view);
   for (const sub of FOLDERS) {
     const entries = await readdir(join(directory, sub)).catch(() => []);
@@ -32,7 +32,9 @@ export async function prunePreviews(directory, { keepPasses = 0, keepRecent = 2,
       for (const view of names(await text(join(directory, sub, entry)))) keep.add(view);
   }
   // The plugin's pass history: its journal database (phase C), or .passes.json in older chats.
-  let passes = readRows(join(directory, 'journal.sqlite'), 'SELECT entry FROM passes ORDER BY seq').map(row => JSON.parse(row.entry));
+  let passes;
+  try {passes=journalSnapshot(directory).passes.map(r=>JSON.parse(r.entry));}
+  catch {return {kept:files.length,removed:0,bytes:0};}
   if (!passes.length) try { passes = JSON.parse(await text(join(directory, '.passes.json')) || '[]'); } catch {}
   for (const entry of keepPasses > 0 ? passes.slice(-keepPasses) : [])      // slice(-0) would keep them all
     for (const view of names(JSON.stringify([entry.before_path, entry.after_path]))) keep.add(view);

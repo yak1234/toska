@@ -58,3 +58,18 @@ test('loading durable storage leaves the companion error channel clean',async t=
  assert.equal(result.status,0,result.stderr);
  assert.equal(result.stderr,'');
 });
+
+test('a legacy completed receipt migrates once without replay',async t=>{
+ const opts=await fixture(t);
+ const {DatabaseSync}=await import('node:sqlite');
+ const {createHash}=await import('node:crypto');
+ const key=createHash('sha256').update(opts.requestId).digest('hex');
+ const file=join(opts.directory,'durable.sqlite');
+ const db=new DatabaseSync(file);
+ db.exec("CREATE TABLE documents(id,kind,retired_at); INSERT INTO documents VALUES(7,'toska.turns',NULL); CREATE TABLE document_revisions(document_id,seq,kind,version,content)");
+ db.prepare("INSERT INTO document_revisions VALUES(7,4,'base',1,?)").run(JSON.stringify({pending:null,receipts:{[key]:'completed'}}));
+ db.close();
+ assert.equal(await runDurableTurn(opts,async()=>assert.fail()),'duplicate');
+ await rm(file);
+ assert.equal(await runDurableTurn(opts,async()=>assert.fail()),'duplicate');
+});

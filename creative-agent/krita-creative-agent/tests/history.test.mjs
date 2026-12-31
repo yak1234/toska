@@ -15,13 +15,13 @@ test('local history round trip and scope check',t=>{
   try {
     assert.equal(h.get(['abc'],ref),'{"hello":"🌻"}');
     assert.throws(()=>h.get(['other'],ref),/corrupt/);
-    h.collect({transaction:fn=>fn(),all:()=>[]});
+    h.collect({transaction:fn=>fn(),rows:()=>[]});
     assert.throws(()=>h.get(['abc'],ref),/corrupt/);
   } finally {h.close();}
 });
 
 import {ProjectStore} from '../src/project-store.mjs';
-import {DatabaseSync} from '../src/db.mjs';
+import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 
 test('empty install, migration failure, restart and local-only history',async t=>{
@@ -36,26 +36,33 @@ test('empty install, migration failure, restart and local-only history',async t=
   const text=store.recordText(id);
   const entries=Array.from({length:75},(_,n)=>({text:'Painting '+n}));
   store.sessions.replace(where,entries);
-  const path=store.db.path;
+  const dir=join(root,'data');
+  assert.equal((await import('node:fs')).existsSync(join(dir,'records.sqlite')),false);
+  const tables=['projects','chats','settings','sessions','session_entries','images','chat_images','entry_images','image_variants'];
+  const raw=new DatabaseSync(join(dir,'records.sqlite'));
+  for(const table of tables){
+    const rows=store.db.rows(table);
+    const keys=Object.keys(rows[0]??{unused:1});
+    raw.exec('CREATE TABLE '+table+' ('+keys.join(',')+')');
+    for(const r of rows)raw.prepare('INSERT INTO '+table+' VALUES('+keys.map(()=>'?').join(',')+')').run(...keys.map(k=>r[k]));
+  }
   store.close();
-  // Recreate the original v3 inline layout and inject an interruption mid-upgrade.
-  const raw=new DatabaseSync(path);
   raw.prepare('UPDATE chats SET record=?').run(text);
   const put=raw.prepare('UPDATE session_entries SET entry=? WHERE seq=?');
   entries.forEach((e,i)=>put.run(JSON.stringify(e),i));
-  raw.exec(`PRAGMA user_version=3;
-    CREATE TRIGGER interrupt BEFORE UPDATE ON session_entries WHEN NEW.seq=68
-    BEGIN SELECT RAISE(ABORT,'interrupted'); END;`);
-  rmSync(join(root,'data','chat-history'),{recursive:true});
-  await assert.rejects(store.initialize(),/interrupted/);
+  raw.exec('PRAGMA user_version=3');
+  put.run('{',68);
+  rmSync(join(dir,'chat-history'),{recursive:true});
+  rmSync(join(dir,'catalog-version'));
+  await assert.rejects(store.initialize(),SyntaxError);
   assert.equal(raw.prepare('PRAGMA user_version').get().user_version,3);
   assert.equal(raw.prepare('SELECT record FROM chats').get().record,text);
-  raw.exec('DROP TRIGGER interrupt');
+  put.run(JSON.stringify(entries[68]),68);
   raw.close();
   await store.initialize();
   assert.equal(store.recordText(id),text);
-  assert.ok(!store.db.get('SELECT record FROM chats').record.includes('local only'));
-  assert.ok(!store.db.get('SELECT entry FROM session_entries').entry.includes('Painting'));
+  assert.ok(!store.db.get('chats',id).record.includes('local only'));
+  assert.ok(!store.db.rows('session_entries')[0].entry.includes('Painting'));
   store.close();
   await store.initialize();
   assert.deepEqual(store.sessions.load(where),entries);

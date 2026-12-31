@@ -1,4 +1,4 @@
-"""The plugin's operation journal in SQLite (storage-layout phase C)."""
+"""The plugin's operation journal in SurrealDB (storage-layout phase C)."""
 import json
 import os
 import sqlite3
@@ -21,8 +21,7 @@ class JournalStoreTests(unittest.TestCase):
         journal.close()
         reopened = Journal(self.folder.name)
         self.assertEqual(reopened.operations(), {'op-1': ('fp', {'status': 'ok', 'layer_id': 'L1'})})
-        self.assertEqual(reopened.db.execute('PRAGMA synchronous').fetchone()[0], 2, 'FULL')
-        self.assertEqual(reopened.db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+        self.assertEqual(os.listdir(self.folder.name), ['paint-journal'])
         reopened.close()
 
     def test_only_changed_pass_rows_are_written(self):
@@ -39,7 +38,6 @@ class JournalStoreTests(unittest.TestCase):
         self.assertEqual([p['id'] for p in Journal(self.folder.name).passes()], ['p%d' % i for i in range(400)])
 
     def test_a_newer_journal_is_refused(self):
-        Journal(self.folder.name).close()
         db = sqlite3.connect(os.path.join(self.folder.name, 'journal.sqlite')); db.execute('PRAGMA user_version = 9'); db.close()
         with self.assertRaises(RuntimeError):
             Journal(self.folder.name)
@@ -48,7 +46,7 @@ class JournalStoreTests(unittest.TestCase):
         h = Harness(); h._creative_session['output'] = self.folder.name
         h.cmd_creative(request())
         # .progress.json stays a file: the live status the companion polls while Krita paints.
-        self.assertEqual(sorted(os.listdir(self.folder.name)), ['.progress.json', 'journal.sqlite', 'journal.sqlite-shm', 'journal.sqlite-wal'])
+        self.assertEqual(sorted(os.listdir(self.folder.name)), ['.progress.json', 'paint-journal'])
         journal = Journal(self.folder.name)
         self.assertEqual(journal.operations()['op-1'][1]['status'], 'ok')
         self.assertEqual([p['id'] for p in journal.passes()], ['op-1'])
@@ -92,11 +90,35 @@ class JournalStoreTests(unittest.TestCase):
         h = Harness(); h._creative_session = None
         result = h.cmd_creative({'operation': 'import_journal', 'session_id': identifier, 'params': {'output_dir': destination}})
         self.assertEqual((result['operations'], result['passes']), (1, 1))
-        self.assertEqual(sorted(f for f in os.listdir(destination) if not f.startswith('journal.sqlite')), [])
+        self.assertEqual(sorted(f for f in os.listdir(destination) if f != 'paint-journal'), [])
         again = h.cmd_creative({'operation': 'import_journal', 'session_id': identifier, 'params': {'output_dir': destination}})
         self.assertEqual(again['operations'], 1, 'idempotent')
         with self.assertRaises(ValueError):
             h.cmd_creative({'operation': 'import_journal', 'session_id': str(uuid.uuid4()), 'params': {'output_dir': destination}})
+
+
+    def test_legacy_receipt_is_imported_once_without_changing_legacy_bytes(self):
+        path = os.path.join(self.folder.name, 'journal.sqlite')
+        db = sqlite3.connect(path)
+        db.executescript("""PRAGMA user_version=1;
+            CREATE TABLE operations(operation_id, fingerprint, receipt, updated_at);
+            CREATE TABLE passes(seq,id,entry);
+            INSERT INTO operations VALUES('prior','fp','{"status":"partial"}',1);
+            INSERT INTO passes VALUES(0,'p','{"id":"p"}');""")
+        db.close()
+        with open(path, 'rb') as stream:
+            original = stream.read()
+        journal = Journal(self.folder.name)
+        self.assertEqual(journal.operations()['prior'][1]['status'], 'partial')
+        self.assertEqual(journal.passes(), [{'id': 'p'}])
+        journal.put_operation('prior', 'fp', {'status': 'ok'}, 2)
+        journal.close()
+        with open(path, 'rb') as stream:
+            self.assertEqual(stream.read(), original)
+        reopened = Journal(self.folder.name)
+        self.assertEqual(reopened.operations()['prior'][1]['status'], 'ok')
+        reopened.close()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -80,7 +80,7 @@ test('a newer database is refused; app files move to the data directory, caches 
   const left = await readdir(state);
   for (const gone of ['model-connections.json', 'capabilities', 'previews', 'companion.lock']) assert.ok(!left.includes(gone), gone);
   assert.ok(left.includes('live-tests'), 'script output is not the agent\'s to move');
-  store.db.exec('PRAGMA user_version = 99'); store.close();
+  store.db.put('metadata',{key:'schema',value:99}); store.close();
   await assert.rejects(f.open({ projectRoot: f.root, dataDirectory: data }).initialize(), /newer Creative Agent/);
 });
 
@@ -251,7 +251,7 @@ test('rollback moves chats back in the old format, and migrating again restores 
   assert.equal(await readFile(join(old, 'reference.png'), 'utf8'), 'image');
   assert.deepEqual(await store.list(), []);
   assert.equal(JSON.parse(await readFile(join(old, 'sessions', 's.jsonl'), 'utf8')).entry, 1, 'the log is a file again');
-  assert.equal(store.db.get('SELECT count(*) AS n FROM session_entries').n, 0);
+  assert.equal(store.db.rows('session_entries').length, 0);
   assert.deepEqual((await store.migrateProjectFolder()).imported, [f.id]);
   assert.equal((await store.load(f.id)).study.name, 'Old chat');
 });
@@ -265,8 +265,8 @@ test('references live in the images table: once across chats, recreated on open,
     return { id, path: join(directory, 'reference-1.png') };
   };
   const one = await chat('One'), two = await chat('Two');
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM images').n, 1, 'the same reference is stored once');
-  assert.equal(f.store.db.get("SELECT count(*) AS n FROM chat_images WHERE role = 'reference'").n, 2);
+  assert.equal(f.store.db.rows('images').length, 1, 'the same reference is stored once');
+  assert.equal(f.store.db.rows('chat_images',{role:'reference'}).length, 2);
   assert.deepEqual(f.store.rebuildableFiles(one.id), [one.path]);
   const orphan = join(f.store.studyDirectory(one.id), 'reference-' + randomUUID() + '.png'); await writeFile(orphan, 'removed reference');
   assert.deepEqual((await f.store.removableFiles(one.id)).sort(), [one.path, orphan].sort(), 'a removed reference\'s copy goes too');
@@ -278,10 +278,10 @@ test('references live in the images table: once across chats, recreated on open,
   f.store.sessions.putVariant(record.study.references[0].sha256, 'model-1568', Buffer.from('small copy'), 'image/jpeg');
   assert.equal(f.store.sessions.variant(record.study.references[0].sha256, 'model-1568').bytes.toString(), 'small copy');
   await f.store.delete(one.id);
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM images').n, 2, 'still used by the other chat (and its copy)');
+  assert.equal(f.store.db.rows('images').length, 2, 'still used by the other chat (and its copy)');
   await f.store.delete(two.id);
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM images').n, 0, 'freed with the last chat, copy included');
-  assert.equal(f.store.db.get('SELECT count(*) AS n FROM image_variants').n, 0);
+  assert.equal(f.store.db.rows('images').length, 0, 'freed with the last chat, copy included');
+  assert.equal(f.store.db.rows('image_variants').length, 0);
 });
 
 test('references of chats saved before they were images are imported, keeping their order in the list', async t => {
@@ -292,7 +292,7 @@ test('references of chats saved before they were images are imported, keeping th
   f.store.write(record);
   assert.equal(await f.store.importReferences(), 1);
   assert.equal(await f.store.importReferences(), 0, 'once');
-  assert.equal(f.store.db.get('SELECT updated_at FROM chats WHERE id = ?', id).updated_at, '2026-01-01T00:00:00.000Z');
+  assert.equal(f.store.db.get('chats',id).updated_at, '2026-01-01T00:00:00.000Z');
   assert.match((await f.store.load(id)).study.references[0].sha256, /^[0-9a-f]{64}$/);
 });
 

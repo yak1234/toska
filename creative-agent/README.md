@@ -53,9 +53,9 @@ After a painting move, Agent compares the whole request and up to eight register
 
 ## Local chat history
 
-The first startup migrates this profile’s chat records and ordered session entries into embedded SurrealDB under `chat-history/`. The app checks the saved content before switching the index. A new profile starts empty. Toska updates include the migration code only. No conversation database is downloaded. SQLite retains search metadata, ordering, image bytes and links. If history is missing or damaged, restore the complete matching backup.
+The first startup migrates this profile’s chat records and ordered session entries into embedded SurrealDB under `chat-history/`. The app checks the saved content before switching the index. A new profile starts empty. Toska updates include the migration code only. No conversation database is downloaded. The same embedded store holds the chat list, prefix search data, transcript order, image bytes and links. Each chat keeps recovery receipts in `turn-history/` and native painting operations in `paint-journal/`. Toska reads older SQLite records locally during migration and leaves the originals in place. Allow extra disk space for a second copy during the upgrade. If history is missing or damaged, restore the complete matching backup.
 
-Existing chats move their scene data on the next save. Use chat export to transfer a conversation. When making a manual backup, close Toska first and include the entire data directory, especially `chat-history/`, `scene-memory/`, `records.sqlite` and `chats/`, together with the painting files. Older builds cannot read the new scene records.
+Existing chats move their scene data on the next save. Use chat export to transfer a conversation. When making a manual backup, close Toska first and include the entire data directory, especially `chat-history/`, `scene-memory/`, `catalog-version` and `chats/`, together with the painting files. Older builds cannot read the new scene records.
 
 ### SurrealDB notice
 

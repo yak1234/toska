@@ -1,137 +1,177 @@
-// @ts-check
-// Export and import of chats as one `.creative-agent-archive` file (storage-layout phase E). The
-// archive is itself a SQLite database: the chats' records, their chat logs, the images those logs
-// use (each once), and every file in the chats' folders (journal, references, reviews…). Paths in
-// records are chat- or project-relative, so a chat moves to another machine or project unchanged.
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, sep } from 'node:path';
-import { tmpdir } from 'node:os';
-import { randomUUID } from 'node:crypto';
-import { openDatabase, openReadOnly, snapshot } from './db.mjs';
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Portable archive v2: raw image and file bytes followed by a checksummed JSON
+// directory and its byte length. No live engine files or profile settings travel.
+import {mkdir,readdir,readFile,rm,stat,open,rename,writeFile} from 'node:fs/promises';
+import {dirname,join,relative,sep} from 'node:path';
+import {createHash,randomUUID} from 'node:crypto';
+import {openReadOnly} from './db.mjs';
+import {openJournal,journalSnapshot} from './journal.mjs';
+import {exportTurn,importTurn} from './durable-session.mjs';
 
-export const ARCHIVE_FORMAT = 1;
-const ARCHIVE_SCHEMA = [db => db.exec(`
-  CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-  CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, painting_file TEXT, status TEXT NOT NULL, mode TEXT NOT NULL,
-    thumbnail TEXT, search_text TEXT NOT NULL, record TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT;
-  CREATE TABLE sessions (chat_id TEXT NOT NULL, key TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (chat_id, key)) STRICT;
-  CREATE TABLE session_entries (chat_id TEXT NOT NULL, key TEXT NOT NULL, seq INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (chat_id, key, seq)) STRICT;
-  CREATE TABLE images (sha256 TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL, created_at TEXT NOT NULL) STRICT;
-  CREATE TABLE entry_images (chat_id TEXT NOT NULL, key TEXT NOT NULL, seq INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (chat_id, key, seq, sha256)) STRICT;
-  CREATE TABLE files (chat_id TEXT NOT NULL, path TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (chat_id, path)) STRICT;
-  CREATE TABLE chat_images (chat_id TEXT NOT NULL, role TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (chat_id, role, sha256)) STRICT;
-  CREATE TABLE image_variants (source TEXT NOT NULL, kind TEXT NOT NULL, sha256 TEXT, PRIMARY KEY (source, kind)) STRICT;
-`)];
-const CHAT_COLUMNS = 'id, title, painting_file, status, mode, thumbnail, search_text, record, created_at, updated_at';
-// Scratch that is rebuilt anyway: previews, reduced references, live status, SQLite side files.
-const SKIP = name => name === '.previews' || name === '.model-references' || name === '.progress.json' || /-(wal|shm)$/.test(name);
-
-async function chatFiles(directory, base = directory) {
-  const files = [];
-  for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
-    if (SKIP(entry.name) || entry.isSymbolicLink()) continue;
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...await chatFiles(path, base));
-    else if (entry.isFile()) files.push(relative(base, path).split(sep).join('/'));
+export const ARCHIVE_FORMAT=2;
+const magic='TOSKA-ARCHIVE-2\n';
+const digest=data=>createHash('sha256').update(data).digest('hex');
+const skip=new Set(['.previews','.model-references','.progress.json','paint-journal','turn-history']);
+async function chatFiles(directory,base=directory) {
+  const files=[];
+  for(const entry of await readdir(directory,{withFileTypes:true}).catch(e=>{if(e.code==='ENOENT')return [];throw e;})){
+    if(skip.has(entry.name)||/\.sqlite(?:-wal|-shm|-journal)?$/.test(entry.name)||entry.isSymbolicLink())continue;
+    const path=join(directory,entry.name);
+    if(entry.isDirectory())files.push(...await chatFiles(path,base));
+    else if(entry.isFile())files.push(relative(base,path).split(sep).join('/'));
   }
   return files;
 }
-
-/** Write chats (default: every chat of the store's project) to an archive file. */
-export async function exportChats(store, destination, { ids } = /** @type {{ids?: string[]}} */ ({})) {
+const linked=['sessions','entry_images','chat_images'];
+function imageIds(item) {
+  return new Set([...item.entry_images,...item.chat_images,...item.image_variants].map(r=>r.sha256).filter(Boolean));
+}
+export async function exportChats(store,destination,{ids}={}) {
   await store.initialize();
-  const chosen = ids ?? store.db.all('SELECT id FROM chats WHERE project_id = ?', store.projectId).map(row => row.id);
-  if (!chosen.length) throw new Error('There are no chats to export.');
-  await rm(destination, { force: true });
-  const archive = openDatabase(destination, { migrations: ARCHIVE_SCHEMA });
+  const db=store.db,chosen=ids??db.chats(store.projectId).map(r=>r.id);
+  if(!chosen.length)throw Error('There are no chats to export.');
+  const tmp=destination+'.'+randomUUID(),file=await open(tmp,'wx',0o600);
+  const index={format:ARCHIVE_FORMAT,chats:[],images:{}};
+  let offset=Buffer.byteLength(magic);
+  async function blob(data) {
+    const info={offset,size:data.length,hash:digest(data)};
+    await file.writeFile(data);
+    offset+=data.length;
+    return info;
+  }
   try {
-    archive.run('INSERT INTO meta(key, value) VALUES (?, ?), (?, ?), (?, ?)', 'format', String(ARCHIVE_FORMAT),
-      'exported_at', new Date().toISOString(), 'chats', String(chosen.length));
-    for (const id of chosen) {
-      // The journal must be complete in its main file before it is copied.
-      const chat = store.db.get(`SELECT ${CHAT_COLUMNS} FROM chats WHERE id = ? AND project_id = ?`, id, store.projectId);
-      if (!chat) throw new Error('Conversation not found: ' + id);
-      chat.record = JSON.stringify(await store.portable(JSON.parse(store.history.get([id],chat.record))));
-      archive.transaction(() => {
-        archive.run(`INSERT INTO chats(${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, ...CHAT_COLUMNS.split(', ').map(column => chat[column]));
-        for (const row of store.db.all('SELECT chat_id, key, created_at FROM sessions WHERE chat_id = ?', id))
-          archive.run('INSERT INTO sessions VALUES (?, ?, ?)', row.chat_id, row.key, row.created_at);
-        for (const row of store.history.entries(store.db.all('SELECT chat_id, key, seq, entry FROM session_entries WHERE chat_id = ?', id)))
-          archive.run('INSERT INTO session_entries VALUES (?, ?, ?, ?)', row.chat_id, row.key, row.seq, row.entry);
-        for (const row of store.db.all('SELECT chat_id, key, seq, sha256 FROM entry_images WHERE chat_id = ?', id))
-          archive.run('INSERT INTO entry_images VALUES (?, ?, ?, ?)', row.chat_id, row.key, row.seq, row.sha256);
-        for (const row of store.db.all('SELECT chat_id, role, sha256 FROM chat_images WHERE chat_id = ?', id))
-          archive.run('INSERT INTO chat_images VALUES (?, ?, ?)', row.chat_id, row.role, row.sha256);
-        for (const row of store.db.all('SELECT source, kind, sha256 FROM image_variants WHERE source IN (SELECT sha256 FROM chat_images WHERE chat_id = ?)', id))
-          archive.run('INSERT INTO image_variants VALUES (?, ?, ?) ON CONFLICT DO NOTHING', row.source, row.kind, row.sha256);
-        for (const row of store.db.all(`SELECT i.sha256, i.mime, i.bytes, i.created_at FROM images i WHERE i.sha256 IN (SELECT sha256 FROM entry_images WHERE chat_id = ?)
-            OR i.sha256 IN (SELECT sha256 FROM chat_images WHERE chat_id = ?)
-            OR i.sha256 IN (SELECT v.sha256 FROM image_variants v JOIN chat_images c ON c.sha256 = v.source WHERE c.chat_id = ?)`, id, id, id))
-          archive.run('INSERT INTO images VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', row.sha256, row.mime, row.bytes, row.created_at);
-      });
-      const directory = store.studyDirectory(id);
-      const rebuilt = new Set(store.rebuildableFiles(id).map(path => relative(directory, path).split(sep).join('/')));   // references: in images
-      for (const path of (await chatFiles(directory)).filter(path => !rebuilt.has(path))) {
-        let bytes;
-        if (path.endsWith('.sqlite')) {                    // the plugin's journal: a snapshot including its WAL
-          const copy = join(tmpdir(), 'creative-journal-' + randomUUID() + '.sqlite');
-          try { snapshot(join(directory, path), copy); bytes = await readFile(copy); } finally { await rm(copy, { force: true }); }
-        } else bytes = await readFile(join(directory, path));
-        archive.run('INSERT INTO files(chat_id, path, bytes) VALUES (?, ?, ?)', id, path, bytes);
+    await file.writeFile(magic);
+    for(const id of chosen){
+      const chat=db.get('chats',id);
+      if(chat?.project_id!==store.projectId)throw Error('Conversation not found: '+id);
+      const directory=store.studyDirectory(id);
+      const item={chat:{...chat,record:JSON.stringify(await store.portable(JSON.parse(store.recordText(id))))},
+        session_entries:store.history.entries(db.rows('session_entries',{chat_id:id})),files:[],
+        journal:journalSnapshot(directory),turn:await exportTurn(directory)};
+      delete item.chat.project_id;
+      for(const t of linked)item[t]=db.rows(t,{chat_id:id});
+      const sources=new Set(item.chat_images.map(r=>r.sha256));
+      item.image_variants=db.rows('image_variants').filter(r=>sources.has(r.source));
+      for(const sha of imageIds(item))if(!index.images[sha]){
+        index.images[sha]={...db.get('images',sha),blob:await blob(db.image(sha))};
       }
+      const rebuilt=new Set(store.rebuildableFiles(id));
+      for(const path of await chatFiles(directory)){
+        if(!rebuilt.has(join(directory,path)))item.files.push({path,blob:await blob(await readFile(join(directory,path)))});
+      }
+      index.chats.push(item);
     }
-    // One standalone file: no WAL side files to lose when it is copied.
-    archive.exec('VACUUM'); archive.exec('PRAGMA journal_mode = DELETE');
-  } finally { archive.close(); }
-  for (const suffix of ['-wal', '-shm']) await rm(destination + suffix, { force: true });
-  return { chats: chosen.length, bytes: (await stat(destination)).size };
+    const body=Buffer.from(JSON.stringify(index)),size=Buffer.alloc(8);
+    size.writeBigUInt64LE(BigInt(body.length));
+    await file.writeFile(body);
+    await file.writeFile(Buffer.from(digest(body),'hex'));
+    await file.writeFile(size);
+    await file.sync();
+    await file.close();
+    await rename(tmp,destination);
+  }finally{await file.close();await rm(tmp,{force:true});}
+  return {chats:chosen.length,bytes:(await stat(destination)).size};
 }
 
-/** Add an archive's chats to the store's project. Chats already present are skipped unless replace. */
-export async function importArchive(store, source, { replace = false } = {}) {
-  await store.initialize();
-  const archive = openReadOnly(source);                 // the archive is never changed
-  const report = { imported: [], skipped: [], replaced: [] };
-  try {
-    const format = Number(archive.get("SELECT value FROM meta WHERE key = 'format'")?.value);
-    if (format !== ARCHIVE_FORMAT) throw new Error('This archive was made by a different Creative Agent version.');
-    for (const chat of archive.all(`SELECT ${CHAT_COLUMNS} FROM chats ORDER BY id`)) {
-      const existing = store.db.get('SELECT project_id FROM chats WHERE id = ?', chat.id);
-      if (existing && !replace) { report.skipped.push(chat.id); continue; }
-      const portable=JSON.parse(chat.record);
-      if (portable.scene_revision || portable.study?.id!==chat.id) throw new Error('Invalid portable scene record.');
-      if (existing) await store.delete(chat.id).catch(error => { throw new Error('Could not replace ' + chat.title + ': ' + error.message); });
-      const directory = store.studyDirectory(chat.id);
-      await rm(directory, { recursive: true, force: true });
-      for (const file of /** @type {{path: string, bytes: Uint8Array}[]} */ (archive.all('SELECT path, bytes FROM files WHERE chat_id = ?', chat.id))) {
-        const path = join(directory, ...file.path.split('/'));
-        if (!path.startsWith(directory + sep)) throw new Error('The archive has a file outside its chat folder.');
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, file.bytes);
-      }
-      chat.record=JSON.stringify(await store.scenes.stage(portable,store.sceneOwner(chat.id)));
-      store.db.transaction(() => {
-        chat.record=store.history.put([chat.id],chat.record);
-        store.db.run(`INSERT INTO chats(project_id, ${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          store.projectId, ...CHAT_COLUMNS.split(', ').map(column => chat[column]));
-        for (const row of archive.all('SELECT key, created_at FROM sessions WHERE chat_id = ?', chat.id))
-          store.db.run('INSERT INTO sessions(chat_id, key, created_at) VALUES (?, ?, ?)', chat.id, row.key, row.created_at);
-        for (const row of archive.all('SELECT key, seq, entry FROM session_entries WHERE chat_id = ?', chat.id))
-          store.db.run('INSERT INTO session_entries(chat_id, key, seq, entry) VALUES (?, ?, ?, ?)', chat.id, row.key, row.seq, store.history.put([chat.id,row.key,row.seq],row.entry));
-        for (const row of archive.all('SELECT DISTINCT i.sha256, i.mime, i.bytes, i.created_at FROM images i JOIN entry_images e ON e.sha256 = i.sha256 WHERE e.chat_id = ?', chat.id))
-          store.db.run('INSERT INTO images(sha256, mime, bytes, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', row.sha256, row.mime, row.bytes, row.created_at);
-        for (const row of archive.all('SELECT key, seq, sha256 FROM entry_images WHERE chat_id = ?', chat.id))
-          store.db.run('INSERT INTO entry_images(chat_id, key, seq, sha256) VALUES (?, ?, ?, ?)', chat.id, row.key, row.seq, row.sha256);
-        const held = archive.all('SELECT role, sha256 FROM chat_images WHERE chat_id = ?', chat.id);
-        for (const row of archive.all(`SELECT sha256, mime, bytes, created_at FROM images WHERE sha256 IN (SELECT sha256 FROM chat_images WHERE chat_id = ?)
-            OR sha256 IN (SELECT v.sha256 FROM image_variants v JOIN chat_images c ON c.sha256 = v.source WHERE c.chat_id = ?)`, chat.id, chat.id))
-          store.db.run('INSERT INTO images(sha256, mime, bytes, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', row.sha256, row.mime, row.bytes, row.created_at);
-        for (const row of held) store.db.run('INSERT INTO chat_images(chat_id, role, sha256) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', chat.id, row.role, row.sha256);
-        for (const row of archive.all('SELECT source, kind, sha256 FROM image_variants WHERE source IN (SELECT sha256 FROM chat_images WHERE chat_id = ?)', chat.id))
-          store.db.run('INSERT INTO image_variants(source, kind, sha256) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', row.source, row.kind, row.sha256);
-      });
-      (existing ? report.replaced : report.imported).push(chat.id);
+const incompatible=()=>Error('This archive was made by a different Creative Agent version.');
+async function reader(source) {
+  const file=await open(source,'r');
+  const length=(await file.stat()).size;
+  async function read(offset,size){
+    if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||size<0||offset<0||offset+size>length)throw Error('Invalid archive bounds');
+    const data=Buffer.alloc(size);
+    for(let pos=0;pos<size;){
+      const {bytesRead}=await file.read(data,pos,size-pos,offset+pos);
+      if(!bytesRead)throw Error('Truncated archive');
+      pos+=bytesRead;
     }
-  } finally { archive.close(); }
+    return data;
+  }
+  try{
+    const header=(await read(0,magic.length)).toString();
+    if(header==='SQLite format 3\0'){await file.close();return legacy(source);}
+    if(header!==magic)throw incompatible();
+    const trailer=await read(length-40,40),size=Number(trailer.readBigUInt64LE(32));
+    const body=await read(length-40-size,size);
+    if(digest(body)!==trailer.subarray(0,32).toString('hex'))throw Error('Corrupt archive directory');
+    const index=JSON.parse(body);
+    if(index.format!==ARCHIVE_FORMAT)throw incompatible();
+    const bytes=async({blob})=>{
+      const data=await read(blob.offset,blob.size);
+      if(digest(data)!==blob.hash)throw Error('Corrupt archive file');
+      return data;
+    };
+    return {items:index.chats,bytes,image:async sha=>({...index.images[sha],bytes:await bytes(index.images[sha])}),close:()=>file.close()};
+  }catch(e){await file.close();throw e;}
+}
+
+function legacy(source) {
+  const db=openReadOnly(source);
+  try{
+    if(Number(db.get("SELECT value FROM meta WHERE key='format'")?.value)!==1)throw incompatible();
+    const items=db.all('SELECT * FROM chats ORDER BY id').map(chat=>{
+      const item={chat,files:db.all('SELECT path,chat_id FROM files WHERE chat_id=?',chat.id)};
+      for(const t of [...linked,'session_entries'])item[t]=db.all('SELECT * FROM '+t+' WHERE chat_id=?',chat.id);
+      item.image_variants=db.all('SELECT * FROM image_variants WHERE source IN (SELECT sha256 FROM chat_images WHERE chat_id=?)',chat.id);
+      return item;
+    });
+    return {items,image:sha=>db.get('SELECT * FROM images WHERE sha256=?',sha),
+      bytes:f=>db.get('SELECT bytes FROM files WHERE chat_id=? AND path=?',f.chat_id,f.path).bytes,close:()=>db.close()};
+  }catch(e){db.close();throw e;}
+}
+
+export async function importArchive(store,source,{replace=false}={}) {
+  await store.initialize();
+  const archive=await reader(source),db=store.db;
+  const report={imported:[],skipped:[],replaced:[]};
+  try{
+    for(const item of archive.items){
+      const {chat}=item,id=chat.id,existing=db.get('chats',id);
+      if(existing&&!replace){report.skipped.push(id);continue;}
+      if(existing&&existing.project_id!==store.projectId)throw Error('Conversation belongs to another project.');
+      const portable=JSON.parse(chat.record);
+      if(portable.scene_revision||portable.study?.id!==id)throw Error('Invalid portable scene record.');
+      const directory=store.studyDirectory(id),tmp=directory+'.'+randomUUID(),backup=tmp+'.old';
+      await mkdir(tmp,{recursive:true});
+      try{
+        for(const f of item.files){
+          const path=join(tmp,...f.path.split('/'));
+          if(!path.startsWith(tmp+sep))throw Error('The archive has a file outside its chat folder.');
+          await mkdir(dirname(path),{recursive:true});
+          await writeFile(path,await archive.bytes(f),{flag:'wx'});
+        }
+        if(item.journal){
+          const journal=openJournal(tmp);
+          try{journal.sync(item.journal);}finally{journal.close();}
+        }
+        if(item.turn)await importTurn(tmp,item.turn);
+        for(const sha of imageIds(item)){
+          const image=await archive.image(sha);
+          if(image?.sha256!==sha||digest(image.bytes)!==sha)throw Error('Invalid archive image');
+          db.addImage(image);
+        }
+        const record=store.history.put([id],JSON.stringify(await store.scenes.stage(portable,store.sceneOwner(id))));
+        const entries=item.session_entries.map(r=>({...r,entry:store.history.put([id,r.key,r.seq],r.entry)}));
+        const moved=await rename(directory,backup).then(()=>true,e=>{if(e.code==='ENOENT')return false;throw e;});
+        try{
+          await rename(tmp,directory);
+          db.transaction(()=>{
+            for(const t of [...linked,'session_entries'])db.drop(t,{chat_id:id});
+            db.put('chats',{...chat,project_id:store.projectId,record});
+            for(const t of [...linked,'image_variants'])for(const row of item[t]) {
+              if(t==='image_variants')db.put(t,row);else db.put(t,{...row,chat_id:id});
+            }
+            for(const r of entries)db.put('session_entries',{...r,chat_id:id});
+          });
+        }catch(e){
+          await rename(directory,tmp).catch(()=>{});
+          if(moved)await rename(backup,directory);
+          throw e;
+        }
+        if(moved)await rm(backup,{recursive:true,force:true});
+        (existing?report.replaced:report.imported).push(id);
+      }finally{await rm(tmp,{recursive:true,force:true});}
+    }
+  }finally{await archive.close();}
   return report;
 }

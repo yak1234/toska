@@ -1,94 +1,106 @@
-"""The plugin's operation journal for one chat, in SQLite (storage-layout phase C).
-
-`<chat folder>/journal.sqlite` replaces `.operations.json` and `.passes.json`. It is the record
-that stops a crashed action from being painted twice, so it is written with synchronous=FULL and
-each change is one small transaction: an operation's intent before it paints, its receipt after,
-and only the pass rows that changed. The JSON files were rewritten whole twice per action
-(97 MB after one long job). Only the plugin writes this file; the companion reads it read-only.
-"""
+"""Native painting receipts live in SurrealKV. One private child owns each open journal."""
 import json
 import os
-import sqlite3
+from pathlib import Path
+import shutil
+import subprocess
+import weakref
 
-SCHEMA = 1
-FILENAME = 'journal.sqlite'
+FILENAME = 'paint-journal'
+_hosts = weakref.WeakValueDictionary()
+
+
+def _runtime():
+    plugin = Path(__file__).resolve().parent
+    # An uninstalled checkout uses its adjacent companion with the locked dependencies.
+    source = plugin.parents[2] / 'krita-creative-agent' / 'src' / 'journal-host.mjs'
+    if source.is_file() and (plugin.parents[2] / 'krita-creative-agent' / 'package.json').is_file():
+        return shutil.which('node'), str(source)
+    from . import bundled_release
+    from .qt_compat import QCoreApplication, QStandardPaths, scoped
+    app = bundled_release.app_data_dir(
+        QStandardPaths.writableLocation(scoped(QStandardPaths, 'StandardLocation', 'GenericDataLocation')),
+        QCoreApplication.organizationName())
+    config = bundled_release.load_config(bundled_release.resolve_config(plugin, app))
+    return config['node'], str(Path(config['companion']).with_name('journal-host.mjs'))
+
+
+class _Host:
+    def __init__(self, directory):
+        node, script = _runtime()
+        self.child = subprocess.Popen([node, script, directory], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, text=True, encoding='utf-8')
+        try:
+            data = self.receive()
+            self.operations = {r['operation_id']: (r['fingerprint'], r['receipt']) for r in data['operations']}
+            self.passes = {r['seq']: r['entry'] for r in data['passes']}
+        except Exception:
+            self.close()
+            raise
+
+    def receive(self):
+        line = self.child.stdout.readline()
+        if not line:
+            raise RuntimeError('The painting journal closed unexpectedly. Inspect the last operation before resuming.')
+        result = json.loads(line)
+        if 'error' in result:
+            raise RuntimeError(result['error'])
+        return result
+
+    def commit(self, **changes):
+        self.child.stdin.write(json.dumps(changes, allow_nan=False) + '\n')
+        self.child.stdin.flush()
+        if not self.receive().get('ok'):
+            raise RuntimeError('Missing journal acknowledgement.')
+
+    def close(self):
+        child = getattr(self, 'child', None)
+        if child is not None:
+            self.child = None
+            child.stdin.close()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+            finally:
+                child.stdout.close()
+
+    def __del__(self):
+        self.close()
 
 
 class Journal:
     def __init__(self, directory):
-        self.path = os.path.join(directory, FILENAME)
-        # Autocommit; transactions are explicit. Krita runs the plugin on its main thread, but the
-        # connection may be closed from another one at shutdown.
-        self.db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
-        self.db.execute('PRAGMA journal_mode = WAL')
-        self.db.execute('PRAGMA synchronous = FULL')
-        self.db.execute('PRAGMA busy_timeout = 5000')
-        version = self.db.execute('PRAGMA user_version').fetchone()[0]
-        if version > SCHEMA:
-            self.db.close()
-            raise RuntimeError('This chat\'s journal was written by a newer Creative Agent. Update the agent to continue it.')
-        if version < 1:
-            with self._transaction():
-                self.db.execute('CREATE TABLE operations (operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, '
-                                'receipt TEXT NOT NULL CHECK (json_valid(receipt)), updated_at REAL NOT NULL)')
-                self.db.execute('CREATE TABLE passes (seq INTEGER PRIMARY KEY, id TEXT NOT NULL, entry TEXT NOT NULL CHECK (json_valid(entry)))')
-                self.db.execute('PRAGMA user_version = %d' % SCHEMA)
-        self._stored_passes = None                         # seq -> stored JSON, to write only changes
-
-    def _transaction(self):
-        journal = self
-
-        class Transaction:
-            def __enter__(self):
-                journal.db.execute('BEGIN IMMEDIATE')
-
-            def __exit__(self, kind, _value, _trace):
-                journal.db.execute('COMMIT' if kind is None else 'ROLLBACK')
-                return False
-        return Transaction()
+        self.path = os.path.realpath(os.path.join(directory, FILENAME))
+        self.host = _hosts.get(self.path) or _Host(directory)
+        _hosts[self.path] = self.host
 
     def close(self):
-        try:
-            self.db.close()
-        except sqlite3.Error:
-            pass
+        self.host = None
 
-    # Operations: id -> (fingerprint, receipt)
     def operations(self):
-        return {row[0]: (row[1], json.loads(row[2])) for row in
-                self.db.execute('SELECT operation_id, fingerprint, receipt FROM operations')}
+        return {key: (fp, json.loads(receipt)) for key, (fp, receipt) in self.host.operations.items()}
 
     def put_operation(self, operation_id, fingerprint, receipt, at):
-        self.db.execute('INSERT INTO operations(operation_id, fingerprint, receipt, updated_at) VALUES (?, ?, ?, ?) '
-                        'ON CONFLICT(operation_id) DO UPDATE SET fingerprint = excluded.fingerprint, '
-                        'receipt = excluded.receipt, updated_at = excluded.updated_at',
-                        (operation_id, fingerprint, json.dumps(receipt), at))
+        self.put_operations({operation_id: (fingerprint, receipt)}, at)
 
     def put_operations(self, items, at):
-        with self._transaction():
-            for operation_id, (fingerprint, receipt) in items.items():
-                self.put_operation(operation_id, fingerprint, receipt, at)
+        rows = [dict(operation_id=key, fingerprint=fp, receipt=json.dumps(receipt), updated_at=at)
+                for key, (fp, receipt) in items.items()]
+        self.host.commit(operations=rows)
+        for row in rows:
+            self.host.operations[row['operation_id']] = (row['fingerprint'], row['receipt'])
 
-    # Passes: the ordered pass history
     def passes(self):
-        rows = list(self.db.execute('SELECT seq, entry FROM passes ORDER BY seq'))
-        self._stored_passes = {seq: entry for seq, entry in rows}
-        return [json.loads(entry) for _seq, entry in rows]
+        return [json.loads(self.host.passes[i]) for i in sorted(self.host.passes)]
 
     def sync_passes(self, entries):
-        """Store the pass list, writing only rows that changed since the last read or write."""
-        if self._stored_passes is None:
-            self.passes()
-        encoded = [json.dumps(entry, sort_keys=True) for entry in entries]
-        changed = [(seq, entries[seq].get('id') or '', text) for seq, text in enumerate(encoded) if self._stored_passes.get(seq) != text]
-        extra = [seq for seq in self._stored_passes if seq >= len(encoded)]
-        if not changed and not extra:
-            return 0
-        with self._transaction():
-            for seq, identifier, text in changed:
-                self.db.execute('INSERT INTO passes(seq, id, entry) VALUES (?, ?, ?) ON CONFLICT(seq) DO UPDATE SET '
-                                'id = excluded.id, entry = excluded.entry', (seq, identifier, text))
-            for seq in extra:
-                self.db.execute('DELETE FROM passes WHERE seq = ?', (seq,))
-        self._stored_passes = dict(enumerate(encoded))
-        return len(changed) + len(extra)
+        encoded = {i: json.dumps(entry, sort_keys=True) for i, entry in enumerate(entries)}
+        changed = [dict(seq=i, id=entries[i].get('id') or '', entry=text)
+                   for i, text in encoded.items() if self.host.passes.get(i) != text]
+        removed = list(self.host.passes.keys() - encoded.keys())
+        if changed or removed:
+            self.host.commit(passes=changed, removed=removed)
+            self.host.passes = encoded
+        return len(changed) + len(removed)

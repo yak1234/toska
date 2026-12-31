@@ -1,8 +1,8 @@
 // @ts-check
-/** Agent records indexed in SQLite with local SurrealDB payloads. Artwork is never moved, opened, or saved here.
+/** Agent records stored in embedded SurrealDB. Artwork is never moved, opened, or saved here.
  *
  * The project folder holds only `.creative-agent/project.json` (its id). Records live in the data
- * directory: `records.sqlite` (every project's chats) and `chats/<id>/`, each chat's working folder
+ * directory: `chat-history/` (every project's chats) and `chats/<id>/`, each chat's working folder
  * for what is still a file (SDK log, reviews, the plugin journal, previews). By default the data
  * directory is the project's `.creative-agent` (development and tests); the installer points it at
  * the platform's application-data directory (storage-layout design 1 and 3).
@@ -10,10 +10,11 @@
 import { access, copyFile, cp, mkdir, readFile, readdir, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { openDatabase, readRows } from './db.mjs';
+import {openCatalog} from './catalog.mjs';
+import {journalSnapshot} from './journal.mjs';
 import { openHistory } from './history.mjs';
 import { SceneStore } from './scene-store.mjs';
-import { SessionStore, sessionSchema, chatImageSchema } from './session-store.mjs';
+import { SessionStore } from './session-store.mjs';
 import { imageInfo } from './files.mjs';
 
 const SCHEMA = 1;
@@ -43,36 +44,6 @@ function mapPaths(value, transform, key = '') {
   return typeof value === 'string' && PATH_KEYS.has(key) && value ? transform(value) : value;
 }
 const CHAT = 'chat:';
-// FTS5 query for a search box: every word must match as a word prefix.
-const ftsQuery = text => text.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean).map(word => '"' + word.replaceAll('"', '""') + '"*').join(' ');
-
-const MIGRATIONS = [
-  db => db.exec(`
-    CREATE TABLE projects (id TEXT PRIMARY KEY, root TEXT NOT NULL, created_at TEXT NOT NULL, last_opened_at TEXT NOT NULL) STRICT;
-    CREATE TABLE chats (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      title TEXT NOT NULL DEFAULT '', painting_file TEXT, status TEXT NOT NULL DEFAULT 'draft', mode TEXT NOT NULL DEFAULT 'ask',
-      thumbnail TEXT, search_text TEXT NOT NULL DEFAULT '',
-      record TEXT NOT NULL CHECK (json_valid(record)),
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT;
-    CREATE INDEX chats_by_project ON chats(project_id, updated_at DESC);
-    CREATE INDEX chats_by_painting ON chats(project_id, painting_file);
-    CREATE VIRTUAL TABLE chat_search USING fts5(title, search_text, content='chats', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2');
-    CREATE TRIGGER chats_search_insert AFTER INSERT ON chats BEGIN
-      INSERT INTO chat_search(rowid, title, search_text) VALUES (new.rowid, new.title, new.search_text); END;
-    CREATE TRIGGER chats_search_delete AFTER DELETE ON chats BEGIN
-      INSERT INTO chat_search(chat_search, rowid, title, search_text) VALUES ('delete', old.rowid, old.title, old.search_text); END;
-    CREATE TRIGGER chats_search_update AFTER UPDATE OF title, search_text ON chats BEGIN
-      INSERT INTO chat_search(chat_search, rowid, title, search_text) VALUES ('delete', old.rowid, old.title, old.search_text);
-      INSERT INTO chat_search(rowid, title, search_text) VALUES (new.rowid, new.title, new.search_text); END;
-    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL CHECK (json_valid(value))) STRICT;
-    CREATE VIEW storage_usage AS SELECT id AS chat_id, project_id, title, length(record) AS record_bytes FROM chats;
-  `),
-  sessionSchema,                                        // v2: chat logs and images (phase B)
-  chatImageSchema,                                      // v3: references and derived copies as images
-];
-
 export class ProjectStore {
   constructor({ projectRoot, stateDir = '.creative-agent', dataDirectory, legacyRoots = [] }) {
     if (!projectRoot) throw new Error('Choose a project folder.');
@@ -105,26 +76,17 @@ export class ProjectStore {
       const info = await readJson(manifest);
       if (info.version !== SCHEMA) throw new Error('This project needs a compatible Creative Agent version.');
       this.projectId = info.id;
-      const index = join(this.stateDirectory, 'records.sqlite');
-      if (!await exists(index) && await exists(join(this.stateDirectory,'chat-history')))
-        throw Error('Missing Toska records index. Restore records.sqlite with its matching chat-history.');
       this.history = openHistory(this.stateDirectory);
-      this.db = openDatabase(index, { migrations: [...MIGRATIONS, db => {
-        this.history.migrate(db);
-        const view = db.get("SELECT sql FROM sqlite_master WHERE name='storage_usage'").sql;
-        db.exec('DROP VIEW storage_usage');
-        db.exec(view.replace('length(c.record)', "json_extract(c.record,'$.bytes')").replace('length(e.entry)', "json_extract(e.entry,'$.bytes')"));
-      }] });
+      this.db = openCatalog(this.stateDirectory,this.history);
       this.history.collect(this.db);
       this.sessions = new SessionStore(this.db, this.chatsDirectory, this.history);
       const now = new Date().toISOString();
-      this.db.run(`INSERT INTO projects(id, root, created_at, last_opened_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET root = excluded.root, last_opened_at = excluded.last_opened_at`, info.id, this.projectRoot, info.created_at ?? now, now);
+      this.db.put('projects',{id:info.id,root:this.projectRoot,created_at:info.created_at??now,last_opened_at:now});
       if (this.stateDirectory !== this.projectStateDirectory) await this.moveAppFiles();
       return info;
     })().catch(error => { this.close(); throw error; });
   }
-  close() { this.db?.close(); this.db = null; this.history?.close(); this.history = null; this.initialized = null; }
+  close() { this.db = null; this.history?.close(); this.history = null; this.initialized = null; }
   async moveAppFiles() {
     for (const name of APP_FILES) {
       const from = join(this.projectStateDirectory, name), to = join(this.stateDirectory, name);
@@ -168,16 +130,16 @@ export class ProjectStore {
   }
   async createStudy(study, goal = null) {
     await this.initialize();
-    if (this.db.get('SELECT 1 AS found FROM chats WHERE id = ?', study.id)) throw new Error('This conversation already exists.');
+    if (this.db.get('chats', study.id)) throw new Error('This conversation already exists.');
     return this.saveStudy(study, goal);
   }
   async recoverScenes() {
-    const rows=this.db.all("SELECT json_extract(record,'$.scene_revision') AS rev FROM chats");
-    await this.scenes.recover(new Set(rows.map(r=>r.rev).filter(Boolean)));
+    await this.scenes.recover(new Set(this.db.rows('chats').map(r=>JSON.parse(r.record).scene_revision).filter(Boolean)));
   }
   sceneOwner(id) { return JSON.stringify([this.projectId,id]); }
   sceneRevision(id) {
-    return this.db.get("SELECT json_extract(record,'$.scene_revision') AS rev FROM chats WHERE id=? AND project_id=?",id,this.projectId)?.rev;
+    const chat=this.db.get('chats',id);
+    return chat?.project_id===this.projectId ? JSON.parse(chat.record).scene_revision : undefined;
   }
   async portable(record) {
     return this.scenes.expand(record,this.sceneOwner(record.study.id));
@@ -213,12 +175,11 @@ export class ProjectStore {
     const search = [study.painting_file ? basename(study.painting_file) : '', goal?.brief?.objective ?? '',
       ...(goal?.locked_requirements ?? []).map(r => typeof r === 'string' ? r : JSON.stringify(r))].join(' ');
     const status = ['active', 'reviewing'].includes(goal?.status) ? 'paused' : goal?.status ?? 'draft';
-    this.db.run(`INSERT INTO chats(id, project_id, title, painting_file, status, mode, thumbnail, search_text, record, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET title = excluded.title, painting_file = excluded.painting_file, status = excluded.status,
-        mode = excluded.mode, thumbnail = excluded.thumbnail, search_text = excluded.search_text, record = excluded.record, updated_at = excluded.updated_at`,
-      study.id, this.projectId, title, study.painting_file ?? null, status, goal?.mode ?? 'ask', thumbnail ? decode(thumbnail) : null, search,
-      this.history.put([study.id],JSON.stringify(record)), record.updated_at, record.updated_at);
+    const previous=this.db.get('chats',study.id);
+    if(previous && previous.project_id!==this.projectId)throw Error('Conversation belongs to another project.');
+    this.db.put('chats',{id:study.id,project_id:this.projectId,title,painting_file:study.painting_file??null,
+      status,mode:goal?.mode??'ask',thumbnail:thumbnail?decode(thumbnail):null,search_text:search,
+      record:this.history.put([study.id],JSON.stringify(record)),created_at:previous?.created_at??record.updated_at,updated_at:record.updated_at});
   }
   // References live in the images table (each once, across chats); the file in the chat folder is
   // a copy recreated on open (storage-layout 2.2). A new reference is stored the first time it is saved.
@@ -265,10 +226,10 @@ export class ProjectStore {
   async importReferences() {
     await this.initialize();
     let stored = 0;
-    for (const { id, record: text } of this.db.all('SELECT id, record FROM chats WHERE project_id = ?', this.projectId)) {
+    for (const { id, record: text } of this.db.chats(this.projectId)) {
       const record = JSON.parse(this.history.get([id],text));
       const missing = (record.study.references ?? []).filter(r => !r.sha256);
-      if (!missing.length && this.db.get('SELECT 1 AS found FROM chat_images WHERE chat_id = ?', id)) continue;
+      if (!missing.length && this.db.rows('chat_images',{chat_id:id}).length) continue;
       await this.storeReferences(record);
       this.db.transaction(() => { this.write(record); this.holdReferences(record); });   // keeps updated_at
       stored += missing.filter(r => r.sha256).length;
@@ -291,11 +252,11 @@ export class ProjectStore {
     return { study, goal, directory, paintingPath, missingPainting: !!paintingPath && !await exists(paintingPath), updated_at: record.updated_at };
   }
   /** The stored record text of a chat (for tools that look for file references in it). */
-  recordText(id) { const row=this.db?.get('SELECT record FROM chats WHERE id = ?', id); return row ? this.history.get([id],row.record) : ''; }
+  recordText(id) { const row=this.db?.get('chats', id); return row ? this.history.get([id],row.record) : ''; }
   async load(id) {
     await this.initialize();
     const directory = this.studyDirectory(id);
-    const row = this.db.get('SELECT project_id, record FROM chats WHERE id = ?', id);
+    const row = this.db.get('chats', id);
     if (row) {
       if (row.project_id !== this.projectId) throw new Error('This conversation belongs to another project. Open that project to continue it.');
       return this.hydrate(await this.portable(JSON.parse(this.history.get([id],row.record))), directory);
@@ -316,11 +277,7 @@ export class ProjectStore {
   }
   async list({ query = '' } = {}) {
     await this.initialize();
-    const match = ftsQuery(query);
-    const rows = match
-      ? this.db.all(`SELECT c.id, c.title, c.painting_file, c.status, c.mode, c.thumbnail, c.updated_at FROM chat_search s
-          JOIN chats c ON c.rowid = s.rowid WHERE chat_search MATCH ? AND c.project_id = ? ORDER BY c.updated_at DESC`, match, this.projectId)
-      : this.db.all('SELECT id, title, painting_file, status, mode, thumbnail, updated_at FROM chats WHERE project_id = ? ORDER BY updated_at DESC', this.projectId);
+    const rows=this.db.chats(this.projectId,query);
     const items = [];
     for (const row of rows) {
       const paintingPath = row.painting_file ? resolve(this.projectRoot, row.painting_file) : null;
@@ -347,7 +304,8 @@ export class ProjectStore {
   async findByPainting(paintingPath) {
     await this.initialize();
     const actual = await realpath(paintingPath);
-    for (const row of this.db.all('SELECT id, painting_file FROM chats WHERE project_id = ? AND painting_file IS NOT NULL ORDER BY updated_at DESC', this.projectId)) {
+    for (const row of this.db.chats(this.projectId)) {
+      if(!row.painting_file)continue;
       try { if (await realpath(resolve(this.projectRoot, row.painting_file)) === actual) return this.load(row.id); } catch { /* An external move can race with listing. */ }
     }
     return null;
@@ -355,11 +313,11 @@ export class ProjectStore {
   /** Delete a chat: its record and its working folder. Its artwork is never touched. */
   async delete(id) {
     await this.initialize();
-    const row = this.db.get('SELECT project_id FROM chats WHERE id = ?', id);
+    const row = this.db.get('chats', id);
     if (!row) throw Object.assign(new Error('Conversation not found.'), { code: 'ENOENT' });
     if (row.project_id !== this.projectId) throw new Error('This conversation belongs to another project.');
     const rev=this.sceneRevision(id);
-    this.db.transaction(() => { this.sessions.deleteChat(id); this.db.run('DELETE FROM chats WHERE id = ?', id); });
+    this.db.transaction(() => { this.sessions.deleteChat(id); this.db.drop('chats',{id}); });
     this.history.collect(this.db);
     await this.scenes.discard(this.sceneOwner(id),rev);
     await rm(this.studyDirectory(id), { recursive: true, force: true });
@@ -377,21 +335,21 @@ export class ProjectStore {
       return total;
     };
     const chats = [];
-    for (const row of this.db.all('SELECT * FROM storage_usage WHERE project_id = ?', this.projectId))
+    for (const row of this.db.chats(this.projectId).map(c=>this.db.usage(c)))
       chats.push({ id: row.chat_id, title: row.title, record_bytes: row.record_bytes, session_bytes: row.session_bytes, image_bytes: row.image_bytes,
         folder_bytes: await size(this.studyDirectory(row.chat_id)) });
     const total = chat => chat.record_bytes + chat.session_bytes + chat.image_bytes + chat.folder_bytes;
     chats.sort((a, b) => total(b) - total(a));
     // Images shared by several chats count once in the total.
-    const images = this.db.get(`SELECT coalesce(sum(length(bytes)), 0) AS n FROM images WHERE sha256 IN
-      (SELECT sha256 FROM entry_images x JOIN chats c ON c.id = x.chat_id WHERE c.project_id = ?)`, this.projectId).n;
+    const ids=new Set(chats.flatMap(c=>[...this.db.imageIds(c.id)]));
+    const images=[...ids].reduce((n,id)=>n+this.db.get('images',id).size,0);
     return { chats, total_bytes: chats.reduce((sum, chat) => sum + total(chat) - chat.image_bytes, 0) + images };
   }
   /** This project's chats that still keep the plugin journal as JSON files (before phase C). */
   async chatsWithJsonJournal() {
     await this.initialize();
     const found = [];
-    for (const { id } of this.db.all('SELECT id FROM chats WHERE project_id = ? ORDER BY id', this.projectId))
+    for (const { id } of this.db.chats(this.projectId))
       if (await exists(join(this.studyDirectory(id), '.operations.json')) || await exists(join(this.studyDirectory(id), '.passes.json'))) found.push(id);
     return found;
   }
@@ -399,7 +357,7 @@ export class ProjectStore {
   async importSessionLogs({ onProgress } = /** @type {{onProgress?: (...progress: any[]) => void}} */ ({})) {
     await this.initialize();
     const totals = { chats: 0, files: 0, entries: 0, bytes: 0, errors: [] };
-    const chats = this.db.all('SELECT id FROM chats WHERE project_id = ? ORDER BY id', this.projectId).map(row => row.id);
+    const chats = this.db.chats(this.projectId).map(row => row.id);
     let done = 0;
     for (const chat of chats) {
       const result = await this.sessions.importChat(chat);
@@ -429,7 +387,7 @@ export class ProjectStore {
     for (const identifier of ids) {
       const source = join(this.oldStudiesDirectory, identifier), destination = this.studyDirectory(identifier);
       try {
-        if (this.db.get('SELECT 1 AS found FROM chats WHERE id = ?', identifier)) {
+        if (this.db.get('chats', identifier)) {
           if (await exists(source)) throw new Error('A chat with this id already exists in the agent records; its project copy was left in place.');
           report.skipped.push(identifier); continue;
         }
@@ -478,7 +436,7 @@ export class ProjectStore {
   async unmigrateProjectFolder() {
     await this.initialize();
     const report = { restored: [], errors: [] };
-    for (const { id } of this.db.all('SELECT id FROM chats WHERE project_id = ? ORDER BY id', this.projectId)) {
+    for (const { id } of this.db.chats(this.projectId)) {
       const source = this.studyDirectory(id), destination = join(this.oldStudiesDirectory, id);
       try {
         const rev=this.sceneRevision(id);
@@ -493,13 +451,9 @@ export class ProjectStore {
         study.directory = stored(this.projectRoot, destination); study.path_schema = 'project-relative-v1';
         await mkdir(source, { recursive: true });
         // The plugin's journal database back to the JSON files earlier builds read.
-        const journal = join(source, 'journal.sqlite');
-        if (await exists(journal)) {
-          const operations = readRows(journal, 'SELECT operation_id, fingerprint, receipt FROM operations');
-          await atomicJson(join(source, '.operations.json'), Object.fromEntries(operations.map(r => [r.operation_id, [r.fingerprint, JSON.parse(r.receipt)]])));
-          await atomicJson(join(source, '.passes.json'), readRows(journal, 'SELECT entry FROM passes ORDER BY seq').map(r => JSON.parse(r.entry)));
-          for (const suffix of ['', '-wal', '-shm']) await rm(journal + suffix, { force: true });
-        }
+        const {operations,passes}=journalSnapshot(source);
+        if(operations.length)await atomicJson(join(source,'.operations.json'),Object.fromEntries(operations.map(r=>[r.operation_id,[r.fingerprint,JSON.parse(r.receipt)]])));
+        if(passes.length)await atomicJson(join(source,'.passes.json'),passes.map(r=>JSON.parse(r.entry)));
         await migrateNativePaths(source, destination, source);
         // Chat logs back to the JSONL files earlier builds read.
         for (const key of this.sessions.keys(id)) {
@@ -509,7 +463,7 @@ export class ProjectStore {
         this.sessions.deleteChat(id);
         await atomicJson(join(source, 'record.json'), { version: SCHEMA, updated_at: record.updated_at, study, goal: mapPaths(record.goal, encode) });
         await moveFolder(source, destination);
-        this.db.run('DELETE FROM chats WHERE id = ?', id);
+        this.db.drop('chats',{id});
         this.history.collect(this.db);
         await this.scenes.discard(this.sceneOwner(id),rev);
         report.restored.push(id);
@@ -528,7 +482,7 @@ export class ProjectStore {
     const ids = id ? [id] : (await readdir(root, { withFileTypes: true })).filter(e => e.isDirectory() && ID.test(e.name)).map(e => e.name);
     for (const identifier of ids) {
       const destination = this.studyDirectory(identifier), source = join(root, identifier);
-      if (this.db.get('SELECT 1 AS found FROM chats WHERE id = ?', identifier)) { report.skipped.push(identifier); continue; }
+      if (this.db.get('chats', identifier)) { report.skipped.push(identifier); continue; }
       try {
         if (!within(await realpath(root), await realpath(source))) throw new Error('Legacy conversation is outside its project.');
         const study = await readJson(join(source, 'study.json'));

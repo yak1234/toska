@@ -30,3 +30,6 @@ Use a separate embedded history database. Store immutable documents keyed by the
 
 ## Mac packaging
 Rewrite the copied Mach-O engine identifier to @rpath before signing and hashing. Leave the installed npm dependency intact.
+
+## Retiring SQLite
+Use the existing local worker for synchronous Pi operations. Publish the catalog only after legacy data is verified. Store image bytes separately from metadata for bounded startup memory. Keep chat-specific durable state and the native journal isolated so the two processes do not open a shared writable engine. Use portable versioned exports. Preserve original legacy files as recovery inputs and never import an unrelated profile.

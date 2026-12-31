@@ -19,9 +19,24 @@ async function execute({op,items}) {
     }
     await db.connect('surrealkv://'+target);
     await db.use({namespace:'toska',database:'history'});
-    await db.query('DEFINE TABLE IF NOT EXISTS document SCHEMALESS');
+    await db.query('DEFINE TABLE IF NOT EXISTS document SCHEMALESS; DEFINE TABLE IF NOT EXISTS catalog SCHEMALESS; DEFINE TABLE IF NOT EXISTS asset SCHEMALESS');
   } else if(op==='close') {
     try {await db.close();} finally {if(temp) await rm(temp,{recursive:true,force:true});}
+  } else if(op==='catalog') {
+    return (await db.query('SELECT VALUE payload FROM catalog'))[0];
+  } else if(op==='commit') {
+    await db.query(`BEGIN TRANSACTION;
+      FOR $row IN $items {
+        IF $row.remove {
+          DELETE type::record('catalog',$row.key);
+          FOR $part IN $row.parts ?? [] { DELETE type::record('asset',$part); };
+        }
+        ELSE { UPSERT type::record('catalog',$row.key) SET payload=$row.payload; };
+      }; COMMIT TRANSACTION;`,{items});
+  } else if(op==='blob') {
+    const [key,data]=items;
+    if(data!==undefined) await db.query("UPSERT type::record('asset',$key) SET content=$data",{key,data});
+    return (await db.query("SELECT VALUE content FROM ONLY type::record('asset',$key)",{key}))[0];
   } else if(op==='keys') {
     return (await db.query('SELECT VALUE record::id(id) FROM document'))[0];
   } else if(op==='delete') {
