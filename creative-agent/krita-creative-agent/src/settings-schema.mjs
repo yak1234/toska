@@ -89,6 +89,9 @@ export const SETTINGS = Object.freeze([
   { key: 'finder_model', type: 'model', default: 'default', panel: 'generic', label: 'Finder model', accessible: 'Finder model',
     error: 'Finder model: choose the default or a connected provider/model.', options: [['default', 'Default: the planner model when it reads images']],
     tooltip: 'The vision model that finds a named part on the painting (Find it for me, a project folder\'s elements): it answers with a box and points, and the shapes model outlines the part there. Any connected model that reads images works, with your own key for its provider. Without one, parts are found by the slower grid of cells.' },
+  { key: 'depth_placement', type: 'boolean', default: false, panel: 'generic', label: 'Check floor depth', accessible: 'Check floor depth',
+    error: 'Check floor depth must be On or Off.', options: [[false, 'Off'], [true, 'On · download 50 MB on first use']],
+    tooltip: 'Use Depth Anything V2 Small locally to check feet on a shared floor in composition previews. Enabling this allows a one-time model download from Hugging Face. No painting is uploaded for depth estimation.' },
   // Folder study (folder-study.ts, approved 2026-10-24): a vision model writes a short note per project folder image, so the
   // planner and painter read the notes as text and open an image only when they need it. Off: file names only, as before.
   { key: 'study_folder', type: 'boolean', default: true, panel: 'generic', label: 'Study folder images', accessible: 'Study folder images',

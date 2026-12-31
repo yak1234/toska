@@ -983,7 +983,7 @@ test('parallel preparation runs two isolated model requests beside one painter t
     assert.equal(peak,2);assert.equal(proposals,2);assert.equal(h.runtime.goal.status,'complete');
     assert.equal(h.calls.filter(c=>c.operation==='paint_pass').length,1);
     const id=h.runtime.study.id;await h.runtime.end();await h.runtime.resume(id);
-    assert.deepEqual(h.runtime.executionSettings,{concurrency:2,reasoning:'high',routing:'off',native_craft:true,move_size:'subject',merge_kept:true,auto_approve:'off',guides:true,reference_first:true,assets:'codex',ai_images:0,preview_additions:false,custom_effects:false,painting_skills:false,keep_screen_awake:false,sharpen_goal:'always',view_size:'auto',planner_model:'default',finder_model:'default',study_folder:true,decisions:{endpoint:'openrouter',model:'openai/gpt-6-luna-decisions'}});
+    assert.deepEqual(h.runtime.executionSettings,{concurrency:2,reasoning:'high',routing:'off',native_craft:true,move_size:'subject',merge_kept:true,auto_approve:'off',guides:true,reference_first:true,assets:'codex',ai_images:0,preview_additions:false,custom_effects:false,painting_skills:false,keep_screen_awake:false,sharpen_goal:'always',view_size:'auto',planner_model:'default',finder_model:'default',depth_placement:false,study_folder:true,decisions:{endpoint:'openrouter',model:'openai/gpt-6-luna-decisions'}});
     assert.equal(h.runtime.session.thinkingLevel,'off');
     assert.equal(h.runtime.goal.status,'paused');
   } finally {await h.close();}
@@ -6299,4 +6299,39 @@ test('Agent respects a request to skip inspection',async()=>{
     await h.start('agent','Paint the entire composition without inspection.');
     assert.ok(h.requests.every(r=>!r.tools.some(t=>t.function.name==='inspect_canvas')));
   } finally {await h.close();}
+});
+
+test('depth preview keeps adapted ground, active directions and distinct placements through approval',async()=>{
+ const h=await harness(()=>({content:'Hello.'}));
+ try {
+  await layoutChat(h);
+  const r=h.runtime, [stock,subject]=r.study.references;
+  const adapted={...stock,id:'adapted',name:'adapted ground',role:'asset',purpose:'material',source:{mode:'edit',edited_from:stock.id}};
+  r.study.references.push(adapted);
+  r.goal.moves=[{number:1,status:'kept',underpainting:{closed:true},foundation_source_id:adapted.id}];
+  await r.remember('user','Repeat the subject at different depths. '+ 'Keep the light soft. '.repeat(110)+'Include the rear garden.');
+  await r.remember('user','Keep the current dimensions.');
+  const near={source:2,name:'foreground leaf',depth:.8,foot:[.5,.85],height:.25};
+  const far={source:2,name:'distant leaf',depth:.2,foot:[.6,.55],height:.12};
+  const ground=[1,0,0,1,1];
+  let seen;
+  r.studyReader=async req=>{
+   seen=req;
+   return {text:JSON.stringify({A:[ground,near,far],B:[ground,near,{...far,foot:[.3,.55]}]})};
+  };
+  await r.prompt('now');
+  assert.match(seen.prompt,/rear garden/);
+  assert.match(seen.images[0].label,/adapted ground/);
+  assert.equal(seen.images.length,2);
+  assert.equal(r.goal.question.preview_pair.fallback,false);
+  await r.prompt('Use B');
+  const g=r.goal;
+  assert.deepEqual(g.composition.source_ids,[adapted.id,subject.id]);
+  assert.equal(g.composition.appearances.length,2);
+  assert.deepEqual(g.composition.appearances[0].foot,[.3,.55]);
+  assert.match(g.brief.objective,/Repeat the subject/);
+  assert.match(g.brief.requirements.join(''),/Keep the current dimensions/);
+  assert.match(r.context('agent'),/distant leaf/);
+  assert.equal(g.approved_revision,null);
+ } finally {await h.close();}
 });

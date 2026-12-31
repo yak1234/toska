@@ -7,15 +7,38 @@ import { assertAiImageAllowed, assetBackend, requestAssetImage } from './assets.
 import { containedFile, imageInfo } from './files.mjs';
 import { encodeRgba } from './shapes/png.ts';
 import { reduceRgba } from './bounded-image.ts';
+import { localDepth } from './depth/index.ts';
 import { comparison, layoutPair, picture, frame } from './native-layout.mjs';
 
 const REFINE = 'Refine with Codex';
 const hash = data=>createHash('sha256').update(data).digest('hex');
 const roles = ref=>ref.roles?.length ? ref.roles : [ref.purpose ?? 'general'];
 const explicitGoal = ref=>ref.role==='reference' && roles(ref).some(role=>['composition','exact_target','starting_image'].includes(role));
-const assets = runtime=>runtime.study.references.filter(ref=>!ref.part_kind && ref.source!=='composition' &&
+const eligible = runtime=>runtime.study.references.filter(ref=>!ref.part_kind && ref.source!=='composition' &&
   roles(ref).some(role=>!['fitted','palette','style','brushwork','inspiration','lighting'].includes(role)) &&
   (ref.source==='folder' ? !runtime.folderStudy.excluded(ref.folder_name) : ref.role==='reference' || !ref.source || ref.source.mode==='generate'));
+// Only substitute an adaptation when both the transfer and the source lineage are known.
+function foundation(runtime) {
+  const move=runtime.goal.moves?.findLast(m=>m.status==='kept' && m.underpainting?.closed);
+  const ref=move?.foundation_source_id && runtime.study.references.find(r=>r.id===move.foundation_source_id);
+  return ref?.source?.mode==='edit' && ref.source.edited_from ? ref : null;
+}
+function assets(runtime) {
+  const refs=eligible(runtime), ground=foundation(runtime);
+  if (!ground || refs.some(explicitGoal)) return refs;
+  return [ground,...refs.filter(r=>r.id!==ground.id && r.id!==ground.source.edited_from)];
+}
+
+const continuation = /^(?:now|continue|go ahead|do it|proceed|start|paint it)[.!]*$/i;
+function directions(runtime,old,reply) {
+  if (old) return [old.request,reply].join('\n').slice(-16000);
+  if (!continuation.test(reply)) return reply.slice(-16000);
+  const prior=(runtime.goal.messages ?? []).filter(m=>m.role==='user').map(m=>m.text.trim()).slice(-6);
+  if (prior.at(-1)===reply) prior.pop();
+  const start=prior.findLastIndex(t=>/^(?:cancel|discard|start over|new painting)[.!]*$/i.test(t));
+  const lines=prior.slice(start+1).filter(t=>t && !continuation.test(t) && !/^(?:Kept\. Continue my request|Paint step \d+ of the plan)/.test(t));
+  return lines.length ? lines.join('\n').slice(-16000) : reply;
+}
 const read = async (runtime,path)=>readFile(await containedFile(runtime.study.directory,path));
 async function pixels(runtime,data) {
   const image = await runtime.decodeImage(data);
@@ -89,6 +112,8 @@ async function offer(runtime,pair,options,before,signal) {
   const question = before ? 'Current lighting, A, B from left to right. Which lighting should I apply?' :
     (pair.edited ? 'A is the native layout. B is the Codex edit.' : 'A is on the left. B is on the right.')+
     ' Choose a composition or describe a change. I’ll show the plan before painting.'+
+    (pair.depthStatus==='adjusted' ? ' Depth Anything adjusted floor contact. Check the feet before approval.' :
+      pair.depthStatus==='unavailable' ? ' The local depth check was unavailable. These are the original placements.' : '')+
     (pair.fallback ? ' I used local placements because the visual planner was unavailable.' : '');
   runtime.goal.status = 'needs_input';
   runtime.goal.question = {id:randomUUID(),question,options:labels,image_path:sheet.path,asked_in:'agent',preview_pair:pair,recommended};
@@ -111,8 +136,11 @@ async function compose(runtime,pair,signal,previous) {
   const scale = 1536/Math.max(w,h);
   const width=Math.max(1,Math.round(w*scale)), height=Math.max(1,Math.round(h*scale));
   const reader = await runtime.folderStudyHost().reader();
-  const {options,fallback} = await layoutPair({sources,request:pair.request,width,height,reader,signal,previous});
-  await offer(runtime,{...pair,fallback,source_ids:refs.map(r=>r.id)},options,null,signal);
+  const dataDir=runtime.config?.data_dir ?? runtime.config?.output;
+  const estimateDepth=runtime.executionSettings?.depth_placement && dataDir ?
+    (image,stop)=>localDepth(dataDir,image,stop,message=>runtime.setActivity('planning',message)) : undefined;
+  const {options,fallback,depthStatus} = await layoutPair({sources,estimateDepth,request:pair.request,width,height,reader,signal,previous,fixedGround:refs[0]===foundation(runtime)});
+  await offer(runtime,{...pair,fallback,depthStatus,source_ids:refs.map(r=>r.id)},options,null,signal);
 }
 
 async function refine(runtime,pair,signal) {
@@ -132,7 +160,7 @@ async function refine(runtime,pair,signal) {
   await runtime.persist();
   signal.throwIfAborted();
   const image = frame(await pixels(runtime,result.data),original.width,original.height);
-  await offer(runtime,{...pair,edited:true,fallback:false},[{image:original,layout:pair.options[0].layout},{image,backend:'codex'}],null,signal);
+  await offer(runtime,{...pair,edited:true,fallback:false},[{image:original,layout:pair.options[0].layout,appearances:pair.options[0].appearances},{image,backend:'codex'}],null,signal);
 }
 
 async function lighting(runtime,pair,signal) {
@@ -179,7 +207,7 @@ async function select(runtime,pair,index,images) {
   const id='reference-'+randomUUID(), path=join(runtime.study.directory,id+'.png');
   await writeFile(path,data,{flag:'wx'});
   runtime.study.references.unshift({id,path,source_path:path,name:'Composition '+choice,source:'composition',purpose:'composition',role:'reference',notes:pair.request,...imageInfo(data)});
-  runtime.goal.composition={reference_id:id,source_ids:pair.source_ids,choice,request:pair.request,layout:option.layout,backend:option.backend ?? 'native'};
+  runtime.goal.composition={reference_id:id,source_ids:pair.source_ids,choice,request:pair.request,layout:option.layout,appearances:option.appearances,backend:option.backend ?? 'native'};
   await runtime.proposeStudy(pair.request);
   await runtime.persist(); runtime.publish(); runtime.startMassMaps();
   runtime.setActivity('idle','Composition selected. Review the five stages, then choose Start painting.');
@@ -201,7 +229,7 @@ export async function previewTurn(runtime,{text,command,answered,moveKind,images
   const refs = assets(runtime);
   const composition = refs.length>=2 && !runtime.goal.composition && !runtime.goal.brief && !runtime.folderIndex?.goal &&
     !refs.some(explicitGoal) &&
-    (runtime.study.folder || /\b(compose|combine|arrange|merge|paint|composition|blend)\b/i.test(reply));
+    (runtime.study.folder || (foundation(runtime) && continuation.test(reply)) || /\b(compose|combine|arrange|merge|paint|composition|blend)\b/i.test(reply));
   const relight = /^\/relight\b/i.test(reply) ||
     runtime.study.bound && /\b(?:preview|compare|dramatic|change|uncertain|different|new)\b.{0,25}\blighting\b|\brelight\b/i.test(reply);
   // A button left over from an invalidated question is never a fresh painting request.
@@ -235,10 +263,10 @@ export async function previewTurn(runtime,{text,command,answered,moveKind,images
       return true;
     }
   }
-  const request = [old?.request,reply].filter(Boolean).join('\n').slice(-2000);
+  const request = kind==='composition' ? directions(runtime,old,reply) : [old?.request,reply].filter(Boolean).join('\n').slice(-2000);
   const pair={key,kind,request,previousStatus:old?.previousStatus ?? runtime.goal.status};
   runtime.setActivity('planning','Preparing two '+kind+' previews…');
-  if (kind==='composition') await compose(runtime,pair,signal,old?.options.map(o=>o.layout));
+  if (kind==='composition') await compose(runtime,pair,signal,old?.options.map(o=>o.appearances ? {layout:o.layout,appearances:o.appearances} : o.layout));
   else await lighting(runtime,pair,signal);
   return true;
 }

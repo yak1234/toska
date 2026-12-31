@@ -385,6 +385,8 @@ class OnnxRuntimeReleaseTests(unittest.TestCase):
             arch = 'arm64' if os.uname().machine == 'arm64' else 'x64'
             build_release.bundle_shape_worker(root, companion, root / 'node_modules/.bin/esbuild', root / 'node_modules', arch)
             build_release.bundle_upscale_worker(root, companion, root / 'node_modules/.bin/esbuild')
+            build_release.bundle_depth_worker(root, companion, root / 'node_modules/.bin/esbuild')
+            self.assertTrue((companion / 'src/depth-worker.mjs').is_file())
             build_release.validate_upscale_worker(pathlib.Path(shutil.which('node')), companion)       # passes
             next(companion.glob('node_modules/onnxruntime-node/bin/napi-*/darwin/*/onnxruntime_binding.node')).unlink()
             with self.assertRaisesRegex(ValueError, 'sharpening worker'):

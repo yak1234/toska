@@ -10,6 +10,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DEPTH_MODEL } from '../src/depth/model.ts';
 import { UPSCALE_MODEL } from '../src/upscale/model.ts';
 import { downloadModel, downloadBytes, modelDirectory, modelReady } from '../src/shapes/model.ts';
 import { makeZip } from './fixtures/zip.mjs';
@@ -98,7 +99,8 @@ test('too little free disk for the zip and its files is refused before anything 
 
 test('downloaded-models.json, which the app\u2019s notices read, names each downloadable model as its spec does', async () => {
   const listed = JSON.parse(await readFile(new URL('../src/downloaded-models.json', import.meta.url), 'utf8')).models;
-  assert.deepEqual(listed.map(m => [m.name, m.licence]), [SHAPES_MODEL, UPSCALE_MODEL].map(m => [m.name, m.licence]));
+  assert.deepEqual(listed.map(m => [m.name, m.licence]), [SHAPES_MODEL, UPSCALE_MODEL, DEPTH_MODEL].map(m => [m.name, m.licence]));
+  assert.ok(listed[2].download.includes(DEPTH_MODEL.repo) && listed[2].download.includes(DEPTH_MODEL.revision));
   assert.ok(listed[0].download.includes(SHAPES_MODEL.repo) && listed[0].download.includes(SHAPES_MODEL.revision));
   assert.ok(listed[1].download.includes(UPSCALE_MODEL.repo) && UPSCALE_MODEL.archive.url.includes('v0.65.0') && listed[1].download.includes('v0.65.0'));
 });

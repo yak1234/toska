@@ -1366,10 +1366,12 @@ export class StudioRuntime extends PaintingRuntime {
     const move = this.currentMove, job = transferJobId(call.tool, call.id, call.args);
     const canvas = this.decisionObservation ?? this.lastObservation;
     if (this.mode !== 'agent' || !move || !job || !canvas?.width || !canvas?.height) return response;
-    const whole = (await this.wholeTransfers(canvas)).some(transfer => transfer.id === job);
+    const transfer = (await this.wholeTransfers(canvas)).find(item => item.id === job);
+    const whole = !!transfer;
     const state = underpaintingState({job, whole, status:response?.details?.status});
     if (!state) return response;
     move.underpainting = state;
+    if (state.closed && transfer?.recipe?.reference_id) move.foundation_source_id = transfer.recipe.reference_id;
     if (!state.closed) return response;
     move.finished = true;
     move.title = String(response?.details?.name ?? call.args?.name ?? move.title ?? 'Underpainting').slice(0,120);
@@ -3230,6 +3232,10 @@ export class StudioRuntime extends PaintingRuntime {
       plan_step_marks:this.goal.brief ? stepMarksContext(this.goal.brief.steps,this.goal.step_marks) : undefined,
       ...(this.mode==='agent' ? {recent_moves:(this.goal.moves ?? []).slice(-4).map(({number,title,status,request})=>({number,title,status,request}))} : {}),
       model_can_receive_images:!!this.models.getModel(this.study.provider,this.study.model)?.input.includes('image'),
+      approved_placement_plan:this.goal.composition?.appearances?.length ? {
+        units:'Planned placements only. Foot is bottom center in canvas fractions. Depth runs from far (0) to near (1). Check the current painting.',
+        appearances:this.goal.composition.appearances.map(a=>({...a,reference_id:this.goal.composition.source_ids[a.source-1]}))
+      } : undefined,
       character_records:this.goal.character_records, revision: this.goal.revision, user_requirements: this.goal.locked_requirements,
       approved_corrections:approvedReviewScope(this.goal.accepted_requirement_changes),
       latest_user_directions: this.goal.user_updates.slice(-30),
@@ -3852,8 +3858,9 @@ export class StudioRuntime extends PaintingRuntime {
   // Use the existing plan card, approval gate and keyed step controls. A draft cannot paint.
   proposeStudy(request) {
     const g = this.goal, steps = studySteps(), objective = request.slice(0, 2000);
+    const requirements = g.composition?.request === request ? request.slice(2000).match(/[\s\S]{1,2000}/gu) ?? [] : [];
     (g.revisions ??= []).push({revision:g.revision, brief:g.brief ? structuredClone(g.brief) : null, at:stamp(), source:'single'});
-    g.brief = withStepIds(normalizeBrief({title:'Five-stage painting', objective, requirements:[], freedom:[],
+    g.brief = withStepIds(normalizeBrief({title:'Five-stage painting', objective, requirements, freedom:[],
       completion:['The painting meets the approved brief at full size and in detail.'], steps}));
     g.revision++; g.approved_revision = null;
     if (this.study.folder) g.folder_plan_root = this.study.folder.root;

@@ -156,6 +156,15 @@ def bundle_upscale_worker(root, companion, esbuild):
         raise ValueError('Bundling the sharpening worker failed or warned: ' + (result.stderr or result.stdout)[-2000:])
 
 
+def bundle_depth_worker(root, companion, esbuild):
+    """Keep floor estimation outside the companion and reuse the shape worker's native runtime."""
+    result = subprocess.run([str(esbuild), str(root / 'src/depth/worker.ts'), '--bundle', '--platform=node', '--format=esm', '--target=node22',
+                             '--outfile=' + str(companion / 'src/depth-worker.mjs'), '--external:onnxruntime-node', '--log-level=warning',
+                             '--legal-comments=none', '--banner:js=' + BANNER], cwd=root, text=True, capture_output=True)
+    if result.returncode or 'warning' in result.stderr.lower():
+        raise ValueError('Bundling the depth worker failed or warned: ' + (result.stderr or result.stdout)[-2000:])
+
+
 UPSCALE_CHECK = r'''
 const { fork } = require('node:child_process');
 const child = fork(process.argv[1], ['--model', process.argv[2]], { serialization: 'advanced', execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
@@ -223,6 +232,7 @@ def bundle_companion(root, dependency_root, companion, lock, arch):
     copy_external_packages(dependency_root, companion)
     bundle_shape_worker(root, companion, esbuild, dependency_root, arch)
     bundle_upscale_worker(root, companion, esbuild)
+    bundle_depth_worker(root, companion, esbuild)
     shutil.copy2(root / 'src/visual-check-questions.json', companion / 'src/visual-check-questions.json')
     shutil.copy2(root / 'src/brush-catalog.json', companion / 'src/brush-catalog.json')
     # The mixing policy beside main.mjs, where the bundled colour-mixing/mixing-policy.ts reads './mixing-policy.yaml'.

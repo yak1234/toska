@@ -123,7 +123,7 @@ export function studyModelRoute<M extends { input: readonly string[] }>({ painte
   return [painter, planner, fallback].find(m => m?.input?.includes('image')) ?? null;
 }
 
-export type VisionModel = { provider: string; id: string; input: readonly string[] };
+export type VisionModel = { maxTokens?: number; provider: string; id: string; input: readonly string[] };
 type ReplyMessage = { content: ReadonlyArray<{ type: string; text?: string }>; usage?: { cost?: { total?: number } }; stopReason?: string };
 type StudyContext = { messages: { role: 'user'; timestamp: number; content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[] }[] };
 /** Pi's model runtime as the study uses it (ModelRuntime.completeSimple, as scripts/resolution-probe.ts calls models). */
@@ -133,9 +133,13 @@ export type StudyModels = { completeSimple(model: VisionModel, context: StudyCon
  * is thrown as 'provider_error' (its message may hold details that are not for the record). */
 export function piReader(models: StudyModels, model: VisionModel): StudyReader {
   return async ({ prompt, images, signal, layout }) => {
+    const limit = layout ? 32768 : 600;
+    const maxTokens = model.maxTokens && Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0
+      ? Math.min(limit, model.maxTokens) : limit;
     const reply = await models.completeSimple(model, { messages: [{ role: 'user', timestamp: Date.now(), content: [
       ...images.flatMap(i => [{ type: 'text' as const, text: i.label }, { type: 'image' as const, data: i.picture.data, mimeType: i.picture.mimeType }]),
-      { type: 'text' as const, text: prompt }] }] }, { signal, maxTokens: layout ? 2400 : 600 });
+      { type: 'text' as const, text: prompt }] }] }, { signal, maxTokens });
+    if (layout && reply.stopReason === 'length') throw new Error('truncated_reply');
     if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error('provider_error');
     const text = reply.content.filter(c => c.type === 'text').map(c => c.text ?? '').join('').trim();
     if (!text) throw new Error('empty_reply');
