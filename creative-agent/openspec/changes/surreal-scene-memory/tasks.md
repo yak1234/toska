@@ -47,12 +47,12 @@ Verified all local chat records and transcript entries against the read-only leg
 ## 8. Mac distribution
 - [x] 8.1 Replace the npm build machine install name on the staged engine before signing. Check the staged install name and load the real engine.
 
-## 9. Remove active SQLite storage (in progress)
+## 9. Remove active SQLite storage
 - [x] 9.1 Replace project metadata, search, transcript ordering, image ownership and variants with transactional local SurrealDB records. Verify read-only migration and clean installs.
 - [x] 9.2 Move durable checkpoints, single-writer protection and duplicate suppression to SurrealDB. Test old checkpoints and interrupted work.
 - [x] 9.3 Replace native journal writes and readers, including diagnostics and preview cleanup. Test receipt recovery and legacy reads.
 - [x] 9.4 Replace archive writes and QA reads, keep old archives importable and verify portability.
-- [ ] 9.5 Validate signed packaging, migration on a copy, clean profiles and packaged Dev before release. Keep original records private.
+- [x] 9.5 Validate signed packaging, migration on a copy, clean profiles and packaged Dev before release. Keep original records private.
 
 ### Section 9 verification
-A private profile copy passed complete chat, entry and image comparisons before and after reopen. The original profile is untouched. Focused tests passed for turn interruption and duplicate suppression, read-only legacy migration, versioned archive round trips, search, image links and native receipt recovery. The signed companion passed 259 manifest checks including the isolated journal host. Full regression and signed Dev promotion gates remain in progress.
+A private profile copy passed complete chat, entry and image comparisons before and after reopen. The original profile is untouched. Focused tests passed for turn interruption and duplicate suppression, read-only legacy migration, versioned archive round trips, search, image links and native receipt recovery. The signed companion passed 259 manifest checks including the isolated journal host. The full companion run passed 1,832 tests with one optional skip. Plugin and Qt checks passed. Packaged Dev matched stable and passed both saved circle checks. The assisted doorway run reopened with independent review controls. Filename and header checks on both fresh QA profiles found no SQLite databases.

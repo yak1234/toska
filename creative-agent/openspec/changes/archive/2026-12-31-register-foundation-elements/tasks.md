@@ -12,7 +12,10 @@ An assisted Dev test on port 5680 used Qwen3 VL 235B through the source reader o
 - [x] 2.1 Persist source lineage and evidence-backed relative depth for discovered regions, local edits and completed transfers.
 - [x] 2.2 Register named native layer contributions and transfer geometry at move completion. Preserve distinct identities through Keep, context and Undo.
 - [x] 2.3 Verify registration, persistence, unsupported evidence and rollback with automated tests. Document behavior.
-- [ ] 2.4 Verify in packaged Dev that real transfer and native subject records survive a doorway chat restart and remain independently reviewable before promotion.
+- [x] 2.4 Verify in packaged Dev that real transfer and native subject records survive a doorway chat restart and remain independently reviewable before promotion.
 
 ### Automated verification
 332 companion tests and two additional placement tests passed with isolated provider settings, alongside 81 plugin tests, type checking and strict change validation. The simulated Agent turn saved both women to SQLite and preserved separate layer IDs on Keep. Native tests confirmed selective visibility. Placement tests covered ancestry, ambiguous and incomplete transfers, repeated instances and Undo. The earlier live doorway test predates automatic move registration and does not verify it.
+
+### Packaged Dev verification of 2.4
+Assisted check on the signed a20b921f Dev build with local Clipstral. The first run requested a manual floor selection and stopped. A repeat specifying the vase coordinates and exact pass title kept the full transfer and a native Red vase layer. After ending and reopening the chat, the foundation comparison and Red vase comparison were still separate. The saved registry retained 12 foundation subjects with source IDs and the vase with one layer ID. Each painted move stored nine progress rows. The empty intervening move carried none. This verifies persistence with explicit placement and naming. Unassisted placement was not verified.
