@@ -209,6 +209,11 @@ def validate_shape_worker(node, companion):
 def bundle_surreal(dependency_root, companion, arch):
     package = '@surrealdb/node-native-darwin-' + arch
     copy_external_packages(dependency_root, companion, (package,))
+    # npm embeds the CI runner's absolute LC_ID_DYLIB. Fix only the staged copy
+    # before Developer ID signing and before the manifest hashes those bytes.
+    for engine in (companion / 'node_modules' / package).glob('*.node'):
+        if is_macho(engine):
+            subprocess.run(['install_name_tool', '-id', '@rpath/' + engine.name, str(engine)], check=True)
     license_text = (dependency_root / package / 'LICENSE').read_text()
     if 'Business Source License 1.1' not in license_text:
         raise ValueError('Review the SurrealDB engine license before shipping.')

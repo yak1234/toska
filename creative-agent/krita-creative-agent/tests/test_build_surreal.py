@@ -43,3 +43,18 @@ class SceneRelease(TestCase):
                 with self.assertRaisesRegex(ValueError, 'Private profile'):
                     builder.reject_profile_data(root)
                 (root/name).unlink()
+
+    def test_relocates_only_the_staged_native_engine(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = Path('@surrealdb/node-native-darwin-arm64')
+            source = root / 'deps' / package
+            source.mkdir(parents=True)
+            (source / 'package.json').write_text('{}')
+            (source / 'LICENSE').write_text('Business Source License 1.1')
+            (source / 'engine.node').write_bytes(bytes.fromhex('cffaedfe00000000'))
+            staged = root / 'companion' / 'node_modules' / package / 'engine.node'
+            with patch.object(builder.subprocess, 'run') as run:
+                builder.bundle_surreal(root / 'deps', root / 'companion', 'arm64')
+            run.assert_called_once_with(['install_name_tool', '-id', '@rpath/engine.node', str(staged)], check=True)

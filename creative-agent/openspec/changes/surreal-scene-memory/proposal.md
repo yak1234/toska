@@ -16,3 +16,5 @@ Companion storage, agent context, archive handling, preference controls, packagi
 Update the request hook, read-only tools, loop guards and painting skills to use the local scene store during planning, placement, editing and review.
 
 Section 7 supersedes section 1 for conversations. Migrate each installation's own chat and transcript payloads to embedded SurrealDB. Ship migration code only. Keep binary media, ordered indexes, search and recovery local.
+
+Include the relocatable macOS engine in the signed companion for release-toska-025.

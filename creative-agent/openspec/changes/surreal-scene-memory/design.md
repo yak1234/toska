@@ -27,3 +27,6 @@ Use offline fixtures with expected subject IDs and forbidden matches. For the do
 
 ## Local conversation history
 Use a separate embedded history database. Store immutable documents keyed by the digest of their identity and exact serialized content. Verify them before publishing compact pointers in the existing SQLite transaction. The synchronous Pi adapter communicates with a dedicated database worker. Reclaim unpublished documents under the index writer lock. Keep portable archives expanded and reject application data in distribution staging. An older installed app may continue writing its original SQLite file until the upgraded app performs its own transactional cutover.
+
+## Mac packaging
+Rewrite the copied Mach-O engine identifier to @rpath before signing and hashing. Leave the installed npm dependency intact.

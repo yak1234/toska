@@ -86,3 +86,10 @@ Each profile SHALL migrate only its existing conversations and session entries t
 #### Scenario: New installation
 - **WHEN** a profile has no prior chats
 - **THEN** it starts empty without downloading any conversations
+
+### Requirement: Relocatable Mac engine
+The packaged native engine SHALL use a bundle-relative install name before signing.
+
+#### Scenario: Upstream build path
+- **WHEN** the npm module identifies itself with an absolute build path
+- **THEN** the staged copy has a relative identifier and the signed bytes match the release manifest

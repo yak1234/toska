@@ -43,3 +43,6 @@
 
 ### Section 7 verification
 Verified all local chat records and transcript entries against the read-only legacy index before and after reopening private SurrealKV storage. The installed app retains its original index until upgrade. No user data is part of the change. An interrupted upgrade rolled back and resumed. Fresh-profile isolation, archive portability and corruption tests passed. The isolated staged companion passed 1,551 tests plus all 262 Studio cases, with one optional SAM benchmark skipped. Type checks, 48 Python build and installer tests, strict validation and all 255 unsigned Apple Silicon manifest checks passed. This is the storage slice only. Agent integration and broader memory acceptance remain active.
+
+## 8. Mac distribution
+- [x] 8.1 Replace the npm build machine install name on the staged engine before signing. Check the staged install name and load the real engine.
