@@ -1,6 +1,6 @@
 import {runDurableTurn,inspectDurableTurn,acknowledgeDurableTurn} from './durable-session.mjs';
 import { previewTurn, commitPreview } from './preview-pair.mjs';
-import { CanvasInspection, explicitInspection, inspectionSchema, inspectionInstructions } from './explicit-inspection.ts';
+import { CanvasInspection, explicitInspection, inspectionOnly, skipInspection, agentInspectionInstructions, inspectionSchema, inspectionInstructions } from './explicit-inspection.ts';
 import { MODES as modes, isPaintingMode } from './modes.mjs';
 import {LunaRouter, routingState, contextIdentity, routingAdvice} from './routing.mjs';
 import { DecisionService } from './decisions/service.ts';
@@ -2287,7 +2287,7 @@ export class StudioRuntime extends PaintingRuntime {
     this.applyPhaseReasoning(phase);
     const vision=(this.session?.model ?? this.models.getModel(this.study.provider,this.study.model))?.input.includes('image');
     const names = vision ? ['observe_canvas','sample_canvas_colors','view_reference','list_reference_paintings']:[];
-    if (vision && phase==='ask' && this.inspection) names.push('inspect_canvas');
+    if (vision && ((phase==='ask' && this.inspection) || (phase==='agent' && this.agentInspection))) names.push('inspect_canvas');
     // The planner looks up the painting tools it plans with (plan-from-request goal 3): painting_tool_help's catalogue.
     if (phase === 'plan') names.push('ask_question','propose_plan','revise_requirement','painting_tool_help');
     if ((phase === 'plan' || phase === 'agent') && this.study?.creative_direction) names.push('propose_direction');
@@ -2914,18 +2914,51 @@ export class StudioRuntime extends PaintingRuntime {
     if (FORK_TOOLS.includes(name) && this.forkTools !== true) return false;     // stock Krita, or a plugin too old to say: it would always refuse
     return this.executionSettings?.native_craft !== false || !CRAFT_TOOLS.includes(name);
   }
+  async discussionTurn(phase,text,modelText,images,model) {
+    const canvas=this.canvasContext?.canvas;
+    const inspect = phase==='ask' && explicitInspection(text) && this.canvasSelection?.selected &&
+      this.canvasContext.state==='fresh' && !this.regionSelection && !this.goal.paint_only_here &&
+      canvas?.document_id && canvas.revision && canvas.painted_share!==0 &&
+      this.session.model?.input?.includes('image');
+    this.inspection=inspect ? new CanvasInspection(canvas,this.viewSide()) : undefined;
+    this.selectTools(phase); this.publish();
+    await this.routeDirection(text);
+    if(this.cancelRequested)return;
+    await super.runPrompt(this.context(phase) + (phase === 'ask' ? TEACHER_INSTRUCTIONS + '\n' : '') + (this.inspection ? inspectionInstructions+'\n' : '') + 'User message:\n' + modelText, model?.input?.includes('image') === false ? [] : images);
+  }
+  reportInspection() {
+    if (!this.inspection) return;
+    const report=this.inspection.report();
+    this.inspection=undefined;
+    this.diagnostics?.record({type:'canvas_inspection',...report});
+    this.emit({type:'action',seconds:0,message:'Canvas inspection assessed '+report.assessed+' of '+report.total+' views.'+
+      (report.pending ? ' Partial review ('+report.reason+'). Next area '+report.next.join(', ')+'.' : '')});
+  }
+  agentInspectionCanvas() {
+    const canvas=this.lastObservation, move=this.currentMove;
+    if (!this.agentInspection || this.mode!=='agent' || !move || move.finished || this.faulted ||
+        this.goal.question || this.goal.paint_only_here || this.regionSelection || this.cancelRequested ||
+        !this.study.bound || canvas?.document_id!==this.study.target_document_id || !canvas?.revision ||
+        !canvas.width || !canvas.height || canvas.painted_share===0) return;
+    return canvas;
+  }
   buildTools() {
     const tools = paintingTools(this);
     tools.push({name:'inspect_canvas',label:'Inspect canvas',description:inspectionInstructions,
       parameters:inspectionSchema,executionMode:'sequential',execute:async (_id,args,signal)=>{
+        const agent=this.executionPhase==='agent';
+        const canvas=agent ? this.agentInspectionCanvas() : this.canvasContext.canvas;
+        if (agent && canvas && !this.inspection?.matches(canvas)) {
+          this.inspection=new CanvasInspection(canvas,this.viewSide());
+          if (args.batch) return jsonResult({message:'Canvas changed. Restart inspection with {}.'});
+        }
         const inspection=this.inspection, study=this.study;
-        if (!inspection || this.executionPhase!=='ask' || !Value.Check(inspectionSchema,args))
-          throw new Error('Request a whole-canvas inspection in Ask first.');
-        const canvas=this.canvasContext.canvas;
+        if (!inspection || !canvas || (!agent && this.executionPhase!=='ask') || !Value.Check(inspectionSchema,args))
+          throw new Error('Whole-canvas inspection unavailable for this scope.');
         return inspection.next({
           current:()=>this.inspection===inspection && study===this.study && !this.cancelRequested &&
-            this.canvasSelection.selected && !this.regionSelection && this.canvasContext.state==='fresh' &&
-            this.canvasContext.canvas?.document_id===canvas?.document_id,
+            (agent ? inspection.matches(this.agentInspectionCanvas()) : this.canvasSelection.selected && !this.regionSelection && this.canvasContext.state==='fresh' &&
+            this.canvasContext.canvas?.document_id===canvas?.document_id),
           peek:region=>this.bridge.call('peek',{output_dir:study.directory,document_id:canvas.document_id,
             guides:false,refresh:true,...(region ? {region} : {})},study.id),
           load:async (path,side)=>{
@@ -3041,6 +3074,14 @@ export class StudioRuntime extends PaintingRuntime {
         if (!this.currentMove.actions && !continued) {              // a guides-only move: its card shows the guides
           const seen = await this.callNative('observe').catch(() => null);
           if (seen?.image_path) this.currentMove.canvas = seen.image_path;
+        }
+        const canvas=request_done && (this.currentMove.actions || continued) && this.agentInspectionCanvas();
+        if (canvas && this.agentInspection.final && !this.agentInspection.reminded &&
+            (!this.inspection?.matches(canvas) || this.inspection.report().pending) && this.turns < 22) {
+          this.agentInspection.reminded=true;
+          if (!this.inspection?.matches(canvas)) this.inspection=new CanvasInspection(canvas,this.viewSide());
+          return {message:'Before finishing, inspect the current result. '+agentInspectionInstructions+
+            ' Then call finish_move again, even if some views were unavailable.'};
         }
         this.currentMove.finished = true; this.currentMove.title = summary;
         if (request_done) this.currentMove.request_done = true;
@@ -4724,6 +4765,11 @@ export class StudioRuntime extends PaintingRuntime {
       await this.refreshPlanIdentity();
       if (command.start_plan && this.goal.target_needs_review) throw new Error('The canvas changed since this plan was made. Review or regenerate the plan before painting.');
       const moveKind = skillCommand(text)?.move_kind ?? (command.move_kind === 'guides' ? 'guides' : undefined);
+      if (this.mode==='agent' && !answered && !command.start_plan && !moveKind && !command.move_kind && inspectionOnly(text)) {
+        try { await this.discussionTurn('ask',text,modelText,images); }
+        finally { this.reportInspection(); this.selectTools('agent'); }
+        return;
+      }
       if (this.mode === 'agent' && await previewTurn(this,{text,command,answered,moveKind,images})) return;
       if (this.folderPlanning() && !command.start_plan && !answered && !moveKind && !this.goal.brief &&
           this.folderIndex.goal && !this.layoutFolder() && !this.goal.paint_only_here &&
@@ -4777,30 +4823,13 @@ export class StudioRuntime extends PaintingRuntime {
         this.goal.status = this.goal.brief ? 'paused' : 'draft';
         // A Plan-mode revision in a folder chat may add or remove stages (review 2026-10-24), as in Agent's planning turn.
         if (phase === 'plan' && this.study?.folder) await this.reviseFolderStages(text);
-        const turn = async model => {
-          const canvas=this.canvasContext?.canvas;
-          const inspect = phase==='ask' && explicitInspection(text) && this.canvasSelection?.selected &&
-            this.canvasContext.state==='fresh' && !this.regionSelection && !this.goal.paint_only_here &&
-            canvas?.document_id && canvas.revision && canvas.painted_share!==0 &&
-            this.session.model?.input?.includes('image');
-          this.inspection=inspect ? new CanvasInspection(canvas,this.viewSide()) : undefined;
-          this.selectTools(phase); this.publish();
-          await this.routeDirection(text);
-          if(this.cancelRequested)return;
-          await super.runPrompt(this.context(phase) + (phase === 'ask' ? TEACHER_INSTRUCTIONS + '\n' : '') + (this.inspection ? inspectionInstructions+'\n' : '') + 'User message:\n' + modelText, model?.input?.includes('image') === false ? [] : images);
-        };
+        const turn = model => this.discussionTurn(phase,text,modelText,images,model);
         // A Plan-phase turn runs on the Planner model (plan-from-request goal 4); Ask stays on the painter.
         if (phase === 'plan') { try { await this.withPlanner(turn); } finally { this.selectTools(phase); } }
         else {
           try { await turn(); }
           finally {
-            if (this.inspection) {
-              const report=this.inspection.report();
-              this.inspection=undefined;
-              this.diagnostics?.record({type:'canvas_inspection',...report});
-              this.emit({type:'action',seconds:0,message:'Canvas inspection assessed '+report.assessed+' of '+report.total+' views.'+
-                (report.pending ? ' Partial review ('+report.reason+'). Next area '+report.next.join(', ')+'.' : '')});
-            }
+            this.reportInspection();
           }
         }
         if(this.cancelRequested)return;
@@ -5554,8 +5583,20 @@ export class StudioRuntime extends PaintingRuntime {
       // Refine after the whole-picture Finish (refine-goal.ts): the whole picture runs refine_to_goal, a part is asked for and refined fine.
       const refineNote = guidesOnly || command.move_kind || folderMove ? '' : refineToGoalNote({text:said, area:!!this.goal.paint_only_here,
         finished:this.wholeFinished(), reading:this.messageReading?.text === said ? this.messageReading.reading : null});
+      let inspectionNote='';
+      if (!approval && !guidesOnly && !reading?.part && !move.canvas_reference && !move.repaint && !move.element &&
+          !this.goal.paint_only_here && !this.regionSelection && !refineNote.startsWith('REFINE A PART') &&
+          !skipInspection(move.request)) {
+        const final=!move.step_key || move.step===this.goal.brief?.steps?.length-1;
+        this.agentInspection={final,reminded:false};
+        this.selectTools('agent');
+        const first=canvas.painted_share!==0 && (explicitInspection(move.request) ||
+          refineNote.startsWith('REFINE TO THE GOAL') || /^\s*\/?(?:refine|polish|finish)(?:\s+(?:the )?(?:whole |entire )?(?:painting|canvas|picture))?\s*(?:[.!?]|$)/i.test(move.request));
+        if (first || final) inspectionNote='\n'+(first ? 'Before making changes, inspect the painting. ' :
+          'Before declaring the entire request complete, inspect the final painting. ')+agentInspectionInstructions+'\n';
+      }
       if (approval) await commitPreview(this,approval);
-      else await super.runPrompt(this.context('agent') + agentMoveInstructions(this.executionSettings?.move_size, {referenceFirst:state, guidesOnly}) + referenceFirst + underpaintingNote + skillNote + folderMove + continueNote + routesNote + detailNote + (move.repaint ? repaintNote : partNote) + (refineNote ? '\n' + refineNote + '\n' : '') + (move.ask_next ? askWhenDoneNote(move.ask_next.reason, this.layerNeed.area, move.ask_next.elements) : '') + this.canvasReferenceNote() + '\nArtist:\n' + text, images);
+      else await super.runPrompt(this.context('agent') + inspectionNote + agentMoveInstructions(this.executionSettings?.move_size, {referenceFirst:state, guidesOnly}) + referenceFirst + underpaintingNote + skillNote + folderMove + continueNote + routesNote + detailNote + (move.repaint ? repaintNote : partNote) + (refineNote ? '\n' + refineNote + '\n' : '') + (move.ask_next ? askWhenDoneNote(move.ask_next.reason, this.layerNeed.area, move.ask_next.elements) : '') + this.canvasReferenceNote() + '\nArtist:\n' + text, images);
       if (move.stage_history && move.actions && !this.faulted)
         move.stage_history.after_path = await this.stageSnapshot(await this.observeJudged());
       if (before && move.actions) {
@@ -5563,6 +5604,12 @@ export class StudioRuntime extends PaintingRuntime {
         move.completion = await this.checkPaintingCompletion(move,before,step ? step.title+' — '+step.done_when : undefined,capture);
       }
     } finally {
+      if (this.agentInspection) {
+        if (this.inspection && !this.inspection.matches(this.lastObservation))
+          this.inspection.invalidate();
+        this.reportInspection();
+        this.agentInspection=undefined;
+      }
       if (capture?.retain) await super.callNative('discard_multiscale',{token:capture.token}).catch(()=>{});
       this.goal.used_ms += Date.now() - this.goalStartedAt; this.goalStartedAt = undefined;
       const guidesOnly = !move.actions && move.guides > 0;

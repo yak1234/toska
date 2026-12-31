@@ -1973,7 +1973,8 @@ test('Keep after a move that finished the whole request ends it instead of askin
   if(!req.tools.some(t=>t.function.name==='paint_batch')) return {content:'Hello.'};
   painterCalls++;
   if(painterCalls===1) return call('paint_batch',{summary:'Fields',actions:[{tool:'paint_pass',arguments:{...pass,name:'Fields'}}]});
-  if(painterCalls===2) return call('finish_move',{summary:'Rothko: yellow over red-orange on an orange ground',request_done:true});
+  if(painterCalls===3) assert.match(JSON.stringify(req.messages.at(-1)),/Before finishing/);
+  if(painterCalls===2 || painterCalls===3) return call('finish_move',{summary:'Rothko: yellow over red-orange on an orange ground',request_done:true});
   return call('paint_batch',{summary:'Polish',actions:[{tool:'paint_pass',arguments:{...pass,name:'Polish'}}]});
  },async(operation,params,_study,id)=>{
   if(!['paint_pass','review_pass'].includes(operation))return undefined;
@@ -1987,7 +1988,7 @@ test('Keep after a move that finished the whole request ends it instead of askin
   assert.equal(move.request_done,true);
   assert.ok(h.events.some(e=>e.type==='action' && e.message==='Move 1 finished: Rothko: yellow over red-orange on an orange ground. That completes your request.'));
   await h.runtime.moveAction({action:'keep',move:1});
-  assert.equal(painterCalls,2,'no further move was asked for');
+  assert.equal(painterCalls,3,'one inspection reminder and no further move after Keep');
   assert.equal(h.runtime.goal.moves.length,1); assert.equal(h.runtime.goal.moves[0].status,'kept');
   assert.equal(h.runtime.goal.status,'complete','the panel shows Finished');
   assert.ok(h.events.some(e=>e.type==='status' && /finished your request/.test(e.message ?? '')));
@@ -2289,7 +2290,8 @@ test('a continue move that finds the request painted may finish it with request_
   turn++;
   if(turn===1) return call('paint_batch',{summary:'Bridge edges',actions:[{tool:'paint_pass',arguments:pass}]});
   if(turn===2) return {content:'I sharpened the bridge.'};                     // move 1 ends without finish_move
-  return turn===3 ? call('finish_move',{summary:'Bridge refined',request_done:true}) : {content:'Done.'};
+  if(turn===4) assert.match(JSON.stringify(req.messages.at(-1)),/Before finishing/);
+  return turn===3 || turn===4 ? call('finish_move',{summary:'Bridge refined',request_done:true}) : {content:'Done.'};
  },async(operation,params,_study,id)=>{
   if(operation!=='paint_pass')return undefined;
   const dir=h.runtime.study.directory; await writeFile(join(dir,'view.png'),png);
@@ -6243,5 +6245,58 @@ test('Ask inspects the painting by default and removes the tool for ordinary dis
     assert.ok(!h.calls.some(c=>['begin','paint_pass','undo','select','save'].includes(c.operation)));
     await h.runtime.prompt('Discuss the mood.');
     assert.ok(!h.requests.at(-1).tools.some(t=>t.function.name==='inspect_canvas'));
+  } finally {await h.close();}
+});
+
+test('Agent inspection alone uses read-only tools and stays in Agent',async()=>{
+  const h=await harness((req,n)=>n===1 ? call('inspect_canvas',{}) :
+    n===2 ? call('inspect_canvas',{batch:'view-1',assessment:'The varied edges look intentional.'}) : {content:'Reviewed.'},
+    async(op,params)=>{
+      if(op!=='peek') return;
+      const path=join(params.output_dir,'tiny.png');
+      await writeFile(path,png);
+      return {status:'ok',document_id:'doc',width:1,height:1,revision:'r',image_width:1,image_height:1,
+        image_path:path,content_id:'tiny',layers:[],painted_share:1,region:params.region};
+    });
+  try {
+    await h.start('agent','Inspect the painting.');
+    assert.equal(h.runtime.mode,'agent');
+    assert.ok(h.requests[0].tools.some(t=>t.function.name==='inspect_canvas'));
+    assert.ok(h.requests.every(r=>!r.tools.some(t=>t.function.name==='paint_pass')));
+    assert.ok(h.events.some(e=>e.type==='action' && e.message.includes('assessed 1 of 1')));
+    assert.ok(!h.calls.some(c=>c.operation==='begin'));
+  } finally {await h.close();}
+});
+
+for (const reduced of [true,false]) test('Agent defers completion once and preserves the painted move, reduced view '+reduced,async()=>{
+  const finish=()=>call('finish_move',{summary:'Painted the figures',request_done:true});
+  const h=await harness((req,n)=>{
+    if(n===1) return call('paint_pass',pass);
+    if(n===2) return finish();
+    if(n===3) return call('inspect_canvas',{});
+    if(n===4) return call('inspect_canvas',{batch:'view-1',assessment:'Different figures, both resolved.'});
+    return finish();
+  },async(op,params)=>{
+    if(op!=='peek') return;
+    const path=join(params.output_dir,'tiny.png');
+    await writeFile(path,reduced ? png : sizedPng(768,1024));
+    return {status:'ok',document_id:'doc',width:768,height:1024,revision:'revision-0',image_width:1,image_height:1,
+      image_path:path,content_id:'tiny',layers:[],painted_share:1,region:params.region};
+  });
+  try {
+    await h.start('agent','Paint the entire composition with two figures.');
+    assert.ok(h.requests[0].tools.some(t=>t.function.name==='inspect_canvas'));
+    assert.match(JSON.stringify(h.requests[2]?.messages.at(-1) ?? {}),/Before finishing/);
+    assert.ok(h.events.some(e=>e.type==='action' && e.message.includes(reduced ? 'Partial review' : 'assessed 1 of 1')));
+    assert.equal(h.runtime.goal.moves.at(-1).request_done,true);
+    assert.equal(h.calls.filter(c=>c.operation==='paint_pass').length,1);
+  } finally {await h.close();}
+});
+
+test('Agent respects a request to skip inspection',async()=>{
+  const h=await harness(()=>({content:'OK'}));
+  try {
+    await h.start('agent','Paint the entire composition without inspection.');
+    assert.ok(h.requests.every(r=>!r.tools.some(t=>t.function.name==='inspect_canvas')));
   } finally {await h.close();}
 });

@@ -15,7 +15,9 @@ The plugin and the companion find each other as siblings, so keep them side by s
 
 ## Inspecting a painting
 
-Attach the current canvas in **Ask** and say “Inspect the painting” or “Inspect every pixel.” With a vision model, Toska uses native inspection by default for these requests. No setting change is needed. Ordinary questions, selected-area requests and Agent painting keep their existing behavior.
+Attach the current canvas in **Ask** and say “Inspect the painting” or “Inspect every pixel.” With a vision model, Toska uses native inspection by default for these requests. No setting change is needed. Ordinary questions and selected-area requests keep their existing behavior.
+
+In **Agent**, “Inspect the painting” also runs a read-only review. For whole-picture painting moves, Agent can inspect details by default. It requests a review before global refinement and reminds the painter once before final completion if coverage is missing and turns remain. Painting can continue after review. Intentional differences should be preserved. Say “skip inspection” to opt out for a move.
 
 The painter gets an overview and overlapping close-ups at actual canvas resolution. Large canvases can take multiple turns and use more image tokens. The report counts assessed views. If the canvas changes or the review stops early, check the coverage message before relying on the result.
 

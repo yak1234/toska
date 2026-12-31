@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Read-only inspection in Ask. Each turn owns its iterator and retains no image bytes.
+// Read-only inspection in Ask and Agent. Each turn owns its iterator and retains no image bytes.
 import { Type } from 'typebox';
 import { VIEW_SIDE_TODAY } from './view-size.ts';
 
@@ -7,8 +7,23 @@ export const inspectionInstructions = [
   'Use inspect_canvas for this whole-picture review. Start with {}.',
   'For each batch return its batch ID and your assessment through inspect_canvas until it reports completion or a gap.',
   'Compare related forms at actual size and revisit the overview. Account for perspective, lighting, intentional softness and creative choices.',
-  'Give locations in document pixels. Describe visible evidence, uncertainty and remaining gaps. Never paint.'
+  'Give locations in document pixels. Describe visible evidence, uncertainty and remaining gaps. Do not paint during inspection.'
 ].join(' ');
+
+export const agentInspectionInstructions =
+  'Compare related forms at actual size. Look for missing detail, preserve deliberate differences and ignore reference artifacts. ' +
+  'Use inspect_canvas with {} and acknowledge each batch with its ID and observations. Report gaps. Resume only the work the artist requested.';
+
+export function inspectionOnly(text:string) {
+  return explicitInspection(text) && (
+    /\b(?:do not|don['’]t|never) (?:paint|edit|change|modify)\b/i.test(text) ||
+    !/\b(?:paint|repaint|edit|change|fix|add|apply|improve|correct|refine|polish|finish|remove|replace|adjust|complete|draw|redo|touch up)\b/i.test(text)
+  );
+}
+
+export function skipInspection(text:string) {
+  return /\b(?:skip|avoid|without|no|never|do not|don['’]t)\s+(?:(?:the|a|any|native|full|canvas|final)\s+)*(?:inspect(?:ion|ing)?|review(?:ing)?|check(?:ing)?|scan(?:ning)?|sweep)\b/i.test(text);
+}
 
 export function explicitInspection(text: string) {
   const request = /\b(?:inspect|review|check|scan|examine)\s+(?:every pixel|(?:(?:my|this|the|our)\s+)?(?:(?:whole|entire|full|current|attached)\s+)?(?:painting|canvas|artwork|picture|image))\b|\bfull native sweep\b/i;
@@ -77,6 +92,16 @@ export class CanvasInspection {
     this.plan=inspectionPlan(width,height,side);
   }
 
+  matches(canvas:Snapshot) {
+    const {document_id,revision,width,height}=this.snapshot;
+    return canvas?.document_id===document_id && canvas.revision===revision && canvas.width===width && canvas.height===height;
+  }
+
+  invalidate() {
+    this.assessed=0;
+    this.reason='document changed';
+  }
+
   report() {
     const pending=this.plan.total-this.assessed;
     return {assessed:this.assessed,total:this.plan.total,pending,
@@ -100,14 +125,12 @@ export class CanvasInspection {
       return reply('Assess batch '+batch()+' first. Include its ID and visual observations.');
     this.busy=true;
     try {
-      const {document_id,revision,width,height}=this.snapshot;
-      const matches=(p:Snapshot)=>p?.document_id===document_id && p.revision===revision && p.width===width && p.height===height;
       if (signal?.aborted) return stop('cancelled');
       if (!host.current()) return stop('document changed');
       if (this.delivered) {
         // Acknowledgement comes on a later model turn, possibly after an edit.
         const check=await host.peek([0,0,1,1]);
-        if (!matches(check) || !host.current()) return stop('document changed');
+        if (!this.matches(check) || !host.current()) return stop('document changed');
         if (signal?.aborted) return stop('cancelled');
         this.assessed=this.delivered;
       }
@@ -117,7 +140,7 @@ export class CanvasInspection {
       for (let i=this.assessed;i<end;i++) {
         const v=this.plan.at(i);
         const p=await host.peek(v.overview ? undefined : v.crop);
-        if (!matches(p) || !host.current()) return stop('document changed');
+        if (!this.matches(p) || !host.current()) return stop('document changed');
         if (signal?.aborted) return stop('cancelled');
         if (p.guides_note || !p.image_path || (v.overview ? p.region!=null : JSON.stringify(p.region)!==JSON.stringify(v.crop)))
           return stop('projection unavailable');
