@@ -6223,3 +6223,25 @@ test('durable painting recovery rechecks the inspected revision and never repeat
   assert.equal(h.calls.filter(c=>c.operation==='paint_pass').length,0);
  }finally{await h.close();}
 });
+
+test('Ask inspects the painting by default and removes the tool for ordinary discussion',async()=>{
+  const h=await harness((req,n)=>{
+    if(n===1) return call('inspect_canvas',{});
+    if(n===2) return call('inspect_canvas',{batch:'view-1',assessment:'One small painted form.'});
+    return {content:'Finished.'};
+  },async(op,params)=>{
+    if(op!=='peek') return;
+    const path=join(params.output_dir,'tiny.png');
+    await writeFile(path,png);
+    return {status:'ok',document_id:'doc',width:1,height:1,revision:'r',image_width:1,image_height:1,
+      image_path:path,content_id:'tiny',layers:[],painted_share:1,region:params.region};
+  });
+  try {
+    await h.start('ask','Inspect the painting. Do not paint.');
+    assert.ok(h.requests[0].tools.some(t=>t.function.name==='inspect_canvas'));
+    assert.ok(h.events.some(e=>e.type==='action' && e.message.includes('assessed 1 of 1')));
+    assert.ok(!h.calls.some(c=>['begin','paint_pass','undo','select','save'].includes(c.operation)));
+    await h.runtime.prompt('Discuss the mood.');
+    assert.ok(!h.requests.at(-1).tools.some(t=>t.function.name==='inspect_canvas'));
+  } finally {await h.close();}
+});

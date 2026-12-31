@@ -1,5 +1,6 @@
 import {runDurableTurn,inspectDurableTurn,acknowledgeDurableTurn} from './durable-session.mjs';
 import { previewTurn, commitPreview } from './preview-pair.mjs';
+import { CanvasInspection, explicitInspection, inspectionSchema, inspectionInstructions } from './explicit-inspection.ts';
 import { MODES as modes, isPaintingMode } from './modes.mjs';
 import {LunaRouter, routingState, contextIdentity, routingAdvice} from './routing.mjs';
 import { DecisionService } from './decisions/service.ts';
@@ -2286,6 +2287,7 @@ export class StudioRuntime extends PaintingRuntime {
     this.applyPhaseReasoning(phase);
     const vision=(this.session?.model ?? this.models.getModel(this.study.provider,this.study.model))?.input.includes('image');
     const names = vision ? ['observe_canvas','sample_canvas_colors','view_reference','list_reference_paintings']:[];
+    if (vision && phase==='ask' && this.inspection) names.push('inspect_canvas');
     // The planner looks up the painting tools it plans with (plan-from-request goal 3): painting_tool_help's catalogue.
     if (phase === 'plan') names.push('ask_question','propose_plan','revise_requirement','painting_tool_help');
     if ((phase === 'plan' || phase === 'agent') && this.study?.creative_direction) names.push('propose_direction');
@@ -2914,6 +2916,28 @@ export class StudioRuntime extends PaintingRuntime {
   }
   buildTools() {
     const tools = paintingTools(this);
+    tools.push({name:'inspect_canvas',label:'Inspect canvas',description:inspectionInstructions,
+      parameters:inspectionSchema,executionMode:'sequential',execute:async (_id,args,signal)=>{
+        const inspection=this.inspection, study=this.study;
+        if (!inspection || this.executionPhase!=='ask' || !Value.Check(inspectionSchema,args))
+          throw new Error('Request a whole-canvas inspection in Ask first.');
+        const canvas=this.canvasContext.canvas;
+        return inspection.next({
+          current:()=>this.inspection===inspection && study===this.study && !this.cancelRequested &&
+            this.canvasSelection.selected && !this.regionSelection && this.canvasContext.state==='fresh' &&
+            this.canvasContext.canvas?.document_id===canvas?.document_id,
+          peek:region=>this.bridge.call('peek',{output_dir:study.directory,document_id:canvas.document_id,
+            guides:false,refresh:true,...(region ? {region} : {})},study.id),
+          load:async (path,side)=>{
+            const {info,content}=await imageContent(study.directory,path);
+            if (Math.max(info.width,info.height)<=side) return {image:content,...info};
+            const sha256=createHash('sha256').update(Buffer.from(content.data,'base64')).digest('hex');
+            const scaled=await this.bridge.call('model_image',{image_base64:content.data,sha256,max_side:side},study.id);
+            const {width,height,mimeType}=imageInfo(Buffer.from(scaled.image_base64,'base64'));
+            return {image:{type:'image',data:scaled.image_base64,mimeType},width,height};
+          }
+        },args,signal);
+      }});
     // Reference first: each transfer job's moves, so an Undo of its move makes the chat's colour pass not done (reference-first.ts).
     // The job id is the reference tools' own (reference-tool.mjs: the call id's sha256, or continue's job_id), recorded before it paints.
     // Edges and surface jobs too: an undone one is no painted job for the stretch limit.
@@ -4754,13 +4778,31 @@ export class StudioRuntime extends PaintingRuntime {
         // A Plan-mode revision in a folder chat may add or remove stages (review 2026-10-24), as in Agent's planning turn.
         if (phase === 'plan' && this.study?.folder) await this.reviseFolderStages(text);
         const turn = async model => {
+          const canvas=this.canvasContext?.canvas;
+          const inspect = phase==='ask' && explicitInspection(text) && this.canvasSelection?.selected &&
+            this.canvasContext.state==='fresh' && !this.regionSelection && !this.goal.paint_only_here &&
+            canvas?.document_id && canvas.revision && canvas.painted_share!==0 &&
+            this.session.model?.input?.includes('image');
+          this.inspection=inspect ? new CanvasInspection(canvas,this.viewSide()) : undefined;
           this.selectTools(phase); this.publish();
           await this.routeDirection(text);
           if(this.cancelRequested)return;
-          await super.runPrompt(this.context(phase) + (phase === 'ask' ? TEACHER_INSTRUCTIONS + '\n' : '') + 'User message:\n' + modelText, model?.input?.includes('image') === false ? [] : images);
+          await super.runPrompt(this.context(phase) + (phase === 'ask' ? TEACHER_INSTRUCTIONS + '\n' : '') + (this.inspection ? inspectionInstructions+'\n' : '') + 'User message:\n' + modelText, model?.input?.includes('image') === false ? [] : images);
         };
         // A Plan-phase turn runs on the Planner model (plan-from-request goal 4); Ask stays on the painter.
-        if (phase === 'plan') { try { await this.withPlanner(turn); } finally { this.selectTools(phase); } } else await turn();
+        if (phase === 'plan') { try { await this.withPlanner(turn); } finally { this.selectTools(phase); } }
+        else {
+          try { await turn(); }
+          finally {
+            if (this.inspection) {
+              const report=this.inspection.report();
+              this.inspection=undefined;
+              this.diagnostics?.record({type:'canvas_inspection',...report});
+              this.emit({type:'action',seconds:0,message:'Canvas inspection assessed '+report.assessed+' of '+report.total+' views.'+
+                (report.pending ? ' Partial review ('+report.reason+'). Next area '+report.next.join(', ')+'.' : '')});
+            }
+          }
+        }
         if(this.cancelRequested)return;
       }
       // Autopilot works toward the brief like a goal: after every reply it keeps painting unless

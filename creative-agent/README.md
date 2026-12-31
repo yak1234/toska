@@ -13,6 +13,12 @@ agents.
 
 The plugin and the companion find each other as siblings, so keep them side by side.
 
+## Inspecting a painting
+
+Attach the current canvas in **Ask** and say “Inspect the painting” or “Inspect every pixel.” With a vision model, Toska uses native inspection by default for these requests. No setting change is needed. Ordinary questions, selected-area requests and Agent painting keep their existing behavior.
+
+The painter gets an overview and overlapping close-ups at actual canvas resolution. Large canvases can take multiple turns and use more image tokens. The report counts assessed views. If the canvas changes or the review stops early, check the coverage message before relying on the result.
+
 ## Tests
 
 `agent/ci.sh` at the root of the repository runs everything. To run one part:
