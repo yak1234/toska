@@ -34,7 +34,8 @@ export const LIKE_PIXELS = 512 * 512;
 /** How dark the painting is outside the area (its share of its own colour). */
 export const DIM = 0.4;
 /** The name a part is looked for by after its first outline was turned away. */
-export const TIGHTER = (part: string) => `${part.trim().replace(/[.?!]+$/, '')} itself, without what is around it`;
+export const TIGHTER_WORDS = ' itself, without what is around it';
+export const TIGHTER = (part: string) => part.trim().replace(/[.?!]+$/, '') + TIGHTER_WORDS;
 
 /** An area in canvas pixels: its box and, over the box, 255 inside. */
 export type AreaShape = { bounds: number[]; data: Uint8Array };

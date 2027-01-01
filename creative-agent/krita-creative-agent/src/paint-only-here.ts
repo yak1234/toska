@@ -188,6 +188,9 @@ export type SelectionHost = {
   yieldTurn(): void;
   /** The artist's latest message, for a negated part ("don't paint the sky"). */
   latestRequest?(): string;
+  /** Auto-approve is on (Settings): an Agent move never stops to ask where a part is; `propose` then gives only an outline
+   * the decision model passed. */
+  unattended?(): boolean;
   /** The shapes model's outline of `part` on the painting, only when it needs no question to the artist; null otherwise. */
   propose?(part: string): Promise<Proposal | null>;
   /** Autopilot: the found outline becomes the chat's area (and is protected on the painting at once). */
@@ -206,25 +209,27 @@ export async function askForArea(host: SelectionHost, given: string, { request }
   let proposal: Proposal | null = null;
   let searched = false;                                                                     // the shapes model ran and found nothing
   try { proposal = (await host.propose?.(part)) ?? null; searched = !!host.propose && !proposal; } catch { proposal = null; }    // no outline: the plain card
-  if (host.mode !== 'agent') {
+  const unattended = host.mode === 'agent' && !!host.unattended?.(), who = unattended ? 'Auto-approve' : 'Autopilot';
+  if (host.mode !== 'agent' || unattended) {
     let failed = '';
     if (proposal && host.adopt) {
       try {
         const area = await host.adopt(proposal, part), percent = Math.max(1, Math.round(area.share * 100));
-        const message = `Autopilot found ${part} with the shapes model (${percent}% of the canvas) and paints only inside it until this step ends. Clear it in the panel to paint everywhere.`;
+        const message = `${unattended ? 'Auto-approve: found' : 'Autopilot found'} ${part} with the shapes model (${percent}% of the canvas) and paints only inside it until this ${unattended ? 'move' : 'step'} ends. Clear it in the panel to paint everywhere.`;
         host.emit({ type: 'action', seconds: 0, message });
         return { asked: false, adopted: area, reply: `${chipLine(area)}. The shapes model found ${part}: paint it inside this area (Krita keeps every write there) and say so in your reply.` };
       } catch (error) { failed = ` (${(error as Error).message})`; }      // the area could not be protected: none at all
     }
-    host.emit({ type: 'action', seconds: 0, message: `Autopilot does not stop to ask for a selection: painting ${part} without an area${failed}.` });
-    return { asked: false, reply: `Autopilot does not stop for this: paint ${part} without an area, keep to it carefully, and say in your reply that no area was selected.` };
+    host.emit({ type: 'action', seconds: 0, message: `${who} does not stop to ask for a selection: painting ${part} without an area${failed}.` });
+    return { asked: false, reply: `${who} does not stop for this: paint ${part} without an area, keep to it carefully, and say in your reply that no area was selected.` };
   }
   const question = proposal
     ? `Is this ${part}? It is selected on your painting now. Adjust it with Freehand (Shift adds, Alt subtracts) if needed, then press Use this.`
     : `Select ${part}: Find it for me outlines it with the shapes model, or draw around it with the Freehand Selection tool (the Magnetic one snaps to edges), then press Use my selection.`;
   // Auto-approve's answer (auto-approve.ts): Use this for a found outline; Paint everywhere when the shapes model already found
   // nothing (asking it again finds nothing again: the artist, 2026-10-25, hands-free like the demo); else Find it for me.
-  // A found outline has no recommended answer, so Auto-approve leaves it to the artist: the shapes model outlined a spot at
+  // A found outline has no recommended answer. With Auto-approve on this card is not shown (above: only an outline the
+  // decision model passed is used, else none); never answer it unchecked: the shapes model outlined a spot at
   // the dock's edge for "middle soldier", it was accepted in five seconds, and the repair went there (Istanbul, 2026-11-10).
   const recommended = proposal ? undefined : searched ? 'Paint everywhere' : SELECT_OPTIONS[0];
   goal.question = { id: randomUUID(), question, options: [...(proposal ? PROPOSAL_OPTIONS : SELECT_OPTIONS)], ...(recommended ? { recommended } : {}), asked_in: 'agent',
@@ -246,7 +251,7 @@ export function selectionTools(host: SelectionHost): ToolDefinition<any, unknown
     description: 'Before work on one part of the painting ("paint the sky", "only the hair", "fix the car") when no Paint only here area '
       + 'is set: ask the artist for its area instead of guessing where it is (never a colour selection or a magic wand for it). The panel '
       + 'shows the question, with the shapes model\u2019s outline of the part already selected when it can find it ("Is this the sky?"), '
-      + 'or Find it for me and Select with Freehand; stop after this call and wait. In Autopilot it does not stop: the found outline '
+      + 'or Find it for me and Select with Freehand; stop after this call and wait. In Autopilot, and with Auto-approve on, it does not stop: the found outline '
       + 'becomes the area, or you paint without one; say which. Not for the whole picture, nor for a part the artist said to leave '
       + 'alone ("don\u2019t paint the sky").',
     execute: async (_id: string, args: Static<typeof selectSchema>): Promise<Result> => {

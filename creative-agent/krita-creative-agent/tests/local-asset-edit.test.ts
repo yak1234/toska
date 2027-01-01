@@ -59,7 +59,7 @@ function fakeHost(options: FakeOptions = {}): LocalAssetEditHost & Log {
       return { referenceId: `edit-${made}`, path: `/chat/edits/edit-${made}.png`, size: options.editSize?.(request.crop) ?? [request.crop[2], request.crop[3]], image };
     },
     saveMask: async (plane, bounds, mode) => { note('saveMask', plane, bounds, mode); return `/chat/edits/mask-${log.calls.length}.png`; },
-    checkBorderDrift: async () => { note('checkBorderDrift'); if (options.drift === 'throw') throw new Error('luna down'); return options.drift ?? null; },
+    checkBorderDrift: async check => { note('checkBorderDrift', check); if (options.drift === 'throw') throw new Error('luna down'); return options.drift ?? null; },
     sharpenCrop: async edit => {
       note('sharpenCrop', edit);
       if (options.sharpen === 'throw') throw new Error('sharpen failed');
@@ -381,4 +381,38 @@ test('Stage 1: the Finder\'s box beats a pinned area; the pinned area is propose
   }
   const registered = fakeHost({ proposed: PINNED, box: BOX, element: {} });
   assert.deepEqual((await startLocalAssetEdit(registered, REQUEST)).roughBox, [100, 500, 300, 200]);
+});
+
+// ----- a figure larger than its box (live 2026-12-31, The Briefcase) -----------------------------------------------------
+
+/** The change from 20 px inside the box's top to 12 px under its bottom (the crop is [360, 260, 280, 180], the box [40, 40, 200, 100] in it). */
+const TALL = (_crop: Rect, canvasCrop: Rgba) => paint(canvasCrop, [100, 60, 60, 92]);
+
+test('a figure past the box is painted whole, and the drift check looks outside the grown area', async () => {
+  const h = fakeHost({ edit: TALL });
+  const state = await preview(h);
+  const [, y, , hgt] = state.maskBounds!;
+  assert.ok(y + hgt >= 412, `the mask reaches the figure's end: ${state.maskBounds}`);
+  assert.equal(state.driftWarning, null);
+  const { box } = h.args.checkBorderDrift![0] as { box: Rect };
+  assert.ok(box[1] + box[3] >= 152, `the figure itself is not checked as drift: ${box}`);
+  const back = await setMaskMode(h, await setMaskMode(h, state, 'whole_box'), 'auto_diff');
+  assert.deepEqual(back.maskBounds, state.maskBounds);
+});
+
+test('a selection is never grown: the preview warns that the figure is cut off there', async () => {
+  const h = fakeHost({ edit: TALL, selection: BOX });
+  const state = await startLocalAssetEdit(h, REQUEST);
+  const [, y, , hgt] = state.maskBounds!;
+  assert.ok(y + hgt <= 400, `${state.maskBounds}`);
+  assert.match(state.driftWarning ?? '', /cut off/);
+});
+
+test('the painted element is named after its subject, not after the place it stands', async () => {
+  const h = fakeHost();
+  const start = await startLocalAssetEdit(h, { ...REQUEST, part: 'gold pier left of the elevator', subject: 'Hallway man' });
+  await executeHybridCrispPaint(h, await generatePreview(h, start, { roughBox: BOX }), { maskMode: 'auto_diff' });
+  const element = h.args.registerPaintedElement![0] as { name: string };
+  assert.equal(element.name, 'Hallway man');
+  assert.match(String(h.args.beginMove![0]), /^Hallway man/);
 });

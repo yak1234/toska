@@ -293,6 +293,23 @@ test('Find it already found nothing: auto-approve recommends Paint everywhere; F
   assert.equal(offline.question.recommended, 'Find it for me');
 });
 
+test('Auto-approve on: Agent never stops to ask where a part is; a checked outline is used, without one it paints on (the artist, 2026-12-31)', async () => {
+  const said = [], goal = { status: 'active' }, proposal = { mask_path: '/chat/.shapes/found-0123456789abcdef01234567.png', bounds: [0, 0, 40, 12], canvas: [40, 30], share: 0.4 };
+  const host = { mode: 'agent', unattended: () => true, goal, emit: e => said.push(e), persist: async () => {}, publish() {}, yieldTurn() { host.yielded = true; },
+    propose: async () => proposal, adopt: async (found, part) => (goal.paint_only_here = { name: part, bounds: found.bounds, share: 0.4 }) };
+  const used = await askForArea(host, 'the sky');
+  assert.equal(used.asked, false); assert.ok(used.adopted); assert.equal(goal.question, undefined); assert.ok(!host.yielded);
+  assert.match(said.at(-1).message, /^Auto-approve: found the sky/);
+  for (const propose of [async () => null, async () => { throw new Error('offline'); }]) {
+    const bare = { ...host, goal: { status: 'active' }, propose };
+    const without = await askForArea(bare, 'the sky');
+    assert.equal(without.asked, false); assert.equal(bare.goal.question, undefined); assert.ok(!host.yielded);
+    assert.match(without.reply, /without an area/); assert.doesNotMatch(without.reply, /Autopilot/);
+  }
+  const off = { ...host, goal: { status: 'active' }, unattended: () => false };
+  assert.equal((await askForArea(off, 'the sky')).asked, true, 'Auto-approve off: the card, as before');
+});
+
 test('Autopilot uses the found outline as the area by itself and says so; without one it paints without an area', async () => {
   const said = [], goal = { status: 'active' }, adopted = [];
   const proposal = { mask_path: '/chat/.shapes/found-0123456789abcdef01234567.png', bounds: [0, 0, 40, 12], canvas: [40, 30], share: 0.4 };

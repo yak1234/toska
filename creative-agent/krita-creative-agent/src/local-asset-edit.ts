@@ -41,16 +41,21 @@ export const SHARPEN_ABOVE = 2;
 /** A mask over this share of the canvas runs the local Finish at 'normal' ('fine' is refused there). */
 export const WIDE_FINISH_SHARE = 0.35;
 
-export type LocalAssetEditRequest = { part: string; instruction: string; assetIds: string[]; entry: 'chat' | 'folder' | 'command'; existingSelection?: Rect | null };
+/** `part`: where it goes. `subject`: what is painted there (the element's name), when the two differ. */
+export type LocalAssetEditRequest = { part: string; subject?: string; instruction: string; assetIds: string[]; entry: 'chat' | 'folder' | 'command'; existingSelection?: Rect | null };
 export type LocalAssetEditState = { id: string; stage: 'allowance' | 'region' | 'preview'; request: LocalAssetEditRequest; roughBox: Rect | null; crop: Rect | null;
   editImagePath?: string; editSize?: [number, number]; maskMode: MaskMode; maskPath?: string; maskBounds?: Rect; maskShare?: number; driftWarning?: string | null;
   /** The image model's picture as the chat keeps it (a reference the passes read). */
-  editReferenceId?: string; mark?: Mark | null };
+  editReferenceId?: string; mark?: Mark | null;
+  /** The box is the artist's own selection: a change is never followed past it. */
+  strictBox?: boolean;
+  /** The new picture's subject runs past the area and ends at its edge. */
+  cutOff?: boolean };
 /** The image model's picture of the crop, kept by the host as a chat reference. `size`: its own pixels. */
 export type EditedCrop = { referenceId: string; path: string; size: [number, number] };
 export type MaskFile = { path: string; bounds: Rect };
 export type PassResult = { groupId?: string | null; layerIds?: string[] };
-export type EditRequest = { crop: Rect; canvasCrop: Rgba; assetIds: string[]; part: string; instruction: string; prompt: string; from: EditedCrop | null };
+export type EditRequest = { crop: Rect; canvasCrop: Rgba; assetIds: string[]; part: string; subject?: string; instruction: string; prompt: string; from: EditedCrop | null };
 export type PaintRun = { name: string; edit: EditedCrop; crop: Rect };
 export type HybridCrispResult = { moveName: string; groupId: string | null; layerIds: string[]; sharpened: boolean; finishDetail: 'fine' | 'normal'; accentCount: number; split?: unknown };
 
@@ -118,6 +123,9 @@ export function localCrop([x, y, w, h]: Rect, [cw, ch]: [number, number]): Rect 
   return [left, top, right - left, bottom - top];
 }
 
+/** Told with a preview whose subject runs past an area that may not grow. */
+export const CUT_WARNING = 'part of the new picture reaches outside the area and will be cut off: make the area larger, then generate again';
+
 const labels = (host: LocalAssetEditHost, ids: string[]) => ids.map(id => host.assetLabel?.(id) ?? id);
 /** The image model's prompt: the canvas crop first, then each asset by name. */
 export function assetEditPrompt(part: string, instruction: string, assets: string[]): string {
@@ -130,6 +138,11 @@ export function assetEditPrompt(part: string, instruction: string, assets: strin
 const boxIn = ([x, y, w, h]: Rect, crop: Rect, picture: { width: number; height: number }): Rect => {
   const sx = picture.width / crop[2], sy = picture.height / crop[3];
   return [Math.round((x - crop[0]) * sx), Math.round((y - crop[1]) * sy), Math.round(w * sx), Math.round(h * sy)];
+};
+const union = (a: Rect, b: Rect | undefined): Rect => {
+  if (!b) return a;
+  const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
+  return [x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y];
 };
 const markIn = (mark: Mark, crop: Rect, [cw, ch]: [number, number]): Mark => mark.map(([x, y]) => [(x * cw - crop[0]) / crop[2], (y * ch - crop[1]) / crop[3]]);
 
@@ -156,7 +169,7 @@ export async function continueAfterAllowance(host: LocalAssetEditHost, state: Lo
 async function region(host: LocalAssetEditHost, state: LocalAssetEditState, signal?: AbortSignal): Promise<LocalAssetEditState> {
   const { part, existingSelection } = state.request;
   const selected = existingSelection ?? await host.activeSelection().catch(() => null);
-  if (selected) return generatePreview(host, state, { roughBox: selected }, signal);
+  if (selected) return generatePreview(host, { ...state, strictBox: true }, { roughBox: selected }, signal);
   signal?.throwIfAborted();
   let roughBox: Rect | null = null;
   if (part.trim()) {
@@ -185,16 +198,18 @@ export async function generatePreview(host: LocalAssetEditHost, state: LocalAsse
   host.emit({ type: 'status', phase: 'asset', message: `Making a local picture of ${request.part || 'the area'}…` });
   const before = await host.cropCanvas(crop, signal);
   const previous = opts.retryFromPreview ? pictures.get(state.id)?.edit ?? null : null;
-  const made = await host.editCropWithAi({ crop, canvasCrop: before, assetIds, part: request.part, instruction: request.instruction,
+  const made = await host.editCropWithAi({ crop, canvasCrop: before, assetIds, part: request.part, ...(request.subject ? { subject: request.subject } : {}), instruction: request.instruction,
     prompt: assetEditPrompt(request.part, request.instruction, labels(host, assetIds)), from: previous }, signal);
   const edit: EditedCrop = { referenceId: made.referenceId, path: made.path, size: made.size };
   const after = resized(made.image, before.width, before.height);
   remember(state.id, { before, after, edit });
-  const box = boxIn(roughBox, crop, before);
-  const driftWarning = await host.checkBorderDrift({ before, after, box, edit }, signal).catch(() => { signal?.throwIfAborted(); return null; });
   const masked = await remask(host, { ...state, request, roughBox, crop, editImagePath: edit.path, editSize: edit.size, editReferenceId: edit.referenceId,
-    driftWarning, mark: null }, state.maskMode, null);
-  const next: LocalAssetEditState = { ...masked, stage: 'preview' };
+    mark: null }, state.maskMode, null);
+  // A subject kept whole past the box is the change itself: only what lies outside the grown area is checked as drift.
+  const box = boxIn(union(roughBox, masked.maskBounds), crop, before);
+  const drift = await host.checkBorderDrift({ before, after, box, edit }, signal).catch(() => { signal?.throwIfAborted(); return null; });
+  const driftWarning = [masked.cutOff ? CUT_WARNING : null, drift].filter(Boolean).join('; ') || null;
+  const next: LocalAssetEditState = { ...masked, driftWarning, stage: 'preview' };
   await host.openViewerStage3(next);
   return next;
 }
@@ -204,13 +219,13 @@ async function remask(host: LocalAssetEditHost, state: LocalAssetEditState, mode
   const seen = pictures.get(state.id);
   if (!seen || !state.crop || !state.roughBox) throw new Error('This preview’s pictures are gone: generate the preview again.');
   const canvas = host.canvasSize(), local = buildLocalDiffMask(seen.before, seen.after, boxIn(state.roughBox, state.crop, seen.before), mode,
-    mark ? markIn(mark, state.crop, canvas) : null);
+    mark ? markIn(mark, state.crop, canvas) : null, !!state.strictBox);
   const placed = maskOnCanvas(local, state.crop, canvas);
   if (!placed) throw new Error('The marked area is too small: mark it again in the picture.');
   const used: MaskMode = mode === 'auto_diff' && !local.found ? 'whole_box' : mode;
   if (used !== mode) host.emit({ type: 'action', seconds: 0, message: 'No clear change was found inside the box, so the whole box is the area.' });
   const maskPath = await host.saveMask(placed.plane, placed.bounds, used);
-  return { ...state, maskMode: used, maskPath, maskBounds: placed.bounds, maskShare: placed.share, mark };
+  return { ...state, maskMode: used, maskPath, maskBounds: placed.bounds, maskShare: placed.share, cutOff: local.spill === 'cut', mark };
 }
 
 /** The viewer's mask toggle (Auto diff / Whole rough box) or mark, on a preview. */
@@ -228,7 +243,7 @@ export async function executeHybridCrispPaint(host: LocalAssetEditHost, state: L
   const ready = opts.maskMode !== state.maskMode || mark ? await remask(host, state, opts.maskMode, mark) : state;
   if (!ready.maskPath || !ready.maskBounds || ready.maskShare === undefined) throw new Error('This preview has no mask: generate the preview again.');
   const crop = state.crop, mask: MaskFile = { path: ready.maskPath, bounds: ready.maskBounds };
-  const { part, assetIds } = state.request, names = labels(host, assetIds);
+  const { part, assetIds } = state.request, subject = state.request.subject?.trim() || part.trim(), names = labels(host, assetIds);
   let edit: EditedCrop = { referenceId: state.editReferenceId, path: state.editImagePath, size: state.editSize }, sharpened = false;
   // AI work first: Krita lands an open move after 120 s without agent work in it.
   if (crop[2] / edit.size[0] > SHARPEN_ABOVE) {
@@ -242,7 +257,7 @@ export async function executeHybridCrispPaint(host: LocalAssetEditHost, state: L
   signal?.throwIfAborted();
   if (opts.asNewGoal) await host.updateGoalFromLocalCrop({ edit, crop, mask }, signal);
   signal?.throwIfAborted();
-  const moveName = ((part.trim() || 'Local edit') + (names.length ? ` from ${names.join(', ')}` : '')).slice(0, 76);
+  const moveName = ((subject || 'Local edit') + (names.length ? ` from ${names.join(', ')}` : '')).slice(0, 76);
   const finishDetail: 'fine' | 'normal' = ready.maskShare <= WIDE_FINISH_SHARE ? 'fine' : 'normal';
   const run: PaintRun = { name: moveName, edit, crop }, layerIds: string[] = [];
   let groupId: string | null = null, accentCount = 0, closing: unknown;
@@ -268,7 +283,7 @@ export async function executeHybridCrispPaint(host: LocalAssetEditHost, state: L
   }
   const split = (closing as { split?: unknown } | null)?.split;
   if (split) host.emit({ type: 'asset_edit_split', id: state.id, split, message: 'Krita split this edit into two undo steps (a pause over 120 s inside it).' });
-  await host.registerPaintedElement({ name: part.trim() || moveName, group_id: groupId, layer_ids: [...layerIds], bounds: mask.bounds, fitted_id: edit.referenceId,
+  await host.registerPaintedElement({ name: subject || moveName, group_id: groupId, layer_ids: [...layerIds], bounds: mask.bounds, fitted_id: edit.referenceId,
     source_ids: [...assetIds], asset_name: names.length ? names.join(', ') : null });
   return { moveName, groupId, layerIds, sharpened, finishDetail, accentCount, ...(split ? { split } : {}) };
 }

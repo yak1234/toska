@@ -27,7 +27,7 @@ test('an auto-answer record: a known card kind, its answer and the delay; anythi
   assert.deepEqual(autoApproveRecord({ type: 'auto_approved', kind: 'plan_step', answer: 'met', delay: 30, card: 'title:sky#0' }),
     { type: 'auto_approve', kind: 'plan_step', answer: 'met', delay: 30, card: 'title:sky#0' });
   assert.deepEqual(autoApproveRecord({ kind: 'move', answer: 'keep', delay: 0 }), { type: 'auto_approve', kind: 'move', answer: 'keep', delay: 0 });
-  assert.deepEqual([...AUTO_APPROVE_KINDS], ['plan_step', 'move', 'sharpen_offer', 'sharpen_review', 'question', 'closeup', 'effect_build']);
+  assert.deepEqual([...AUTO_APPROVE_KINDS], ['plan_step', 'move', 'sharpen_offer', 'sharpen_review', 'question', 'closeup', 'effect_build', 'asset_edit']);
   assert.equal(autoApproveRecord({ kind: 'delete_layers', answer: 'yes', delay: 0 }), null, 'an unknown card');
   assert.equal(autoApproveRecord({ kind: 'move', answer: 'keep', delay: 45 }), null, 'a delay the setting never offers');
   assert.equal(autoApproveRecord({ kind: 'move', answer: '', delay: 10 }), null);

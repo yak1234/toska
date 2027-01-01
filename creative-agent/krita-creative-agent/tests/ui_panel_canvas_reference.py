@@ -257,6 +257,12 @@ class PanelAssetEdit(unittest.TestCase):
     def sent(self, kind):
         return [c for c in self.commands if c['type'] == kind]
 
+    def auto_on(self):
+        self.now = [0.0]; self.panel.auto_approve.clock = lambda: self.now[0]; self.panel.auto_approve.set_delay(0)   # Immediately
+
+    def advance(self, seconds):
+        self.now[0] += seconds; self.panel.auto_approve.tick(); app.processEvents()
+
     def test_the_allowance_card_enables_with_one_click_and_not_now_only_closes(self):
         options = ['Enable AI images for this chat', 'Not now']
         event = {'type': 'asset_edit_allowance', 'id': 'e1', 'part': 'the gate', 'message': 'AI images are off for this chat.', 'entry': 'chat',
@@ -357,6 +363,27 @@ class PanelAssetEdit(unittest.TestCase):
         self.panel.handle_event(self.region_event(id='e9')); viewer = self.panel.asset_edit_viewer
         self.panel.handle_event(self.preview_event()); self.panel.handle_event({'type': 'asset_edit_closed', 'id': 'e1', 'reason': 'discarded'}); app.processEvents()
         self.assertIs(self.panel.asset_edit_viewer, viewer); self.assertEqual(viewer.stage, 'region', 'another edit\'s events change nothing')
+        viewer.close_for_companion()
+
+    def test_auto_approve_paints_a_clean_preview_after_time_to_look(self):
+        self.auto_on()
+        self.panel.handle_event(self.region_event()); self.panel.handle_event(self.preview_event()); app.processEvents()
+        viewer = self.panel.asset_edit_viewer
+        self.assertIn('Painting in', viewer.auto_note.text()); self.advance(5); self.assertEqual(self.sent('asset_edit_paint'), [], 'even Immediately leaves time to look')
+        self.advance(6)
+        self.assertEqual(len(self.sent('asset_edit_paint')), 1); self.assertFalse(self.sent('asset_edit_paint')[0].get('as_new_goal'))
+        self.assertEqual([c['kind'] for c in self.sent('auto_approved')], ['asset_edit'])
+        viewer.close_for_companion()
+
+    def test_auto_approve_leaves_a_preview_with_a_warning_or_one_the_artist_touched(self):
+        self.auto_on()
+        self.panel.handle_event(self.region_event()); self.panel.handle_event(self.preview_event(drift_warning='The figure is cut off.')); self.advance(60)
+        self.assertEqual(self.sent('asset_edit_paint'), [])
+        self.panel.handle_event(self.preview_event(after_path=self.before_path)); self.advance(1)
+        viewer = self.panel.asset_edit_viewer; viewer.choose_mask('whole_box'); self.advance(60)
+        self.assertEqual(self.sent('asset_edit_paint'), [], 'the artist is working in the viewer')
+        self.panel.handle_event(self.preview_event(after_path=self.before_path, mask_mode='whole_box')); self.advance(60)
+        self.assertEqual(self.sent('asset_edit_paint'), [], 'the same picture is not offered again')
         viewer.close_for_companion()
 
     def test_a_missing_canvas_picture_still_opens_a_draggable_sheet(self):

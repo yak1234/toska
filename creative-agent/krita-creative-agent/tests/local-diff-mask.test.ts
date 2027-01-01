@@ -58,3 +58,49 @@ test('maskOnCanvas scales the crop’s mask onto the crop in canvas pixels, keep
   assert.ok(placed.share > 0.02 && placed.share < 0.025, `${placed.share}`);
   assert.equal(maskOnCanvas({ ...local, data: new Uint8Array(local.data.length) }, [0, 0, 280, 180], [1000, 800]), null);
 });
+
+test('a figure that runs past the rough box is kept whole, not cut in a straight line; drift elsewhere stays out', () => {
+  // Live 2026-12-31 (The Briefcase): the box ended above the man's shoes and just over his hair, and both were cut off.
+  const before = flat(200, 400), box: Rect = [60, 80, 80, 240];
+  const man = paint(before, [80, 84, 40, 256]);                    // his soles at 340, 20 px under the box; his hair 4 px under its top
+  const mask = buildLocalDiffMask(before, man, box, 'auto_diff', null);
+  assert.equal(mask.spill, 'kept');
+  assert.equal(mask.data[336 * 200 + 100], 255, 'the shoes are painted');
+  assert.equal(mask.data[86 * 200 + 100], 255, 'the hair is not faded at the box edge');
+  // The same with a thin streak of drift that joins him to the picture's edge, as the real picture had.
+  const streak = buildLocalDiffMask(before, paint(man, [0, 250, 82, 8]), box, 'auto_diff', null);
+  assert.equal(streak.spill, 'kept');
+  assert.equal(streak.data[336 * 200 + 100], 255);
+  // A separate change outside the box is the image model's drift: it stays out, and is not a spill.
+  const drift = paint(paint(before, [80, 120, 40, 120]), [10, 10, 24, 24]);
+  const kept = buildLocalDiffMask(before, drift, box, 'auto_diff', null);
+  assert.equal(kept.spill, null);
+  assert.equal(kept.data[20 * 200 + 20], 0);
+});
+
+test('a part of a figure as dark as what stands behind it is not left out as a notch', () => {
+  // The Briefcase: the hem of a dark coat before black marble hardly differed from it, and dissolved into the wall.
+  const before = flat(200, 400), box: Rect = [60, 60, 80, 300];
+  const man = paint(before, [80, 80, 40, 240]), hem = man.data.slice();
+  for (let y = 180; y < 230; y++) for (let x = 95; x < 120; x++) hem.set([122, 120, 120, 255], (y * 200 + x) * 4);
+  const mask = buildLocalDiffMask(before, { ...man, data: hem }, box, 'auto_diff', null);
+  assert.ok(mask.data[205 * 200 + 110]! >= 250, `${mask.data[205 * 200 + 110]}`);
+  // Two separate changes are not joined across the space between them.
+  const two = buildLocalDiffMask(before, paint(paint(before, [80, 80, 40, 50]), [80, 290, 40, 50]), box, 'auto_diff', null);
+  assert.equal(two.data[205 * 200 + 100], 0);
+});
+
+test('the area does not grow for a change mostly outside the box, one the picture itself cuts off, a strict selection, a mark or whole_box', () => {
+  const before = flat(200, 400), box: Rect = [60, 80, 80, 240], row = (y: number) => y * 200 + 100;
+  const mostlyOut = paint(before, [80, 290, 40, 90]);
+  assert.equal(buildLocalDiffMask(before, mostlyOut, box, 'auto_diff', null).spill, 'cut');
+  assert.equal(buildLocalDiffMask(before, mostlyOut, box, 'auto_diff', null).data[row(350)], 0);
+  const offPicture = paint(before, [80, 100, 40, 300]);
+  assert.equal(buildLocalDiffMask(before, offPicture, box, 'auto_diff', null).spill, 'cut');
+  const man = paint(before, [80, 84, 40, 256]);
+  const strict = buildLocalDiffMask(before, man, box, 'auto_diff', null, true);
+  assert.equal(strict.spill, 'cut');
+  assert.equal(strict.data[row(336)], 0);
+  assert.equal(buildLocalDiffMask(before, man, box, 'whole_box', null).data[row(336)], 0);
+  assert.equal(buildLocalDiffMask(before, man, box, 'auto_diff', [[0, 0], [1, 0], [1, 0.5], [0, 0.5]]).data[row(336)], 0);
+});

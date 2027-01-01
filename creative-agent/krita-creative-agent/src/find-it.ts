@@ -71,7 +71,9 @@ export type FoundArea = { part: string | null; mask_path: string; bounds: Rect; 
   located?: 'box'; located_box?: Rect;
   /** 'box': the area is the located box itself (the shapes model's outline did not span it); 'points': the outline came
    * from the points the vision model put on the part, the box's own outline not spanning it. */
-  outline?: 'box' | 'points' };
+  outline?: 'box' | 'points';
+  /** The window of the canvas it was found in, close up (find-it-zoom.ts). */
+  window?: Rect };
 /** The goal image as a whole-picture transfer placed it: `source` [x,y,w,h] of the goal's pixels lies on `target` of the canvas. */
 export type PlacedGoal = { path: string; width: number; height: number; placement: { source: Rect; target: Rect } };
 export type FindHost = ShapeHost & {

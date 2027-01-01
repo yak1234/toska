@@ -3263,7 +3263,10 @@ class CreativeAgentDocker(DockWidget):
         viewer = self.held_asset_edit(event)
         if viewer is None:
             self.close_asset_edit()
-            viewer = self.asset_edit_viewer = AssetEditViewer(edit_id, self.send)
+            def send(command):                                # any answer in the viewer is the artist's (Auto-approve's own cancels nothing)
+                self.auto_approve.cancel(); self.send(command)
+            viewer = self.asset_edit_viewer = AssetEditViewer(edit_id, send)
+            viewer.describe.textEdited.connect(lambda _text: self.auto_approve.cancel())
         viewer.set_region_stage(picture, event.get('box'), event.get('assets') or [], event.get('selectedAssetIds') or [], event.get('instruction') or '',
                                 canvas_size=size or (picture.width(), picture.height()), max_assets=event.get('max_assets') or 4,
                                 message=event.get('message') or '', error=event.get('error') or '')
@@ -3289,6 +3292,12 @@ class CreativeAgentDocker(DockWidget):
         viewer.show(); viewer.raise_()
         note = event.get('drift_warning') or event.get('message')
         if note: self.status.setText(note)
+        if event.get('drift_warning'): return                 # something looks wrong: the artist decides
+        def waits(panel, viewer=viewer):
+            return panel.asset_edit_viewer is viewer and not sip.isdeleted(viewer) and not viewer.finished and viewer.stage == 'preview' and viewer.paint.isEnabled()
+        self.auto_approve.offer('asset_edit:%s:%s' % (event.get('id'), event.get('after_path')), 'asset_edit', 'paint', 'Painting', 'press a button or type to stop',
+                                lambda panel, viewer=viewer: viewer.send_paint(False), [viewer.auto_note], ready=lambda panel: not panel.busy, still=waits,
+                                card='asset_edit:%s' % event.get('id'))
 
     def asset_edit_failed(self, event):
         message = event.get('message') or 'The edit failed.'

@@ -598,7 +598,8 @@ export function selectionHostFor(runtime) {
   return { get mode() { return runtime.mode; }, get goal() { return runtime.goal ?? null; }, emit: event => runtime.emit?.(event),
     persist: () => runtime.persist?.() ?? Promise.resolve(), publish: () => runtime.publish?.(), yieldTurn: () => { runtime.yieldRequested = true; },
     latestRequest: () => String(runtime.goal?.messages?.findLast?.(m => m.role === 'user')?.text ?? ''),
-    propose: part => runtime.proposeArea?.(part) ?? Promise.resolve(null),
+    unattended: () => runtime.unattended?.() ?? false,
+    propose: part => runtime.proposeArea?.(part, { verified: runtime.unattended?.() ?? false }) ?? Promise.resolve(null),
     adopt: (proposal, part) => runtime.adoptFoundArea(proposal, part) };
 }
 
@@ -612,7 +613,7 @@ export function repaintHostFor(runtime, transfer) {
     area: () => runtime.goal?.paint_only_here ?? null,
     ask: part => askForArea(select, part, { request: select.latestRequest() }),
     passed: part => String(runtime.goal?.area_passed?.part ?? '').trim().toLowerCase() === part.trim().toLowerCase(),
-    propose: async part => (await runtime.proposeArea?.(part, { quiet: true })) ?? null,
+    propose: async part => (await runtime.proposeArea?.(part, { quiet: true, verified: runtime.unattended?.() ?? false })) ?? null,
     shape: async area => {
       if (areaMaskPath(directory(), area.mask_path)) { const mask = await loadAreaMask(area, directory()); return { bounds: mask.bounds, data: mask.data }; }
       return { bounds: area.bounds.slice(0, 4), data: (await readFound(directory(), area)).data };

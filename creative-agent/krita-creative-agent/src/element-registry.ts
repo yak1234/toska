@@ -108,6 +108,27 @@ export function findElement(elements: readonly ElementRecord[] | undefined, quer
   return containing.length === 1 ? containing[0]! : null;
 }
 
+/** Whether two canvas boxes overlap or touch. */
+const touching = ([ax, ay, aw, ah]: ElementRecord['bounds'], [bx, by, bw, bh]: ElementRecord['bounds']): boolean =>
+  ax <= bx + bw && bx <= ax + aw && ay <= by + bh && by <= ay + ah;
+
+/**
+ * The element `entry` repairs, and its record with the repair added, or null. A repair is painted from the element's own local
+ * picture (its fitted_id), or carries its name and touches it; a shared name elsewhere on the canvas is another subject. The
+ * record keeps what it was and gains the repair's layers and bounds: shoes added to a man do not become the whole man.
+ */
+export function repairedElement(elements: readonly ElementRecord[] | undefined, entry: ElementEntry): { previous: ElementRecord; record: ElementRecord } | null {
+  const painted = (elements ?? []).filter(el => !el.foundation && touching(el.bounds, entry.bounds)
+    && (!el.canvas || !entry.canvas || el.canvas.target === entry.canvas.target));
+  const key = normalizeElementName(entry.name);
+  const previous = painted.find(el => el.fitted_id && entry.source_ids?.[0] === el.fitted_id) ?? painted.find(el => normalizeElementName(el.name) === key);
+  if (!previous) return null;
+  const [ax, ay, aw, ah] = previous.bounds, [bx, by, bw, bh] = entry.bounds, x = Math.min(ax, bx), y = Math.min(ay, by);
+  return { previous, record: { ...previous, aliases: [...previous.aliases], layer_ids: [...new Set([...previous.layer_ids, ...entry.layer_ids])],
+    group_id: previous.group_id === entry.group_id ? previous.group_id : null,
+    bounds: [x, y, Math.max(ax + aw, bx + bw) - x, Math.max(ay + ah, by + bh) - y], move: entry.move, updated_at: entry.updated_at ?? new Date().toISOString() } };
+}
+
 /** The elements that were not painted in `move` (for an undone move). Returns a new array; an absent list is an empty one. */
 export function removeElementsForMove(elements: readonly ElementRecord[] | undefined, move: number): ElementRecord[] {
   return (elements ?? []).filter(el => el.move !== move);

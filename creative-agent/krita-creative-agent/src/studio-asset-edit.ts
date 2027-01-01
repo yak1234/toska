@@ -35,6 +35,9 @@ export const COARSE_PRESET = 'b) Basic-1';
 export const PREVIEW_SIDE = 1568;
 /** AI images the one-click card allows above what the chat has used (each Generate preview is one, by the artist's click). */
 export const ENABLE_AI_IMAGES = 5;
+/** The longest instruction an edit takes, from the painter or typed in the viewer: room for a figure's look, pose, place,
+ * size and light (300 characters refused the painter's own descriptions, live 2026-12-31). */
+export const INSTRUCTION_MOST = 2000;
 export const DRIFT_WARNING = 'something outside the box may have moved or changed in the picture: check its edges before painting';
 
 export type PictureRef = { id: string; path: string; width: number; height: number; name?: string; role?: string; purpose?: string;
@@ -93,6 +96,8 @@ export interface StudioAssetEditDeps {
   /** Use as the new goal: the picture over `crop` with the feathered mask, into the goal and its sharpened view. */
   blendGoal(update: { id: string; editPath: string; crop: Rect; mask: { path: string; bounds: Rect } }, signal?: AbortSignal): Promise<void>;
   hasGoal(): boolean;
+  /** Auto-approve is on: the box found for the part is used without the region viewer; the preview still waits. */
+  unattended?(): boolean;
   /** registerElement into the chat (the record it replaces kept with the move for its Undo). */
   registerElement(entry: { name: string; group_id: string | null; layer_ids: string[]; bounds: Rect; fitted_id: string | null; asset_name: string | null; source_ids?: string[] }): Promise<void>;
   /** Stage 4 as one host move (Agent): the move record, move_ready, Keep / Undo. Throws when it may not paint now. */
@@ -216,7 +221,7 @@ export function studioAssetEditHost(deps: StudioAssetEditDeps, context: Context)
       const id = 'asset-edit-' + createHash('sha256').update(png).digest('hex').slice(0, 16), folder = join(deps.directory(), 'assets'), path = join(folder, id + '.png');
       await mkdir(folder, { recursive: true }); await writeFile(path, png);
       const names = request.assetIds.map(a => deps.reference(a)?.name ?? a);
-      await deps.keepReference({ id, path, width, height, role: 'asset', purpose: 'fitted', name: `${request.part.trim() || 'Local edit'}: local picture`.slice(0, 200),
+      await deps.keepReference({ id, path, width, height, role: 'asset', purpose: 'fitted', name: `${request.subject?.trim() || request.part.trim() || 'Local edit'}: local picture`.slice(0, 200),
         notes: `The canvas around ${request.part.trim() || 'the area'} edited by the image model${names.length ? ' from ' + names.join(', ') : ''}: ${request.instruction}`.slice(0, 2000),
         source: { mode: 'asset_edit', from: request.assetIds, model: made.model ?? null } });
       return { referenceId: id, path, size: [width, height], image };
@@ -322,13 +327,22 @@ export function studioAssetEdits(deps: StudioAssetEditDeps) {
   async function start(req: LocalAssetEditRequest, options: StartOptions = {}, signal?: AbortSignal): Promise<LocalAssetEditState> {
     const request: LocalAssetEditRequest = { ...req, assetIds: checkAssets(req.assetIds) };
     const ctx = context(req.entry, request, options), host = studioAssetEditHost(deps, ctx), step = options.step ?? null;
-    try { return keep(await startLocalAssetEdit(host, request, signal), host, ctx, step); }
+    let found: Rect | null = null;
+    try {
+      let state = await startLocalAssetEdit(host, request, signal);
+      // Never the artist's pinned area (proposed only, for them to see), and with no box only they can say where.
+      if (state.stage === 'region' && state.roughBox && ctx.source !== 'selection' && deps.unattended?.()) {
+        found = state.roughBox;
+        state = await generatePreview(host, state, { roughBox: found }, signal);
+      }
+      return keep(state, host, ctx, step);
+    }
     catch (error) {
       if (signal?.aborted) throw error;
-      const box = request.existingSelection ?? (() => { const area = deps.pinnedArea(), size = deps.canvasSize(); return area && size ? rect(area.bounds, size) : null; })();
+      const box = found ?? request.existingSelection ?? (() => { const area = deps.pinnedArea(), size = deps.canvasSize(); return area && size ? rect(area.bounds, size) : null; })();
       const state: LocalAssetEditState = { id: randomUUID().slice(0, 12), stage: 'region', request, roughBox: box, crop: null, maskMode: 'auto_diff' };
       const message = `The local picture could not be made (${words(error)}): nothing was painted. Adjust the box or try Generate preview again.`;
-      ctx.error = message; ctx.source = box ? 'selection' : null;
+      ctx.error = message; ctx.source = found ? ctx.source : box ? 'selection' : null;
       failed(state.id, message);
       await host.openViewerStage1(state);
       return keep(state, host, ctx, step);
@@ -371,8 +385,10 @@ export function studioAssetEdits(deps: StudioAssetEditDeps) {
         const box = cmd.box === undefined || cmd.box === null ? open.state.roughBox : rect(cmd.box, size);
         if (!box) throw new Error('Drag a box around the area first.');
         const assetIds = cmd.asset_ids === undefined ? undefined : checkAssets(cmd.asset_ids);
-        const instruction = typeof cmd.instruction === 'string' ? cmd.instruction.slice(0, 500) : undefined;
+        const instruction = typeof cmd.instruction === 'string' ? cmd.instruction.slice(0, INSTRUCTION_MOST) : undefined;
         try {
+          // A box the artist drew instead of their selection is a rough box again: a figure may run past it.
+          if (open.state.strictBox && cmd.box && box.join() !== open.state.roughBox?.join()) open.state = { ...open.state, strictBox: false };
           open.state = await generatePreview(open.host, open.state, { roughBox: box, ...(assetIds ? { assetIds } : {}), ...(instruction ? { instruction } : {}),
             retryFromPreview: !!cmd.retry && open.state.stage === 'preview' }, signal);
         } catch (error) {
@@ -445,7 +461,8 @@ const schema = Type.Object({
   reference_ids: Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: MAX_ASSETS, uniqueItems: true,
     description: `1 to ${MAX_ASSETS} attached pictures (reference or asset IDs) the edit is made from, in the order they matter.` }),
   part: Type.String({ maxLength: 80, description: 'Where on the canvas, as the artist said it: a part already there ("the car", "the tower") or a spot ("in the water on the left").' }),
-  instruction: Type.String({ minLength: 1, maxLength: 300, description: 'The change in the artist’s words: "put this convertible here", "repaint the tower from this photo".' }),
+  subject: Type.Optional(Type.String({ maxLength: 80, description: 'What is painted there, as a short name of its own ("Hallway man", "Left café woman"): the painting remembers it by this name. Give it whenever `part` is a spot; use the same name when painting it again.' })),
+  instruction: Type.String({ minLength: 1, maxLength: INSTRUCTION_MOST, description: 'The change in the artist’s words: "put this convertible here", "repaint the tower from this photo".' }),
 }, { additionalProperties: false });
 type Args = Static<typeof schema>;
 const reply = (text: string, details: Record<string, unknown>): AgentToolResult<unknown> => ({ content: [{ type: 'text', text }], details });
@@ -465,7 +482,7 @@ export function paintWithAssetTools(host: PaintWithAssetHost): ToolDefinition<an
       const ids = [...new Set(args.reference_ids)];
       for (const id of ids) if (!host.reference(id)) throw new Error(`Unknown picture ${id}: use the ID of an attached reference or asset.`);
       const part = args.part.trim().slice(0, 80), labels = ids.map(id => host.reference(id)?.name ?? id).join(', ');
-      const outcome = await host.start({ part, instruction: args.instruction.trim(), assetIds: ids, entry: 'chat' }, signal);
+      const outcome = await host.start({ part, ...(args.subject?.trim() ? { subject: args.subject.trim() } : {}), instruction: args.instruction.trim(), assetIds: ids, entry: 'chat' }, signal);
       const details = { asset_edit: { id: outcome.id, stage: outcome.stage, part, assets: ids } };
       if (outcome.stage === 'painted') return reply(`Painted ${part || 'the edit'} from ${labels} inside its area (coarse dabs, Finish and Accents${outcome.result.sharpened ? ', from a sharpened picture' : ''}). Call finish_move.`, details);
       if (mode !== 'autopilot') host.yieldTurn();           // Autopilot has no viewer to wait for: a failure is told and the run goes on

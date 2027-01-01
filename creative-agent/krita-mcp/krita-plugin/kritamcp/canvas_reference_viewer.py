@@ -487,6 +487,8 @@ class AssetEditViewer(QWidget):
         self.chip_label = QLabel('Pictures:'); self.chip_label.setObjectName('muted')
         self.status = QLabel(); self.status.setWordWrap(True); self.status.setObjectName('muted')
 
+        self.auto_note = QLabel(); self.auto_note.setObjectName('muted'); self.auto_note.hide()      # Auto-approve's countdown
+
         edits = QHBoxLayout()
         self.describe = QLineEdit(); self.describe.setPlaceholderText('Describe edits'); self.describe.setAccessibleName('Describe edits')
         self.describe.returnPressed.connect(self.describe_entered)
@@ -505,7 +507,7 @@ class AssetEditViewer(QWidget):
 
         layout = QVBoxLayout(self)
         layout.addLayout(tools); layout.addLayout(self.chip_row); layout.addWidget(self.view, 1); layout.addWidget(self.status)
-        layout.addLayout(edits); layout.addLayout(answers)
+        layout.addLayout(edits); layout.addWidget(self.auto_note); layout.addLayout(answers)
         self.resize(1100, 860)
 
     # ----- the stages --------------------------------------------------------------------------------------------------

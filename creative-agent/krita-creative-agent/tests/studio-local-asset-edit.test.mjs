@@ -150,6 +150,23 @@ test('Entry A: an unrelated message goes to the painter as usual; paint_with_ass
   } finally { await h.close(); }
 });
 
+test('Auto-approve on: the found box is used without asking where, and the preview still waits; nothing found still opens the region viewer', { timeout: 60000 }, async () => {
+  const { h } = await agentChat((req) => /repaint the/.test(JSON.stringify(req.messages.at(-1))) && !toolTexts(req)
+    ? call('paint_with_asset', { reference_ids: ['ref-car'], part: 'Vintage convertible', instruction: 'repaint the car' }) : { content: 'Done.' });
+  try {
+    await attach(h, 'ref-car', '05-vintage-convertible.png');
+    h.runtime.executionSettings = { ...h.runtime.executionSettings, auto_approve: 10 };
+    h.runtime.goal && (h.runtime.goal.limits = { ...h.runtime.goal.limits, ai_images: 4 });
+    const start = (part) => h.runtime.assetEdits.start({ part, instruction: 'put it here', assetIds: ['ref-car'], entry: 'chat' });
+    h.runtime.locateOnCanvas = async part => (part === 'Vintage convertible' ? [300, 200, 200, 150] : null);
+    const state = await start('Vintage convertible');
+    assert.equal(state.stage, 'preview'); assert.deepEqual(state.roughBox, [300, 200, 200, 150]);
+    assert.equal(h.images.length, 1); assert.equal(previews(h).length, 1, 'the picture is shown before it is painted');
+    assert.equal((await start('the lighthouse')).stage, 'region', 'nothing found: only the artist can say where');
+    assert.equal(h.images.length, 1, 'no image spent on a guess');
+  } finally { await h.close(); }
+});
+
 test('Entry A respects the chat\'s mode: Ask and Plan only talk', async () => {
   let started = 0;
   const host = mode => ({ mode: () => mode, reference: id => (id === 'ref-car' ? { id, path: '/x.png', width: 4, height: 4, name: 'car' } : null),

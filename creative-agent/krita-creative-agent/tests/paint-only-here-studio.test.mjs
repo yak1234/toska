@@ -1,6 +1,7 @@
 // Paint only here in a chat (studio.mjs hooks; the module is tested in paint-only-here.test.mjs): an area a message brings
 // is the painter's context and survives resume; clear ends it; the flat-fill nudge stays quiet; ask_for_selection stops an
 // Agent move with the question card. A local model server and a fake bridge, as studio.test.mjs.
+import { selectionHostFor } from '../src/tools.mjs';
 import { recordingTracing } from './fake-langfuse.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -327,6 +328,32 @@ test('a bridge failure leaves no area and no file: Autopilot paints without an a
 
 // Rehearsal finding 4 (Toska, 2026-10-24): with the goal placed by the chat's whole-picture underpainting, a named part is
 // found on the goal and mapped onto the canvas through that transfer; an undone underpainting places nothing.
+test('Auto-approve on: an outline is used only when the decision model passed it, one found on the goal included; off: it is proposed as before', { timeout: 30000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    fakeFinder(h);
+    const locate = h.runtime.lunaClient.decide;
+    let answers = null;
+    h.runtime.lunaClient.decide = async request => request.purpose !== 'check-area' ? locate(request)
+      : answers && { answers: Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, { type: 'noul', noul: v }])), model: 'fake-luna' };
+    const find = h.runtime.findArea.bind(h.runtime);
+    h.runtime.findArea = async request => ({ ...await find(request), found_on: 'goal' });
+    const host = selectionHostFor(h.runtime);
+    h.runtime.executionSettings = { ...h.runtime.executionSettings, auto_approve: 'off' };
+    answers = { is_part: 0.1, only_part: 0.9, all_part: 0.9 };
+    assert.equal(host.unattended(), false); assert.ok(await host.propose('the sky'), 'off: shown to the artist, who decides');
+    h.runtime.executionSettings = { ...h.runtime.executionSettings, auto_approve: 0 };
+    assert.equal(host.unattended(), true, 'Immediately is on');
+    assert.equal(await host.propose('the sky'), null, 'the wrong place is turned away');
+    answers = { is_part: 0.9, only_part: 0.9, all_part: 0.05 };
+    assert.equal(await host.propose('the sky'), null, 'an outline that misses most of the part would cut the painting off');
+    answers = null;
+    assert.equal(await host.propose('the sky'), null, 'no verdict is no area');
+    answers = { is_part: 0.9, only_part: 0.9, all_part: 0.9 };
+    assert.ok(await host.propose('the sky'));
+  } finally { await h.close(); }
+});
+
 test('find_it on a chat whose underpainting placed the goal: found on the goal, through the transfer placement', { timeout: 30000 }, async () => {
   const { h } = await agentChat(() => ({ content: 'Done.' }));
   try {
@@ -356,6 +383,43 @@ test('find_it on a chat whose underpainting placed the goal: found on the goal, 
 // LIVE rehearsal 2 (Toska, 2026-10-24): with a goal sharpened 4x (5792 x 4344, 38 MB) Find it decoded it on Krita's GUI
 // thread (trace_reference, 4.7 s) and sent the decision model a 9.7 MB grid picture, which got no answer. A large goal is
 // looked at as a bounded copy made in the companion, and a sharpened one as the picture it was.
+test('a small part is found close up: on the painting in Krita\'s own detail, on a placed goal by its crop, both at the right place', { timeout: 30000 }, async () => {
+  const { h } = await agentChat(() => ({ content: 'Done.' }));
+  try {
+    fakeFinder(h);
+    // The whole picture: a tenth of it a side. Close up: the middle of the window.
+    const asked = [];
+    h.runtime.boxReader = async request => { const { width, height } = request.images[0].picture ?? {}; asked.push([width, height]); return { text: asked.length % 2 ? '{"bbox_2d":[400,400,500,500]}' : '{"bbox_2d":[250,250,750,750]}', cost: 0, model: 'fake/vl' }; };
+    h.runtime.shapes.shape = async () => { throw Object.assign(new Error('No shape was found there.'), { code: 'empty' }); };   // the box itself is the area
+    const recorded = []; h.runtime.diagnostics = { record: event => recorded.push(event) };
+    h.runtime.decodeImage = async () => ({ width: 300, height: 300, data: new Uint8Array(300 * 300 * 4).fill(200) });   // the window as Krita renders it
+    const regions = [], call1 = h.runtime.bridge.call.bind(h.runtime.bridge), checks = [];
+    h.runtime.bridge.call = async (operation, params, ...rest) => { if (operation === 'peek' && params.region) regions.push(params.region); return call1(operation, params, ...rest); };
+    const decide = h.runtime.lunaClient.decide;
+    h.runtime.lunaClient.decide = async request => { if (request.purpose === 'check-area') checks.push(request); return decide(request); };
+    const near = (bounds, [x, y, w, height]) => [[bounds[0] + bounds[2] / 2, x + w / 2], [bounds[1] + bounds[3] / 2, y + height / 2]].forEach(([got, want]) => assert.ok(Math.abs(got - want) <= 12, `${bounds}`));
+    const canvas = await h.runtime.proposeArea('the lamp');
+    assert.deepEqual(recorded.filter(e => e.type === 'find_it_close_up_failed'), []);
+    assert.equal(asked.length, 2); assert.equal(regions.length, 1, 'Krita renders the window itself');
+    const [x, y, w, height] = regions[0];
+    assert.ok(w < 400 && x > 100, `${regions[0]}`);
+    near(canvas.bounds, [x + w / 4, y + height / 4, w / 2, height / 2]);
+    assert.equal(canvas.found_on, 'canvas'); assert.equal(checks.length, 1, 'and it is checked');
+
+    const goal = h.runtime.study.references.find(r => r.role === 'reference');
+    Object.assign(goal, { width: 384, height: 512 });
+    await writeFile(goal.path, encodeRgba({ width: 384, height: 512, data: new Uint8Array(384 * 512 * 4).fill(255) }));
+    const folder = join(h.runtime.study.directory, 'reference-paintings'); await mkdir(folder, { recursive: true });
+    const job = { id: 'a'.repeat(32), recipe: { reference_id: goal.id, source: [0, 0, 384, 512], target: [0, 0, 768, 1024] }, canvas: { width: 768, height: 1024 }, completed: 5000, status: 'complete' };
+    await writeFile(join(folder, job.id + '.json'), JSON.stringify(job));
+    regions.length = 0;
+    const placed = await h.runtime.findArea({ part: 'the lamp' });
+    assert.equal(placed.found_on, 'goal'); assert.deepEqual(regions, [], 'the goal\'s own crop, not Krita\'s');
+    near(placed.bounds, [307, 410, 77, 102]);
+    assert.ok(await h.runtime.checkFoundArea('the lamp', placed, null), 'judged on the close-up');
+  } finally { await h.close(); }
+});
+
 test('find_it on a large placed goal: a bounded copy made in the companion, never decoded by Krita; a sharpened one as it was', { timeout: 30000 }, async () => {
   const { h } = await agentChat(() => ({ content: 'Done.' }));
   try {

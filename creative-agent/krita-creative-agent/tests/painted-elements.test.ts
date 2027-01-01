@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {lineage, paintedElements} from '../src/painted-elements.ts';
+import {registerElement, repairedElement, restoreElementsForMove} from '../src/element-registry.ts';
 
 const canvas = {width:1000,height:500,target:0};
 const refs = [{id:'man',name:'man.png',source:{edited_from:'original'}},{id:'original',source:{edited_from:'man'}}];
@@ -32,4 +33,19 @@ test('incomplete, unmatched and ambiguous placements never fabricate a depth or 
   assert.equal(paintedElements(2,canvas,left,[mismatch],refs,one)[0]?.depth,undefined);
   const ambiguous={...plan,appearances:[...one.appearances,...one.appearances]};
   assert.deepEqual(paintedElements(2,canvas,left,[job],refs,ambiguous),[]);
+});
+
+test('a repair joins the figure it mends, undo restores the figure, and a namesake elsewhere stays another subject',()=>{
+  // Live 2026-12-31: the hallway man, his shoes (from his own local picture) and his hair (typed strokes) were three subjects.
+  const man=registerElement([],{name:'Hallway man',group_id:'g',layer_ids:['coat'],bounds:[6582,4092,683,1693],fitted_id:'asset-edit-1',origin:'edit',move:5});
+  const shoes={name:'Hallway man: local picture',group_id:'s',layer_ids:['shoes'],bounds:[6533,5542,784,459] as [number,number,number,number],source_ids:['asset-edit-1','man'],origin:'transfer' as const,move:7};
+  const first=repairedElement(man,shoes)!;
+  assert.deepEqual([first.record.name,first.record.layer_ids,first.record.bounds,first.record.move,first.record.fitted_id],
+    ['Hallway man',['coat','shoes'],[6533,4092,784,1909],7,'asset-edit-1']);
+  const hair={name:'Hallway man',group_id:null,layer_ids:['hair'],bounds:[6743,4012,353,198] as [number,number,number,number],origin:'native' as const,move:9};
+  const second=repairedElement([first.record],hair)!;
+  assert.deepEqual(second.record.layer_ids,['coat','shoes','hair']);
+  assert.deepEqual(restoreElementsForMove([second.record],9,[second.previous]).map(e=>[e.layer_ids,e.move]),[[['coat','shoes'],7]]);
+  assert.equal(repairedElement(man,{...hair,bounds:[500,4012,353,198]}),null);
+  assert.equal(repairedElement(man,{...hair,name:'Left café woman'}),null);
 });

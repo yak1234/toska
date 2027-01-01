@@ -74,6 +74,7 @@ import { keptLayer, stackSummary } from './kept-layers.ts';
 import { writePlan, writePlanGoal, appendNote, readPlan, parsePlan, planDifference, briefFromPlan, remapTicks, stepFile, stepKeys, layerName } from './folder-notes.ts';
 import { planStepControls, stepMarksContext, withStepIds, STEP_ID } from './plan-steps.ts';
 import { applyPaintOnlyCommand, areaContext, adoptArea, askForArea, chipLine } from './paint-only-here.ts';
+import { findZoomed, closeUp } from './find-it-zoom.ts';
 import { findArea, readFound, timingLine, FindError, FIND_PIXELS } from './find-it.ts';
 import { ASSET_WHOLE, REDRAW_SHARPEN_ABOVE, redrawPrompt } from './repaint-from-asset.ts';
 import { GOAL_PASSES, repaintKept } from './repaint-kept.ts';
@@ -82,7 +83,7 @@ import { boundedImage, boundedPixels } from './bounded-image.ts';
 import { WORKING_PIXELS } from './reference-limits.ts';
 import { elementStepRefusal } from './element-step-rules.ts';
 import { viewPixels } from './shapes/use.ts';
-import { checkArea, checkedArea, LIKE_PIXELS } from './area-check.ts';
+import { checkArea, checkedArea, LIKE_PIXELS, MISSING } from './area-check.ts';
 import { chooseMask } from './choose-mask.ts';
 import { ChatFolderStudy } from './folder-study-chat.ts';
 import { piReader, studyModelRoute, STUDY_MODEL, elementStepIndex } from './folder-study.ts';
@@ -92,7 +93,7 @@ import { previousProgress } from './visual-progress.mjs';
 import { spatial, validateLinks } from './scene-graph.ts';
 import { addFoundation, elementContext, readFoundation, visibleElements } from './foundation-elements.ts';
 import { lineage, paintedElements } from './painted-elements.ts';
-import { matchingElement, registerElement, restoreElementsForMove } from './element-registry.ts';
+import { findElement, matchingElement, registerElement, repairedElement, restoreElementsForMove } from './element-registry.ts';
 import { withholdImages, sentImage } from './folder-study-chat.ts';
 import { constants as fsConstants, realpathSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
@@ -520,6 +521,7 @@ export class StudioRuntime extends PaintingRuntime {
         return allowed === null ? Infinity : Math.max(0, allowed - (this.goal?.ai_images_used ?? 0));
       },
       enableAiImages: () => this.enableAiImages(),
+      unattended: () => this.unattended(),
       pinnedArea: () => { const area = this.goal?.paint_only_here; return area && !area.auto ? area : null; },
       elements: () => this.canvasElements(),
       locate: (part, signal) => this.locateOnCanvas(part, signal),
@@ -794,6 +796,17 @@ export class StudioRuntime extends PaintingRuntime {
       if (entries.length > 1 || (entries.length && owned.size !== result.element_layers.length)) move.preserve_layers = true;
       let count = 0;
       for (const entry of entries) {
+        // A repair of a painted figure joins its record; the layers it had before are kept apart for Keep's tidying.
+        const repair = repairedElement(study.elements,entry);
+        if (repair) {
+          if (repair.previous.move !== move.number) {
+            (move.replaced_elements ??= []).push(structuredClone(repair.previous));
+            (move.repaired_layers ??= {})[repair.previous.name] = [...repair.previous.layer_ids];
+          }
+          study.elements = study.elements.map(e => e === repair.previous ? repair.record : e);
+          count++;
+          continue;
+        }
         const previous = matchingElement(study.elements,entry.name);
         if (previous && !previous.foundation) continue; // a shared label alone cannot replace a painted subject
         if (previous) (move.replaced_elements ??= []).push(previous);
@@ -2441,17 +2454,18 @@ export class StudioRuntime extends PaintingRuntime {
         const move = this.goal.moves?.find(m => stage === 'move-'+m.number);
         const records = move && this.study.elements?.filter(e => e.move === move.number && !e.foundation);
         const record = records?.[0];
-        const automatic = record?.origin === 'transfer' || record?.origin === 'native';
+        const earlier = record && move.repaired_layers?.[record.name];   // a repaired figure's layers from before this move
+        const automatic = !!earlier || record?.origin === 'transfer' || record?.origin === 'native';
         const element = automatic || (move?.kind === 'asset_edit' && move.finished) ? record?.name :
           move?.element && move.finished ? this.study.references.find(r => r.id === move.element)?.name : null;
         const role = move?.underpainting?.closed ? {foundation:true} :
-          automatic && move.preserve_layers ? {layer_elements:Object.fromEntries(records.flatMap(e=>e.layer_ids.map(id=>[id,e.name])))} :
+          automatic && move.preserve_layers ? {layer_elements:Object.fromEntries(records.flatMap(e=>e.layer_ids.filter(id=>!move.repaired_layers?.[e.name]?.includes(id)).map(id=>[id,e.name])))} :
           element ? {element:element.slice(0,120)} : {};
         const tidied = await super.callNative('tidy_kept', {stage_id:stage, ...role});
         saved += tidied?.removed_layers ?? 0;
         if (record && role.element && tidied?.layer_ids?.length) {
-          record.layer_ids = tidied.layer_ids;
-          record.group_id = tidied.group_ids?.length === 1 ? tidied.group_ids[0] : null;
+          record.layer_ids = [...new Set([...(earlier ?? []), ...tidied.layer_ids])];
+          record.group_id = earlier ? null : tidied.group_ids?.length === 1 ? tidied.group_ids[0] : null;
         }
       }
       catch (error) { this.emit({type:'action', message:'Kept work was not tidied: '+this.redact(error.message)}); }
@@ -2529,22 +2543,60 @@ export class StudioRuntime extends PaintingRuntime {
    * peeked (read only, without guide lines) from the chat's painting, or the active one before it is bound; the shapes model
    * asks once for its download when it is not allowed yet (chat.ts). */
   async findArea(request) {
-    const directory = this.study.directory, documentId = this.study.bound ? this.study.target_document_id : undefined, studio = this;
+    const directory = this.study.directory, documentId = this.study.bound ? this.study.target_document_id : undefined, studio = this, doc = documentId ? {document_id:documentId} : {};
     let placed = null;
     // A folder element named as the part: its own picture goes with the request (the box locator is shown it).
     const like = request.like ?? (request.part ? await this.elementLike(request.part).catch(() => null) : null);
-    return findArea({ directory, shapes:this.shapes, get shapeStudies() { return this.owner.shapeStudies ??= new Map(); }, owner:this,
-      view: async () => {
-        const seen = await this.bridge.call('peek', {output_dir:directory, guides:false, ...(documentId ? {document_id:documentId} : {})}, this.study.id);
-        if (!seen?.image_path) throw new FindError('invalid', 'Open your painting first: Find it for me looks at the painting.');
-        this.findView = seen;
-        return {path:seen.unguided_path ?? seen.image_path, width:Number(seen.width), height:Number(seen.height), revision:seen.revision ?? null};
-      },
-      pixels: path => path === placed?.path ? this.findGoalPixels(placed) : viewPixels(this, path, [Number(this.findView?.image_width), Number(this.findView?.image_height)]),
-      goal: async () => (placed = await this.placedGoal()),
+    const view = async () => {
+      const seen = await this.bridge.call('peek', {output_dir:directory, guides:false, ...doc}, this.study.id);
+      if (!seen?.image_path) throw new FindError('invalid', 'Open your painting first: Find it for me looks at the painting.');
+      this.findView = seen;
+      return {path:seen.unguided_path ?? seen.image_path, width:Number(seen.width), height:Number(seen.height), revision:seen.revision ?? null};
+    };
+    const base = { directory, shapes:this.shapes, get shapeStudies() { return this.owner.shapeStudies ??= new Map(); }, owner:this, view,
       box: this.boxFinder(),
-      chooseMask: this.lunaUsable() ? this.maskChooser() : null,   // no judge, no undecided (uncached) finds that repeat the vision call
+      chooseMask: this.lunaUsable() ? this.maskChooser() : null };   // no judge, no undecided (uncached) finds that repeat the vision call
+    this.findCloseUp = null;
+    let whole = null;
+    const closeUps = new Map();                            // one picture a window, shared by the things looked for in it
+    return findZoomed({
+      find: async asked => findArea({ ...base, get shapeStudies() { return studio.shapeStudies ??= new Map(); },
+        view: async () => (whole = await view()),
+        pixels: path => path === placed?.path ? this.findGoalPixels(placed) : viewPixels(this, path, [Number(this.findView?.image_width), Number(this.findView?.image_height)]),
+        goal: async () => (placed = await this.placedGoal()) }, asked),
+      findIn: async (part, asked, on, shown) => {
+        whole ??= await view();
+        const [x, y, w, h] = asked, x0 = Math.max(0, x), y0 = Math.max(0, y), window = [x0, y0, Math.min(whole.width, x + w) - x0, Math.min(whole.height, y + h) - y0], key = on + window.join();
+        if (!closeUps.has(key)) closeUps.set(key, await this.closeUpPixels(window, on === 'goal' ? placed : null, doc));
+        const {sha, pixels, target} = closeUps.get(key);
+        // The close-up is a picture placed on its window: findArea maps what it finds there back onto the canvas.
+        const found = await findArea({ ...base, get shapeStudies() { return studio.shapeStudies ??= new Map(); }, view: async () => whole, pixels: async () => ({sha, pixels}),
+          goal: async () => ({path:'close-up', width:pixels.width, height:pixels.height, placement:{source:[0, 0, pixels.width, pixels.height], target}}) }, {part, like:shown});
+        this.findCloseUp = {window:target, pixels};
+        return {...found, found_on:on, window:target};
+      },
+      join: found => unionFound(directory, found),
+      element: name => { const known = findElement(this.canvasElements(), name); return known ? {bounds:known.bounds, foundation:!!known.foundation} : null; },
+      places: () => this.canvasElements().map(e => e.bounds),
+      failed: (part, error) => this.diagnostics?.record({type:'find_it_close_up_failed', part, message:this.redact(error.message)}),
     }, {...request, like});
+  }
+  /** A window of the canvas close up (find-it-zoom.ts): of the goal placed there, or of the painting itself, which Krita
+   * renders at its own resolution. `target`: what of the canvas the picture shows. */
+  async closeUpPixels(window, placed, doc) {
+    if (placed) {
+      const whole = await this.findGoalPixels(placed), [tx, ty, tw, th] = placed.placement.target, [sx, sy, sw, sh] = placed.placement.source;
+      const kx = whole.pixels.width / placed.width * sw / tw, ky = whole.pixels.height / placed.height * sh / th;      // picture pixels a canvas pixel
+      const ox = sx * whole.pixels.width / placed.width, oy = sy * whole.pixels.height / placed.height;
+      const left = Math.max(0, Math.floor(ox + (window[0] - tx) * kx)), top = Math.max(0, Math.floor(oy + (window[1] - ty) * ky));
+      const right = Math.min(whole.pixels.width, Math.ceil(ox + (window[0] + window[2] - tx) * kx)), bottom = Math.min(whole.pixels.height, Math.ceil(oy + (window[1] + window[3] - ty) * ky));
+      const pixels = closeUp(whole.pixels, [left, top, right - left, bottom - top]);
+      return {pixels, sha:createHash('sha256').update(pixels.data).digest('hex'), target:[tx + (left - ox) / kx, ty + (top - oy) / ky, (right - left) / kx, (bottom - top) / ky]};
+    }
+    const seen = await this.bridge.call('peek', {output_dir:this.study.directory, guides:false, region:window, ...doc}, this.study.id);
+    if (!seen?.image_path) throw new FindError('invalid', 'Open your painting first: Find it for me looks at the painting.');
+    const view = await this.decodeImage(await readFile(resolve(this.study.directory, seen.unguided_path ?? seen.image_path))), pixels = closeUp(view, [0, 0, view.width, view.height]);
+    return {pixels, sha:createHash('sha256').update(pixels.data).digest('hex'), target:window};
   }
   /** Whether the decision model can answer now (synchronous: the cached key state, or a client set deliberately). */
   lunaUsable() {
@@ -2665,8 +2717,10 @@ export class StudioRuntime extends PaintingRuntime {
     }
   }
   /** The found outline of `part` for a question card or Autopilot, only when finding it asks the artist nothing: the model
-   * allowed and downloaded, a decision model to locate it. Null otherwise, or when nothing was found. */
-  async proposeArea(part, {quiet = false} = {}) {
+   * allowed and downloaded, a decision model to locate it. Null otherwise, or when nothing was found. `verified`: nobody will
+   * see the outline before it is used (unattended), so one found on the goal is checked too, and only one the decision
+   * model passed, with the part not largely outside it, is given. */
+  async proposeArea(part, {quiet = false, verified = false} = {}) {
     if (!this.study || !(await this.shapes?.ready?.())) return null;
     try {
       // Found on the painting itself (no goal picture placed): the outline is shown to the decision model before it is
@@ -2674,7 +2728,7 @@ export class StudioRuntime extends PaintingRuntime {
       const like = await this.elementPicture(part).catch(() => null);
       const checked = await checkedArea(part,
         name => this.findArea({part:name}).catch(error => { if (name === part) throw error; return null; }),
-        found => found.found_on === 'goal' ? null : this.checkFoundArea(part, found, like).catch(() => null));
+        found => found.found_on === 'goal' && !verified ? null : this.checkFoundArea(part, found, like).catch(() => null));
       for (const tried of checked.tried.filter(t => t.verdict))
         this.diagnostics?.record({type:'area_checked', part, name:tried.name, ok:tried.verdict.ok, is:tried.verdict.is, only:tried.verdict.only, all:tried.verdict.all,
           ms:tried.verdict.ms, share:tried.found?.share ?? null, bounds:tried.found?.bounds ?? null, like:!!like, located:tried.found?.located ?? null, outline:tried.found?.outline ?? null, located_by:tried.found?.located_by ?? null});
@@ -2682,6 +2736,8 @@ export class StudioRuntime extends PaintingRuntime {
         if (checked.why) this.emit({type:'action', seconds:0, message:`I looked for ${part} on the painting twice, and ${checked.why} each time, so I am not proposing an area for it. Select it yourself, or name it another way.`});
         return null;
       }
+      const passed = checked.tried.at(-1)?.verdict;
+      if (verified && !(passed?.ok && passed.all >= MISSING)) return null;
       const found = {...checked.found, part};                              // by its own name, whichever name found it
       this.diagnostics?.record({type:'find_it_proposed', part, cached:found.cached, ms:found.ms, share:found.share, score:found.score});
       if (!quiet) this.emit({type:'action', seconds:0, message:timingLine(found)});   // a refine step's parts: one line for their union
@@ -2691,11 +2747,18 @@ export class StudioRuntime extends PaintingRuntime {
       return null;
     }
   }
+  /** Auto-approve is on, whatever its delay: an Agent move does not stop to ask where something is. */
+  unattended() { return this.mode === 'agent' && typeof this.executionSettings?.auto_approve === 'number'; }
   /** A found area checked by the decision model (area-check.ts): the view Find it looked at, the outline on it, and the
    * element's own picture when the part is a folder element. Null when no model answers. */
   async checkFoundArea(part, found, like) {
     const client = await this.luna().catch(() => null), seen = this.findView, path = seen?.unguided_path ?? seen?.image_path;
     if (!client?.connected || !path) return null;
+    const close = this.findCloseUp;
+    if (close && found.window?.join() === close.window.join()) {           // found close up: judged on the same close-up
+      const [x, y, w, h] = close.window, data = (await readFound(this.study.directory, found)).data;
+      return checkArea(client, {part, view:close.pixels, canvas:[w, h], area:{bounds:[Math.round(found.bounds[0] - x), Math.round(found.bounds[1] - y), found.bounds[2], found.bounds[3]], data}, like, located:found.located ?? null, signal:this.lunaSignal()});
+    }
     const {pixels} = await viewPixels(this, path, [Number(seen.image_width), Number(seen.image_height)]);
     const data = (await readFound(this.study.directory, found)).data;
     return checkArea(client, {part, view:pixels, canvas:found.canvas, area:{bounds:found.bounds, data}, like, located:found.located ?? null, signal:this.lunaSignal()});
@@ -2956,7 +3019,7 @@ export class StudioRuntime extends PaintingRuntime {
       } catch (error) { this.diagnostics?.record({type:'refine_part_area_failed', step:index, message:this.redact(error.message)}); }
     }
     if (!ask) return 'missing';
-    const host = {...selectionHostFor(this), propose:async () => null};
+    const host = {...selectionHostFor(this), unattended:() => false, propose:async () => null};   // never the whole picture: Auto-approve answers this card
     const asked = (await askForArea(host, label, {request:text})).asked;
     if (asked && this.goal.question?.select_area) { this.goal.question.select_area.step_key = key; await this.persist(); }
     return asked ? 'asked' : 'missing';

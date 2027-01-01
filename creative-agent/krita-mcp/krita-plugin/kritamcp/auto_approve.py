@@ -27,7 +27,8 @@ DELAYS = (0, 10, 30, 60)
 NEVER = ('canvas_reference',)
 # Cards answered no sooner than this many seconds, whatever the delay: Keep on a custom effect build adds to the artist's
 # library (effects/policy.yaml auto_keep_min_seconds; the card's own auto_keep_seconds, when sent and longer, is used).
-AT_LEAST = {'effect_build': 20}
+# The preview of an edit with pictures is new to the artist: even Immediately leaves time to look.
+AT_LEAST = {'effect_build': 20, 'asset_edit': 10}
 # Cards that count in their own lane, beside the one main countdown (moves, plan steps, chat cards).
 BESIDE = ('effect_build',)
 LANES = ('main', 'beside')
