@@ -276,7 +276,7 @@ test('an excluded element is out of the plan: not offered, not grouped, not plan
 });
 
 test('Stop sticks: a settings save or reopening the folder starts nothing; a failure is not asked again until the image is opened; a choice or turning the setting On again resumes', { timeout: 30000 }, async () => {
-  const { asked, read } = reader({ delay: 30, fail: name => name === 'assets/01-part-1.png' });
+  const { asked, read } = reader({ delay: 300, fail: name => name === 'assets/01-part-1.png' });
   const h = await harness(() => ({ content: 'Hello.' }), { studyReader: read });
   const root = await projectFolder(8);
   try {
