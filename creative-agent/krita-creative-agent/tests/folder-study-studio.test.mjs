@@ -276,14 +276,17 @@ test('an excluded element is out of the plan: not offered, not grouped, not plan
 });
 
 test('Stop sticks: a settings save or reopening the folder starts nothing; a failure is not asked again until the image is opened; a choice or turning the setting On again resumes', { timeout: 30000 }, async () => {
-  const { asked, read } = reader({ delay: 300, fail: name => name === 'assets/01-part-1.png' });
+  // The first reads are held until Stop is pressed, so a busy machine cannot finish the folder before it.
+  let release; const held = new Promise(resolve => { release = resolve; });
+  const { asked, read: answer } = reader({ fail: name => name === 'assets/01-part-1.png' });
+  const read = async request => { const result = answer(request); result.catch(() => {}); await held; return result; };
   const h = await harness(() => ({ content: 'Hello.' }), { studyReader: read });
   const root = await projectFolder(8);
   try {
     await h.start('ask');
     await h.runtime.openFolder({ path: root });
-    await new Promise(resolve => setTimeout(resolve, 10));
-    await h.runtime.folderStudyCommand({ action: 'stop' }); await settle(h);
+    while (!asked.length) await new Promise(resolve => setTimeout(resolve, 5));
+    await h.runtime.folderStudyCommand({ action: 'stop' }); release(); await settle(h);
     const count = asked.length;
     assert.ok(count < 9, `asked ${count}`);
     assert.equal(lastStudy(h).stopped, true);
