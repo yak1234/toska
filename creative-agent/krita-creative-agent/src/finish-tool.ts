@@ -57,7 +57,7 @@ export type FinishGoal = PlacedGoal;
 /** A local edit's own picture where its crop sits (local target mode). */
 export type LocalFinishGoal = Omit<PlacedGoal, 'from'> & { from: 'local' };
 export type FinishParams = { name: string; goal: { path: string; sha256: string; size: [number, number]; source: number[]; target: number[] };
-  box?: number[]; selection?: string; inside_shape?: { mask_path: string; bounds: number[] }; detail?: 'fine' };
+  box?: number[]; selection?: string; inside_shape?: { mask_path: string; bounds: number[] }; detail?: 'fine' | 'crisp' };
 export type FinishRuntime = CanvasHost & {
   study: { directory: string; shapes_declined?: boolean; references?: { id: string; path: string; width?: number; height?: number; name?: string; sharpened?: unknown }[] };
   decisionObservation?: unknown;
@@ -131,7 +131,8 @@ export function finishTools(runtime: FinishRuntime, dependencies: FinishDependen
  * the Hybrid Crisp pass takes for fine detail on a local subject: inside a shape the plugin allows fine up to 35% of the
  * canvas (finish_pass.py LOCAL_FINE_SHARE), while a box or a selection keeps 15% (FINE_SHARE). A local call with a box, or
  * none (its target), over 15% at fine is refused by the plugin as it is; the caller steps down to normal. */
-export type FinishOptions = { insideShape?: { mask_path: string; bounds: number[] } };
+export type FinishOptions = { insideShape?: { mask_path: string; bounds: number[] };
+  /** The local edit's last pass (finish_pass.py DETAILS crisp), never the painter's choice. */ crisp?: boolean };
 
 /** One paint_finish pass: the tool's work, and the host's direct runner (`options`). */
 export async function runFinish(runtime: FinishRuntime, dependencies: FinishDependencies, id: string, args: FinishArgs,
@@ -182,9 +183,9 @@ export async function runFinish(runtime: FinishRuntime, dependencies: FinishDepe
     limit = { box: [x0, y0, Math.min(canvas.width, x + w) - x0, Math.min(canvas.height, y + h) - y0] };
   }
   signal?.throwIfAborted();
-  const params: FinishParams = { name: 'Finish', goal: await goalSpec(goal), ...limit,
-    ...(args.detail === 'fine' ? { detail: 'fine' as const } : {}) };
-  runtime.emit({ type: 'status', phase: 'painting', message: args.detail === 'fine' ? 'Finish (fine): restroking the forms at the goal’s detail size…'
+  const params: FinishParams = { name: options.crisp ? 'Crisp' : 'Finish', goal: await goalSpec(goal), ...limit,
+    ...(options.crisp ? { detail: 'crisp' as const } : args.detail === 'fine' ? { detail: 'fine' as const } : {}) };
+  runtime.emit({ type: 'status', phase: 'painting', message: options.crisp ? 'Crisp: the small details and the outline, in the finest strokes…' : args.detail === 'fine' ? 'Finish (fine): restroking the forms at the goal’s detail size…'
     : 'Finish: blending the soft areas and restroking the forms…' });
   const result = await dependencies.finish(id, params, signal);
   const details = (result.details ?? {}) as { layer_id?: string; finish?: { detail?: string; tiles?: number; of_tiles?: number; strokes?: number; soft_share?: number; ms?: number }; stopped?: string };

@@ -10,6 +10,7 @@ import {
   type EditedCrop, type LocalAssetEditHost, type LocalAssetEditRequest, type LocalAssetEditState, type Rect,
 } from '../src/local-asset-edit.ts';
 import { COARSE_BASE_MAX, COARSE_BASE_MIN } from '../src/reference-tool.mjs';
+import { COARSE_BASE_PLANNED, maskedBaseBudget } from '../src/coarse-base.ts';
 import type { ElementRecord } from '../src/element-registry.ts';
 import type { Rgba } from '../src/canvas-reference.ts';
 
@@ -231,7 +232,7 @@ test('Try again from the preview edits the last picture with the new words', asy
 
 // ----- 4. Stage 4: the Hybrid Crisp paint pass --------------------------------------------------------------------------
 
-const STAGE4 = ['setPaintOnlyMask', 'beginMove', 'runCoarseBase', 'runLocalFinish', 'runLocalAccents', 'endMove', 'clearPaintOnlyMask', 'registerPaintedElement'];
+const STAGE4 = ['setPaintOnlyMask', 'beginMove', 'runCoarseBase', 'runLocalFinish', 'runLocalFinish', 'runLocalAccents', 'endMove', 'clearPaintOnlyMask', 'registerPaintedElement'];
 const after = (h: Log, start: string) => h.calls.slice(h.calls.indexOf(start));
 
 test('Hybrid Crisp: coarse base, fine local Finish under the mask, Accents without the ask, inside one move, then the element is registered', async () => {
@@ -239,24 +240,34 @@ test('Hybrid Crisp: coarse base, fine local Finish under the mask, Accents witho
   const state = await preview(h);
   const done = await executeHybridCrispPaint(h, state, { maskMode: 'auto_diff' });
   assert.deepEqual(after(h, 'setPaintOnlyMask'), STAGE4);
-  assert.ok(!h.calls.includes('sharpenCrop'), 'not enlarged over 2x: no sharpen');
+  assert.ok(!h.calls.includes('sharpenCrop'), 'not enlarged: no sharpen');
   const coarse = h.args.runCoarseBase![0] as { budget: number; crop: Rect; edit: EditedCrop };
-  assert.ok(coarse.budget >= COARSE_BASE_MIN && coarse.budget <= COARSE_BASE_MAX && COARSE_BASE_MIN === 15000 && COARSE_BASE_MAX === 25000);
+  const landing = coarse.budget * state.maskShare! * CANVAS[0] * CANVAS[1] / (state.crop![2] * state.crop![3]);
+  assert.ok(coarse.budget === COARSE_BASE_PLANNED || (landing >= COARSE_BASE_MIN - 1 && landing <= COARSE_BASE_MAX + 1), `${landing} strokes land on the subject`);
+  assert.ok(COARSE_BASE_MIN === 15000 && COARSE_BASE_MAX === 25000);
   assert.deepEqual(coarse.crop, state.crop);
   const finish = h.args.runLocalFinish![0] as { detail: string; mask: { path: string; bounds: Rect } };
-  assert.equal(finish.detail, 'fine');
+  assert.deepEqual((h.args.runLocalFinish as { detail: string }[]).map(f => f.detail), ['fine', 'crisp']);
   assert.deepEqual(finish.mask, { path: state.maskPath, bounds: state.maskBounds });
   assert.deepEqual(h.args.setPaintOnlyMask![0], { path: state.maskPath, bounds: state.maskBounds });
   const accents = h.args.runLocalAccents![0] as { skipConfirm: boolean; max: number };
   assert.equal(accents.skipConfirm, true); assert.equal(accents.max, 400);
   const element = h.args.registerPaintedElement![0] as { name: string; group_id: string; layer_ids: string[]; bounds: Rect; fitted_id: string; asset_name: string };
   assert.equal(element.group_id, 'group-7');
-  assert.deepEqual(element.layer_ids, ['coarse', 'finish', 'accents']);
+  assert.deepEqual(element.layer_ids, ['coarse', 'finish', 'finish', 'accents']);
   assert.deepEqual(element.bounds, state.maskBounds);
   assert.equal(element.fitted_id, 'edit-1');
   assert.equal(element.asset_name, 'ref-car.png');
-  assert.deepEqual({ ...done, moveName: typeof done.moveName }, { moveName: 'string', groupId: 'group-7', layerIds: ['coarse', 'finish', 'accents'], sharpened: false, finishDetail: 'fine', accentCount: 37 });
+  assert.deepEqual({ ...done, moveName: typeof done.moveName }, { moveName: 'string', groupId: 'group-7', layerIds: ['coarse', 'finish', 'finish', 'accents'], sharpened: false, finishDetail: 'fine', accentCount: 37 });
   assert.equal(h.args.beginMove![0], done.moveName);
+});
+
+test('the base budget is spent on what is painted, not on the crop around it', () => {
+  const crop = [0, 0, 1754, 3558];
+  assert.equal(maskedBaseBudget(crop, 1754 * 3558), COARSE_BASE_MAX, 'the whole crop painted: as before');
+  const quarter = maskedBaseBudget(crop, 1754 * 3558 / 4);
+  assert.ok(Math.abs(quarter / 4 - COARSE_BASE_MIN) < 1, 'a narrow figure gets the strokes of its own area');
+  assert.equal(maskedBaseBudget(crop, 1), COARSE_BASE_PLANNED, 'a sliver does not plan without end');
 });
 
 test('Hybrid Crisp: a mask over WIDE_FINISH_SHARE of the canvas steps Finish down to normal', async () => {
@@ -266,11 +277,11 @@ test('Hybrid Crisp: a mask over WIDE_FINISH_SHARE of the canvas steps Finish dow
   assert.ok(state.maskShare! > WIDE_FINISH_SHARE, `share ${state.maskShare}`);
   const done = await executeHybridCrispPaint(h, state, { maskMode: 'auto_diff' });
   assert.equal(done.finishDetail, 'normal');
-  assert.equal((h.args.runLocalFinish![0] as { detail: string }).detail, 'normal');
+  assert.deepEqual((h.args.runLocalFinish as { detail: string }[]).map(f => f.detail), ['normal']);
 });
 
 test('Hybrid Crisp: sharpens first when the crop is enlarged over SHARPEN_ABOVE, and paints unsharpened when sharpening fails', async () => {
-  assert.equal(SHARPEN_ABOVE, 2);
+  assert.equal(SHARPEN_ABOVE, 1.25);
   const small = (crop: Rect): [number, number] => [Math.floor(crop[2] / 2.8), Math.floor(crop[3] / 2.8)];
   const h = fakeHost({ editSize: small });
   const done = await executeHybridCrispPaint(h, await preview(h), { maskMode: 'auto_diff' });
@@ -285,8 +296,10 @@ test('Hybrid Crisp: sharpens first when the crop is enlarged over SHARPEN_ABOVE,
     assert.equal((failing.args.runCoarseBase![0] as { edit: EditedCrop }).edit.referenceId, 'edit-1');
     assert.deepEqual(after(failing, 'setPaintOnlyMask'), STAGE4);
   }
-  // Exactly 2x is not over it.
-  const even = fakeHost({ editSize: crop => [crop[2] / 2, crop[3] / 2] });
+  // 1.99x, a figure on a large canvas, is enlarged enough to blur a face; exactly the limit is not over it.
+  const figure = fakeHost({ editSize: crop => [Math.ceil(crop[2] / 1.99), Math.ceil(crop[3] / 1.99)] });
+  assert.equal((await executeHybridCrispPaint(figure, await preview(figure), { maskMode: 'auto_diff' })).sharpened, true);
+  const even = fakeHost({ editSize: crop => [crop[2] / SHARPEN_ABOVE, crop[3] / SHARPEN_ABOVE] });
   assert.equal((await executeHybridCrispPaint(even, await preview(even), { maskMode: 'auto_diff' })).sharpened, false);
 });
 
@@ -365,7 +378,7 @@ test('Stop during the accents registers nothing; the move still ends and the mas
   const controller = new AbortController();
   const h = fakeHost({ onAccents: () => controller.abort() });
   await assert.rejects(executeHybridCrispPaint(h, await preview(h), { maskMode: 'auto_diff' }, controller.signal), { name: 'AbortError' });
-  assert.deepEqual(after(h, 'setPaintOnlyMask'), ['setPaintOnlyMask', 'beginMove', 'runCoarseBase', 'runLocalFinish', 'runLocalAccents', 'endMove', 'clearPaintOnlyMask']);
+  assert.deepEqual(after(h, 'setPaintOnlyMask'), ['setPaintOnlyMask', 'beginMove', 'runCoarseBase', 'runLocalFinish', 'runLocalFinish', 'runLocalAccents', 'endMove', 'clearPaintOnlyMask']);
 });
 
 // Final review: Stage 1 order is selection, registry, Finder, and only then the pinned area (a suggestion for when nothing found the part).

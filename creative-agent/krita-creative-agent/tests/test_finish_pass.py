@@ -343,8 +343,8 @@ class FinishOperationTests(SpikeScale, region_tests.RegionSetup, unittest.TestCa
         before = len(self.h.doc.root.childNodes())
         with self.assertRaisesRegex(ValueError, r'fine detail paints at most 15%'):
             self.run_finish('whole-fine', detail='fine')
-        with self.assertRaisesRegex(ValueError, 'detail is normal, fine, finer or edges'):
-            self.run_finish('odd', detail='crisp', box=[300, 0, 60, 60])
+        with self.assertRaisesRegex(ValueError, 'detail is normal, fine, finer, edges or crisp'):
+            self.run_finish('odd', detail='sharpest', box=[300, 0, 60, 60])
         self.assertEqual(len(self.h.doc.root.childNodes()), before, 'nothing painted when refused')
         normal = self.run_finish('n', box=[320, 100, 150, 120])
         fine = self.run_finish('f', box=[320, 100, 150, 120], detail='fine')
@@ -355,6 +355,51 @@ class FinishOperationTests(SpikeScale, region_tests.RegionSetup, unittest.TestCa
         group = self.h._creative_node(self.h.doc, fine['layer_id'])
         for layer in group.childNodes():
             self.assertEqual(int(layer.data[:, :320, 3].max()) + int(layer.data[:, 470:, 3].max()), 0, layer.label + ': only the box')
+
+    def test_crisp_strokes_keep_their_size_on_any_canvas(self):
+        small, large = finish.sizes(1500, 1000, 'crisp'), finish.sizes(10800, 7200, 'crisp')
+        self.assertEqual(small, large)
+        self.assertEqual(large['width'], (1.5, 2))
+        self.assertGreater(finish.sizes(10800, 7200, 'finer')['width'][1], 2)
+
+    def test_crisp_draws_low_contrast_edges_and_removes_paint_past_an_outline(self):
+        # A dark figure on a floor hardly lighter, and a dab of its coat left far outside it, where the goal is plain.
+        w, h = 400, 300
+        goal = np.full((h, w, 3), 62, np.uint8); goal[40:260, 120:200] = 40
+        canvas = np.dstack([goal.copy(), np.full((h, w), 255, np.uint8)])
+        for y in range(40, 260, 22):
+            cv2.circle(canvas, (200, y), 9, (40, 40, 40, 255), -1)
+        cv2.circle(canvas, (300, 150), 9, (20, 20, 90, 255), -1)
+        def painted(detail):
+            size, out = finish.sizes(10800, 7200, detail), canvas[..., :3].astype(np.float32).copy()
+            whole = [0, 0, w, h]
+            layers = finish.finish_tile(whole, canvas, whole, goal, whole, whole, w, h, size)
+            for data in layers[:2]:
+                if data:
+                    layer = np.frombuffer(data, np.uint8).reshape(h, w, 4).astype(np.float32); a = layer[..., 3:] / 255
+                    out = out * (1 - a) + layer[..., :3] * a
+            return np.abs(out - goal), layers
+        before = np.abs(canvas[..., :3].astype(np.float32) - goal)
+        crisp, layers = painted('crisp'); fine, _ = painted('fine')
+        self.assertIsNone(layers[0], 'no blend layer')
+        bumps, dab = (slice(40, 260), slice(200, 212)), (slice(140, 161), slice(290, 311))
+        self.assertLess(crisp[bumps].mean(), 0.35 * before[bumps].mean())
+        self.assertLess(crisp[dab].mean(), 0.35 * before[dab].mean())
+        self.assertLess(crisp[bumps].mean(), 0.6 * fine[bumps].mean(), 'the fine Finish leaves them')
+        self.assertLessEqual(crisp.mean(), before.mean())
+        exact = np.dstack([goal, np.full((h, w), 255, np.uint8)])
+        blend, strokes, _ = finish.finish_tile([0, 0, w, h], exact, [0, 0, w, h], goal, [0, 0, w, h], [0, 0, w, h], w, h, finish.sizes(w, h, 'crisp'))
+        self.assertIsNone(blend); self.assertIsNone(strokes, 'paint that is right is left alone')
+
+    def test_crisp_paints_the_same_in_one_piece_or_in_tiles(self):
+        w, h = 240, 160
+        goal = goal_picture(w, h); canvas = dabbed(goal); size = finish.sizes(w, h, 'crisp'); whole = [0, 0, w, h]
+        def strokes(tile):
+            gr, cr = finish.grow(tile, size['goal_pad'], w, h), finish.grow(tile, size['canvas_pad'], w, h)
+            data = finish.finish_tile(tile, finish.crop(canvas, whole, cr), cr, finish.crop(goal, whole, gr), gr, whole, w, h, size)[1]
+            return np.frombuffer(data, np.uint8).reshape(tile[3], tile[2], 4)
+        one = strokes(whole)
+        self.assertLessEqual(np.abs(one[:, 120:].astype(int) - strokes([120, 0, 120, h]).astype(int)).max(), 1)
 
     def test_fine_detail_counts_a_selections_own_pixels_and_points_a_larger_area_to_refine_to_goal(self):
         # Review finding: the share was the selection's bounding box; a thin diagonal part was refused, and the refusal left

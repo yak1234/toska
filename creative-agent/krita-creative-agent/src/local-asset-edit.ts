@@ -25,7 +25,7 @@ import { resized, type Mark, type Rect, type Rgba } from './canvas-reference.ts'
 import type { ElementRecord } from './element-registry.ts';
 import { buildLocalDiffMask, maskOnCanvas, type MaskMode } from './local-diff-mask.ts';
 import type { Plane } from './shapes/png.ts';
-import { coarseBaseBudget } from './coarse-base.ts';
+import { maskedBaseBudget } from './coarse-base.ts';
 import { MOST } from './accents-tool.ts';
 
 export type { Mark, Rect, Rgba } from './canvas-reference.ts';
@@ -36,8 +36,10 @@ export type { MaskMode } from './local-diff-mask.ts';
 export const REDRAW_GROW = 0.20;
 /** At most this many asset pictures go with the canvas crop. */
 export const MAX_ASSETS = 4;
-/** A picture enlarged more than this onto its crop is sharpened (4x) before it is painted. */
-export const SHARPEN_ABOVE = 2;
+/** A picture enlarged more than this onto its crop is sharpened (4x, on this computer) before it is painted: the crisp pass
+ * paints in strokes of 1.5-2 canvas pixels, so any real enlargement shows (1.99x, just under the old limit of 2, blurred a
+ * figure's eye and mouth). */
+export const SHARPEN_ABOVE = 1.25;
 /** A mask over this share of the canvas runs the local Finish at 'normal' ('fine' is refused there). */
 export const WIDE_FINISH_SHARE = 0.35;
 
@@ -101,7 +103,7 @@ export interface LocalAssetEditHost {
   /** paint_from_reference of the picture onto the crop, the standard transfer preset, `budget` strokes. */
   runCoarseBase(run: PaintRun & { budget: number }, signal?: AbortSignal): Promise<PassResult>;
   /** runFinish(..., { insideShape: mask }) from the picture. */
-  runLocalFinish(run: PaintRun & { mask: MaskFile; detail: 'fine' | 'normal' }, signal?: AbortSignal): Promise<PassResult>;
+  runLocalFinish(run: PaintRun & { mask: MaskFile; detail: 'fine' | 'normal' | 'crisp' }, signal?: AbortSignal): Promise<PassResult>;
   /** runAccents(..., { skipConfirm: true }) against the picture inside the mask. */
   runLocalAccents(run: PaintRun & { mask: MaskFile; max: number; skipConfirm: true }, signal?: AbortSignal): Promise<PassResult & { count: number }>;
   /** blendIntoGoal of the picture over `crop` with the feathered mask, into the goal and its sharpened view. */
@@ -266,6 +268,7 @@ export async function executeHybridCrispPaint(host: LocalAssetEditHost, state: L
   signal?.throwIfAborted();
   const moveName = ((subject || 'Local edit') + (names.length ? ` from ${names.join(', ')}` : '')).slice(0, 76);
   const finishDetail: 'fine' | 'normal' = ready.maskShare <= WIDE_FINISH_SHARE ? 'fine' : 'normal';
+  const [canvasWidth, canvasHeight] = host.canvasSize(), maskPixels = ready.maskShare * canvasWidth * canvasHeight;
   const run: PaintRun = { name: moveName, edit, crop }, layerIds: string[] = [];
   let groupId: string | null = null, accentCount = 0, closing: unknown;
   const keep = (pass: PassResult) => { layerIds.push(...(pass.layerIds ?? [])); groupId ??= pass.groupId ?? null; };
@@ -273,9 +276,12 @@ export async function executeHybridCrispPaint(host: LocalAssetEditHost, state: L
     await host.setPaintOnlyMask(mask);
     await host.beginMove(moveName);
     signal?.throwIfAborted();
-    keep(await host.runCoarseBase({ ...run, budget: coarseBaseBudget(crop) }, signal));
+    keep(await host.runCoarseBase({ ...run, budget: maskedBaseBudget(crop, maskPixels) }, signal));
     signal?.throwIfAborted();
     keep(await host.runLocalFinish({ ...run, mask, detail: finishDetail }, signal));
+    signal?.throwIfAborted();
+    // The small details and the outline, which the fine Finish's canvas-sized strokes and soft mask miss.
+    if (finishDetail === 'fine') keep(await host.runLocalFinish({ ...run, mask, detail: 'crisp' }, signal));
     signal?.throwIfAborted();
     const accents = await host.runLocalAccents({ ...run, mask, max: MOST, skipConfirm: true }, signal);
     keep(accents); accentCount = accents.count;

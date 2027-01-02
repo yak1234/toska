@@ -73,6 +73,14 @@ DETAILS = {'normal': {}, 'fine': {'width': (2, 4), 'length': (6, 18), 'spacing':
            'finer': {'width': (1.5, 2), 'length': (4, 10), 'spacing': 2, 'stop': 14, 'r': 2}}
 # A targeted edge pass reuses the fine stroke geometry but never lays down a blend layer.
 DETAILS['edges'] = DETAILS['fine']
+# crisp: the last pass of a local edit (a figure, a sign, a plant painted from its own picture), after its fine Finish. Small
+# things are small in canvas pixels however large the canvas is (a 30 px eye on a 10800 px canvas got strokes 4-7 px wide and
+# up to 32 long), so its strokes are finer's at their own size, never scaled up with the canvas. It repaints where the goal
+# has structure close up, a dark coat on a dark floor included (the Finish's wide soft mask only blurs that), and where the
+# paint is not the goal's colour (dabs that ran past an outline), and keeps a stroke only where it comes closer to the goal.
+DETAILS['crisp'] = DETAILS['finer']
+RECOVERING = ('edges', 'crisp')               # strokes only, no blend layer, kept where they come closer to the goal
+WRONG_FROM, WRONG_FULL = 8, 20                # crisp: BGR distance (0-255, blurred 2 px) where paint starts to be wrong, and is
 DETAIL_LEVELS = ('normal', 'fine', 'finer')  # Recovery is separate from the refinement ladder.
 FINE_SHARE = 0.15                             # fine and finer: at most this share of the canvas a call
 # Local-crop painting (unified asset painting, 2026-12-09): a subject placed from an asset is painted inside its own shape,
@@ -106,8 +114,8 @@ def sizes(width, height, detail='normal', dabbed=False):
     below a pixel or two. `k` also scales the gradient (a structure is as strong per picture, whatever the pixels).
     `dabbed`: some strokes are stamped with goal dabs, which reach goal_dabs.DAB_REACH of their width from their line."""
     if detail not in DETAILS:
-        raise ValueError('detail is normal, fine, finer or edges.')
-    k = max(width, height) / SCALE_SIDE
+        raise ValueError('detail is normal, fine, finer, edges or crisp.')
+    k = 1.0 if detail == 'crisp' else max(width, height) / SCALE_SIDE
     own = DETAILS[detail]
     length, wide = own.get('length', LENGTH), own.get('width', WIDTH)
     out = {'k': k, 'detail': detail, 'edge': max(2.0, EDGE_SIGMA * k), 'soft_blur': max(1.0, SOFT_BLUR * k),
@@ -124,6 +132,8 @@ def sizes(width, height, detail='normal', dabbed=False):
     out['trace_pad'] = out['steps'] * int(math.ceil(out['step'])) + max(reach3(out['tensor']), reach3(out['colour'])) + 2
     out['goal_pad'] = out['reach'] + max(out['mask_pad'], out['trace_pad'])
     out['canvas_pad'] = 2 * out['r'] + 1
+    if detail == 'crisp':
+        out['canvas_pad'] = out['goal_pad']       # wrong_paint compares the canvas under every stroke that reaches the tile
     return out
 
 
@@ -309,6 +319,13 @@ def dab_parts(x, y, dabs):
     return part
 
 
+def wrong_paint(canvas, canvas_rect, goal, goal_rect):
+    """How wrong the paint is over `goal_rect` (float32 0-1): its distance from the goal (BGR float 0-1), both blurred 2 px."""
+    seen = crop(canvas, canvas_rect, goal_rect)[..., :3].astype(np.float32)
+    far = np.linalg.norm(blur(seen, 2.0) - blur(goal * 255, 2.0), axis=2)
+    return np.clip((far - WRONG_FROM) / (WRONG_FULL - WRONG_FROM), 0, 1).astype(np.float32)
+
+
 def strokes_for(rect, goal, goal_rect, hard, limit, width, height, size, breathe=None, dabs=None):
     """The strokes layer of `rect` (premultiplied BGR and alpha, float32 h x w x 4) from the goal crop (BGR 0-1) at
     `goal_rect`, whose hard mask (1 - soft) is `hard`, and how many strokes touch it. Strokes are composited in their
@@ -369,7 +386,7 @@ def finish_tile(tile, canvas, canvas_rect, goal, goal_rect, limit, width, height
     canvas*(1 - soft) + smoothed*soft, the strokes over that where it is hard."""
     x, y, w, h = tile
     goal_f = goal.astype(np.float32) / 255
-    recovering = size['detail'] == 'edges'
+    recovering = size['detail'] in RECOVERING
     # At small canvas sizes the ordinary scale factor makes even crisp edges read as soft.
     # Use local structure at native resolution. Preserve the normal tile padding as an upper bound.
     if recovering:
@@ -377,6 +394,8 @@ def finish_tile(tile, canvas, canvas_rect, goal, goal_rect, limit, width, height
         soft_all = soft_mask(goal_f, local)
     else:
         soft_all = soft_mask(goal_f, size)
+    if size['detail'] == 'crisp':
+        soft_all = np.minimum(soft_all, 1 - wrong_paint(canvas, canvas_rect, goal_f, goal_rect))
     inner_goal = (slice(y - goal_rect[1], y - goal_rect[1] + h), slice(x - goal_rect[0], x - goal_rect[0] + w))
     soft = soft_all[inner_goal]
     keep = np.ones((h, w), np.float32) if coverage is None else coverage.astype(np.float32)

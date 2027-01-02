@@ -310,14 +310,15 @@ test('Stage 4: Paint it lands one move in move_ready; Keep leaves its layers, ti
     assert.equal(move.kind, 'asset_edit'); assert.equal(move.preserve_layers, true); assert.equal(move.step, 0, 'the element\'s step');
     assert.equal(move.intent, 'Repaint Vintage convertible from 05-vintage-convertible.png.');
     const order = h.calls.map(c => c.operation === 'paint_only_here' ? 'area:' + c.params.action : c.operation).filter(o => /^(area:|begin_move|end_move|pass:)/.test(o));
-    assert.deepEqual(order, ['area:set', 'begin_move', 'pass:transfer', 'pass:finish', 'pass:accents', 'end_move', 'area:clear'], 'one Krita move holds the three passes');
+    assert.deepEqual(order, ['area:set', 'begin_move', 'pass:transfer', 'pass:finish', 'pass:finish', 'pass:accents', 'end_move', 'area:clear'], 'one Krita move holds every pass');
+    assert.deepEqual(h.passes.filter(p => p.pass === 'finish').map(p => p.args.detail), ['fine', 'crisp']);
     assert.equal(h.passes[0].recipe.preset, 'b) Basic-1'); assert.deepEqual(h.passes[0].recipe.target, [260, 160, 280, 230]);
     assert.equal(h.passes[1].args.detail, 'fine'); assert.equal(h.passes[1].insideShape.mask_path.includes('.shapes'), true);
-    assert.equal(h.passes[2].args.count, 400);
+    assert.equal(h.passes[3].args.count, 400);
     const element = h.runtime.study.elements.find(e => e.name === 'Vintage convertible');
     assert.ok(element); assert.equal(element.move, move.number); assert.equal(element.fitted_id, kept.id); assert.equal(element.asset_name, '05-vintage-convertible.png');
     assert.deepEqual(element.source_ids, [kept.id, 'ref-car']);
-    assert.deepEqual(element.layer_ids, ['layer-base', 'layer-finish', 'layer-accents']);
+    assert.deepEqual([...new Set(element.layer_ids)], ['layer-base', 'layer-finish', 'layer-accents']);
     assert.ok(h.events.some(e => e.type === 'asset_edit_closed' && e.id === id && e.reason === 'painted'));
 
     h.runtime.study.folder = { root: h.output };
@@ -407,7 +408,7 @@ test('Autopilot accepts the proposed box and the automatic mask unattended, and 
     const outcome = await h.runtime.startAssetEdit({ part: 'the car', instruction: 'put this convertible here', assetIds: ['ref-car'], entry: 'chat' });
     assert.equal(outcome.stage, 'painted');
     assert.equal(regions(h).length + previews(h).length, 0, 'no viewer waits for anyone');
-    assert.deepEqual(h.passes.map(p => p.pass), ['transfer', 'finish', 'accents']);
+    assert.deepEqual(h.passes.map(p => p.pass), ['transfer', 'finish', 'finish', 'accents']);
     h.runtime.locateOnCanvas = async () => null;
     const missing = await h.runtime.startAssetEdit({ part: 'the boat', instruction: 'add a boat', assetIds: ['ref-car'], entry: 'chat' });
     assert.equal(missing.stage, 'failed'); assert.match(missing.message, /does not guess a box/);

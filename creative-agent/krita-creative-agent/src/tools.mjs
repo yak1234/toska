@@ -536,7 +536,8 @@ export function localPassRunners(runtime) {
       runtime.repaintStrokes = budget; runtime.assetEditTransfer = true;
       try { return await transfer.execute(id, recipe, signal, undefined, undefined); } finally { runtime.repaintStrokes = null; runtime.assetEditTransfer = false; }
     },
-    finish: (id, args, insideShape, signal) => runFinish(runtime, finishDependencies(runtime), id, args, { insideShape }, signal),
+    finish: (id, { detail, ...args }, insideShape, signal) => runFinish(runtime, finishDependencies(runtime), id, { ...args, detail: detail === 'crisp' ? 'fine' : detail },
+      { insideShape, ...(detail === 'crisp' ? { crisp: true } : {}) }, signal),
     accents: (id, args, signal) => runAccents(runtime, accentDependencies(runtime), id, args, { skipConfirm: true }, signal),
   };
 }

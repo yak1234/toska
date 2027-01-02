@@ -90,7 +90,7 @@ export interface StudioAssetEditDeps {
   /** paint_from_reference at `budget` strokes. */
   transfer(recipe: { name: string; reference_id: string; preset: string; source: Rect; target: Rect }, budget: number, signal?: AbortSignal): Promise<PassReply>;
   /** runFinish(..., { insideShape }). */
-  finish(args: { reference_id: string; source: Rect; target: Rect; detail: 'fine' | 'normal' }, insideShape: { mask_path: string; bounds: Rect }, signal?: AbortSignal): Promise<PassReply>;
+  finish(args: { reference_id: string; source: Rect; target: Rect; detail: 'fine' | 'normal' | 'crisp' }, insideShape: { mask_path: string; bounds: Rect }, signal?: AbortSignal): Promise<PassReply>;
   /** runAccents(..., { skipConfirm: true }). */
   accents(args: { reference_id: string; source: Rect; target: Rect; count: number }, signal?: AbortSignal): Promise<PassReply>;
   /** Use as the new goal: the picture over `crop` with the feathered mask, into the goal and its sharpened view. */

@@ -217,14 +217,16 @@ test('the host finishes a local edit inside its own mask: sent as inside_shape w
   assert.deepEqual(call.params.inside_shape, mask, 'the edit’s mask, not the Paint only here area');
   assert.equal(call.params.detail, 'fine');
   assert.equal('box' in call.params, false);
+  await runFinish(s.runtime, dependencies, 'h1c', { ...args, detail: 'fine' }, { insideShape: mask, crisp: true });
+  assert.deepEqual([s.finishes().at(-1).params.detail, s.finishes().at(-1).params.name, s.finishes().at(-1).params.inside_shape], ['crisp', 'Crisp', mask]);
   await assert.rejects(runFinish(s.runtime, dependencies, 'h2', { ...args, area: { box: [0, 0, 10, 10] } }, { insideShape: mask }), /one area/);
   await assert.rejects(runFinish(s.runtime, dependencies, 'h3', {}, { insideShape: mask }), /local reference only/);
   // The painter's tool: no mask; without an area its local Finish is the target as a box (the plugin keeps 15% there).
   delete s.runtime.paintOnlyArea;
   await s.tool.execute('p1', { ...args, insideShape: mask });
-  assert.equal(s.finishes()[1].params.inside_shape, undefined);
-  assert.deepEqual(s.finishes()[1].params.box, [1875, 1125, 2250, 2250]);
-  assert.equal(s.finishes().length, 2);
+  assert.equal(s.finishes()[2].params.inside_shape, undefined);
+  assert.deepEqual(s.finishes()[2].params.box, [1875, 1125, 2250, 2250]);
+  assert.equal(s.finishes().length, 3);
 });
 
 // Final review: inside the local edit's open Krita move the host reads no chat goal (a failed job read would kill the move).
