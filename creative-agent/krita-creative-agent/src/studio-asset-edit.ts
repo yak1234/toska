@@ -25,7 +25,7 @@ import { resized, type Mark, type Rect, type Rgba } from './canvas-reference.ts'
 import { findElement, type ElementRecord } from './element-registry.ts';
 import { continueAfterAllowance, executeHybridCrispPaint, generatePreview, MAX_ASSETS, setMaskMode, startLocalAssetEdit,
   type EditedCrop, type HybridCrispResult, type LocalAssetEditHost, type LocalAssetEditRequest, type LocalAssetEditState, type MaskMode,
-  type PassResult } from './local-asset-edit.ts';
+  PlaceNeeded, type PassResult } from './local-asset-edit.ts';
 import { encodePlane, encodeRgba, type Plane } from './shapes/png.ts';
 
 /** The coarse dab base's preset (spec 4.5: the standard transfer preset). */
@@ -105,7 +105,7 @@ export interface StudioAssetEditDeps {
   emit(event: Record<string, unknown>): void;
 }
 
-type Context = { entry: Entry; part: string; instruction: string; chips: AssetChip[]; auto: boolean; source: 'selection' | 'element' | 'finder' | null;
+type Context = { entry: Entry; part: string; instruction: string; chips: AssetChip[]; auto: boolean; /** The painter's call is still open, so it can choose a place. */ calling: boolean; source: 'selection' | 'element' | 'painter' | 'finder' | null;
   crops: Map<string, string>; counted: (() => void) | null; goalUpdated: boolean; error: string | null };
 type Held = { state: LocalAssetEditState; host: LocalAssetEditHost; context: Context; step: StepInfo | null };
 export type AssetEditOutcome = LocalAssetEditState
@@ -185,6 +185,7 @@ export function studioAssetEditHost(deps: StudioAssetEditDeps, context: Context)
       if (found) context.source = 'element';
       return found;
     },
+    painterPlaces: () => context.calling && !!deps.unattended?.() && !pinnedBox(deps),   // an area the artist pinned is still proposed to them
     proposedBox: () => {
       if (context.auto) return null;                       // unattended: nobody sees the proposal, so the pinned area is never used
       const pinned = pinnedBox(deps);
@@ -303,7 +304,7 @@ export function studioAssetEditHost(deps: StudioAssetEditDeps, context: Context)
 export function studioAssetEdits(deps: StudioAssetEditDeps) {
   const held = new Map<string, Held>();
   const context = (entry: Entry, req: LocalAssetEditRequest, options: StartOptions): Context => ({ entry, part: req.part.trim(), instruction: req.instruction,
-    chips: options.chips ?? [], auto: !!options.auto, source: null, crops: new Map(), counted: null, goalUpdated: false, error: null });
+    chips: options.chips ?? [], auto: !!options.auto, calling: false, source: req.place ? 'painter' : null, crops: new Map(), counted: null, goalUpdated: false, error: null });
   const keep = (state: LocalAssetEditState, host: LocalAssetEditHost, ctx: Context, step: StepInfo | null) => { held.set(state.id, { state, host, context: ctx, step }); return state; };
   const failed = (id: string, message: string) => {
     deps.emit({ type: 'asset_edit_failed', id, message });
@@ -313,6 +314,11 @@ export function studioAssetEdits(deps: StudioAssetEditDeps) {
     const found = typeof id === 'string' ? held.get(id) : undefined;
     if (!found) throw new Error('This edit is no longer open: start it again.');
     return found;
+  };
+  const placeOn = (place: Rect): Rect => {
+    const size = deps.canvasSize(), box = size ? rect(place, size) : null;
+    if (!box) throw new Error(`\`place\` lies outside the canvas${size ? ` (${size[0]} x ${size[1]})` : ''}: give [x, y, width, height] in canvas pixels.`);
+    return box;
   };
   const checkAssets = (ids: unknown): string[] => {
     if (!Array.isArray(ids)) throw new Error('Choose the pictures for the edit.');
@@ -325,8 +331,10 @@ export function studioAssetEdits(deps: StudioAssetEditDeps) {
   /** Starts an edit: the allowance gate, then Stage 1 (with a selection, straight to the preview). An image model that
    * fails on the selection's preview opens the region viewer on that box, with the reason, instead of failing the call. */
   async function start(req: LocalAssetEditRequest, options: StartOptions = {}, signal?: AbortSignal): Promise<LocalAssetEditState> {
-    const request: LocalAssetEditRequest = { ...req, assetIds: checkAssets(req.assetIds) };
-    const ctx = context(req.entry, request, options), host = studioAssetEditHost(deps, ctx), step = options.step ?? null;
+    const request: LocalAssetEditRequest = { ...req, assetIds: checkAssets(req.assetIds), ...(req.place ? { place: placeOn(req.place) } : {}) };
+    const ctx = context(req.entry, request, options);
+    ctx.calling = req.entry === 'chat';
+    const host = studioAssetEditHost(deps, ctx), step = options.step ?? null;
     let found: Rect | null = null;
     try {
       let state = await startLocalAssetEdit(host, request, signal);
@@ -338,7 +346,7 @@ export function studioAssetEdits(deps: StudioAssetEditDeps) {
       return keep(state, host, ctx, step);
     }
     catch (error) {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted || error instanceof PlaceNeeded) throw error;
       const box = found ?? request.existingSelection ?? (() => { const area = deps.pinnedArea(), size = deps.canvasSize(); return area && size ? rect(area.bounds, size) : null; })();
       const state: LocalAssetEditState = { id: randomUUID().slice(0, 12), stage: 'region', request, roughBox: box, crop: null, maskMode: 'auto_diff' };
       const message = `The local picture could not be made (${words(error)}): nothing was painted. Adjust the box or try Generate preview again.`;
@@ -347,17 +355,18 @@ export function studioAssetEdits(deps: StudioAssetEditDeps) {
       await host.openViewerStage1(state);
       return keep(state, host, ctx, step);
     }
+    finally { ctx.calling = false; }
   }
 
   /** Autopilot: the edit runs unattended to its paint (the proposed box and the automatic difference mask accepted). The
    * move is the run's own (the caller is inside the painting turn). */
   async function autoRun(req: LocalAssetEditRequest, signal?: AbortSignal): Promise<AssetEditOutcome> {
-    const request: LocalAssetEditRequest = { ...req, assetIds: checkAssets(req.assetIds) };
+    const request: LocalAssetEditRequest = { ...req, assetIds: checkAssets(req.assetIds), ...(req.place ? { place: placeOn(req.place) } : {}) };
     const ctx = context(req.entry, request, { auto: true }), host = studioAssetEditHost(deps, ctx);
     if (deps.allowance() <= 0) return { id: randomUUID().slice(0, 12), stage: 'failed', request, message: 'AI images are off for this chat: enable them, then run the step again.' };
     let state = await startLocalAssetEdit(host, request, signal);
     if (state.stage === 'region') {
-      if (!state.roughBox) return { id: state.id, stage: 'failed', request, message: `${request.part || 'The part'} was not found on the canvas, so nothing was painted: Autopilot does not guess a box.` };
+      if (!state.roughBox) return { id: state.id, stage: 'failed', request, message: `${request.part || 'The part'} was not found on the canvas, so nothing was painted: Autopilot does not guess a box. Something that is not in the painting yet needs \`place\`.` };
       state = await generatePreview(host, state, { roughBox: state.roughBox }, signal);
     }
     if (state.stage !== 'preview') return state;
@@ -457,11 +466,15 @@ export type PaintWithAssetHost = {
   yieldTurn(): void;
 };
 
+/** Both picture tools' `place`. */
+export const placeSchema = Type.Array(Type.Number(), { minItems: 4, maxItems: 4,
+  description: 'Only for something that is NOT in the painting yet: where it goes, [x, y, width, height] in canvas pixels, around the whole of it (a standing figure: hair to soles, at the size that fits its distance). Look at the canvas and choose it yourself. Leave it out for a part that is already there: the host finds that.' });
 const schema = Type.Object({
   reference_ids: Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: MAX_ASSETS, uniqueItems: true,
     description: `1 to ${MAX_ASSETS} attached pictures (reference or asset IDs) the edit is made from, in the order they matter.` }),
   part: Type.String({ maxLength: 80, description: 'Where on the canvas, as the artist said it: a part already there ("the car", "the tower") or a spot ("in the water on the left").' }),
   subject: Type.Optional(Type.String({ maxLength: 80, description: 'What is painted there, as a short name of its own ("Hallway man", "Left café woman"): the painting remembers it by this name. Give it whenever `part` is a spot; use the same name when painting it again.' })),
+  place: Type.Optional(placeSchema),
   instruction: Type.String({ minLength: 1, maxLength: INSTRUCTION_MOST, description: 'The change in the artist’s words: "put this convertible here", "repaint the tower from this photo".' }),
 }, { additionalProperties: false });
 type Args = Static<typeof schema>;
@@ -482,7 +495,7 @@ export function paintWithAssetTools(host: PaintWithAssetHost): ToolDefinition<an
       const ids = [...new Set(args.reference_ids)];
       for (const id of ids) if (!host.reference(id)) throw new Error(`Unknown picture ${id}: use the ID of an attached reference or asset.`);
       const part = args.part.trim().slice(0, 80), labels = ids.map(id => host.reference(id)?.name ?? id).join(', ');
-      const outcome = await host.start({ part, ...(args.subject?.trim() ? { subject: args.subject.trim() } : {}), instruction: args.instruction.trim(), assetIds: ids, entry: 'chat' }, signal);
+      const outcome = await host.start({ part, ...(args.subject?.trim() ? { subject: args.subject.trim() } : {}), instruction: args.instruction.trim(), assetIds: ids, entry: 'chat', ...(args.place ? { place: args.place as Rect } : {}) }, signal);
       const details = { asset_edit: { id: outcome.id, stage: outcome.stage, part, assets: ids } };
       if (outcome.stage === 'painted') return reply(`Painted ${part || 'the edit'} from ${labels} inside its area (coarse dabs, Finish and Accents${outcome.result.sharpened ? ', from a sharpened picture' : ''}). Call finish_move.`, details);
       if (mode !== 'autopilot') host.yieldTurn();           // Autopilot has no viewer to wait for: a failure is told and the run goes on

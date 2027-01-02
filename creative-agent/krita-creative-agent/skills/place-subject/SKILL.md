@@ -11,6 +11,11 @@ Use local scene evidence to find the ground, scale and nearby subjects. If a loc
 **AI image route**; with AI images off or used up, use the **hand-painted route** and do not call `make_asset`.
 Tool details for the AI image route are in the `image-asset` skill.
 
+**A picture of the subject is attached:** use `paint_with_asset`, whatever the route. Look at the canvas, work out the
+target as in step 1 of the AI image route, and give it as `place`: the subject is not in the painting yet, so there is
+nothing to find. Cover the whole subject, and give `subject` a short name. Never ask the artist where it goes when their
+words or the scene already say so.
+
 ## Hand-painted route
 
 1. **Look and decide**, as in step 1 below: the target [x,y,w,h] on the ground line, and the light direction.

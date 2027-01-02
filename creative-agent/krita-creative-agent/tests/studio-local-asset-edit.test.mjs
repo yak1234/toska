@@ -150,7 +150,7 @@ test('Entry A: an unrelated message goes to the painter as usual; paint_with_ass
   } finally { await h.close(); }
 });
 
-test('Auto-approve on: the found box is used without asking where, and the preview still waits; nothing found still opens the region viewer', { timeout: 60000 }, async () => {
+test('Auto-approve on: the found box is used without asking where, and the preview still waits', { timeout: 60000 }, async () => {
   const { h } = await agentChat((req) => /repaint the/.test(JSON.stringify(req.messages.at(-1))) && !toolTexts(req)
     ? call('paint_with_asset', { reference_ids: ['ref-car'], part: 'Vintage convertible', instruction: 'repaint the car' }) : { content: 'Done.' });
   try {
@@ -162,8 +162,39 @@ test('Auto-approve on: the found box is used without asking where, and the previ
     const state = await start('Vintage convertible');
     assert.equal(state.stage, 'preview'); assert.deepEqual(state.roughBox, [300, 200, 200, 150]);
     assert.equal(h.images.length, 1); assert.equal(previews(h).length, 1, 'the picture is shown before it is painted');
-    assert.equal((await start('the lighthouse')).stage, 'region', 'nothing found: only the artist can say where');
+    await assert.rejects(start('the lighthouse'), /choose where it goes/, 'nothing found: the painter says where');
     assert.equal(h.images.length, 1, 'no image spent on a guess');
+  } finally { await h.close(); }
+});
+
+test('Auto-approve on: something new goes where the painter places it, and a part that is not found is asked of the painter, never the artist', { timeout: 60000 }, async () => {
+  let place = null;
+  const { h } = await agentChat((req) => {
+    if (!/add the car/.test(JSON.stringify(req.messages))) return { content: 'Done.' };
+    const said = toolTexts(req);
+    if (!said) return call('paint_with_asset', { reference_ids: ['ref-car'], part: 'by the kerb', subject: 'Red car', instruction: 'add the car' });
+    if (/choose where it goes/.test(said) && !/is open/.test(said)) { place = [500, 300, 900, 200]; return call('paint_with_asset', { reference_ids: ['ref-car'], part: 'by the kerb', subject: 'Red car', instruction: 'add the car', place }); }
+    return { content: 'Done.' };
+  });
+  try {
+    await attach(h, 'ref-car', '05-vintage-convertible.png');
+    h.runtime.executionSettings = { ...h.runtime.executionSettings, auto_approve: 10 };
+    h.runtime.goal && (h.runtime.goal.limits = { ...h.runtime.goal.limits, ai_images: 4 });
+    h.runtime.locateOnCanvas = async () => null;
+    await h.runtime.prompt('add the car');
+    assert.ok(place, 'the painter was told to choose the place');
+    assert.equal(regions(h).filter(r => !r.box).length, 0, 'the artist is never asked to drag a box');
+    assert.equal(previews(h).length, 1); assert.deepEqual(previews(h)[0].box, [500, 300, 300, 200], 'kept on the canvas');
+    assert.equal(h.images.length, 1);
+    // A place wins over a Finder that takes something else for it; one off the canvas is refused.
+    h.runtime.locateOnCanvas = async () => [0, 0, 50, 50];
+    const start = place => h.runtime.assetEdits.start({ part: 'a lamp', instruction: 'add it', assetIds: ['ref-car'], entry: 'chat', place });
+    assert.deepEqual((await start([100, 100, 80, 200])).roughBox, [100, 100, 80, 200]);
+    await assert.rejects(start([5000, 5000, 80, 200]), /outside the canvas/);
+    h.runtime.executionSettings = { ...h.runtime.executionSettings, auto_approve: false };
+    const asked = await start([100, 100, 80, 200]);
+    assert.equal(asked.stage, 'region', 'without Auto-approve the place is only proposed'); assert.deepEqual(asked.roughBox, [100, 100, 80, 200]);
+    assert.equal(regions(h).at(-1).box_source, 'painter');
   } finally { await h.close(); }
 });
 

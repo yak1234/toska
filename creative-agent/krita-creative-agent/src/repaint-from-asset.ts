@@ -23,6 +23,7 @@ import { Type, type Static } from 'typebox';
 import type { AgentToolResult, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { FITTED_PIXELS, type Rgba, type Shape } from './asset-fit.ts';
 import { localCrop, type LocalAssetEditRequest, type LocalAssetEditState, type Rect } from './local-asset-edit.ts';
+import { placeSchema } from './studio-asset-edit.ts';
 export { REDRAW_GROW } from './local-asset-edit.ts';
 
 /** A found part covering at least this share of its asset is the asset all over (a sky filling its frame). Kept for the
@@ -89,6 +90,7 @@ const schema = Type.Object({
   reference_id: Type.String({ minLength: 1, maxLength: 200, description: 'The attached asset or reference to repaint from.' }),
   part: Type.String({ minLength: 1, maxLength: 60, description: 'The part, as the artist said it: "the tower", "the car", "the sky".' }),
   preset: Type.String({ minLength: 1, maxLength: 200, description: 'The brush preset for the dabs, as paint_from_reference takes it.' }),
+  place: Type.Optional(placeSchema),
   name: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: 'A name for the layers; by default the part and the asset.' })),
 }, { additionalProperties: false });
 type Args = Static<typeof schema>;
@@ -98,9 +100,9 @@ const NO_IMAGE = 'Do not call make_asset in its place unless the artist asks for
 const STOP = 'Stop here and end your turn: the artist answers in the viewer, and the host paints the edit itself (one move, Keep or Undo) after Paint it.';
 
 /** A: the repaint handed to the unified local-crop edit; the call ends at once and says what is open. */
-async function handOver(seam: LocalEditSeam, asset: AssetRef, part: string, area: CanvasArea | null, signal?: AbortSignal): Promise<Result> {
+async function handOver(seam: LocalEditSeam, asset: AssetRef, part: string, area: CanvasArea | null, place: Rect | null, signal?: AbortSignal): Promise<Result> {
   const label = asset.name ?? asset.id;
-  const state = await seam.start({ part, instruction: `Repaint ${part} from ${label}.`, assetIds: [asset.id], entry: 'chat',
+  const state = await seam.start({ part, instruction: place ? `Add ${part} here, from ${label}: the whole of it, standing on its ground, in the light of the scene.` : `Repaint ${part} from ${label}.`, assetIds: [asset.id], entry: 'chat', ...(place ? { place } : {}),
     existingSelection: area ? area.bounds.slice(0, 4) as Rect : null }, signal);
   const details = { local_edit: { id: state.id, stage: state.stage, part, asset: asset.id } };
   if (state.stage === 'painted') return reply(`Repainted ${part} from ${label} inside its area (coarse dabs, Finish and Accents${state.result.sharpened ? ', from a sharpened picture' : ''}). `
@@ -121,7 +123,7 @@ export async function repaintFromAsset(host: RepaintHost, id: string, args: Args
   if (await host.placedGoal?.(asset).catch(() => false)) return reply(`${label} is the goal picture the underpainting was transferred from, already in place on the canvas: `
     + `paint ${part} from it with paint_from_reference inside its area (ask_for_selection first), then paint_finish and paint_accents there.`, { goal: true });
   // A: the viewer asks for the region itself (Stage 1), so the area question is not asked here.
-  if (host.localEdit) return handOver(host.localEdit, asset, part, host.area(), signal);
+  if (host.localEdit) return handOver(host.localEdit, asset, part, host.area(), (args.place as Rect | undefined) ?? null, signal);
   // B paints only through the image model: with AI images off nothing is asked or searched, and the panel shows the
   // one-click Enable AI images card (asset_edit_allowance) with the call to make again.
   const refusal = host.aiRefusal?.() ?? null;
@@ -207,6 +209,7 @@ export function repaintTools(host: RepaintHost): ToolDefinition<any, unknown>[] 
       + '02-historic-buildings"): repaint that part from the image in brush strokes, where it already is on the canvas. The host does every step: the part’s area '
       + '(the one set, or asked for, or found), a local picture of that area made by the image model from the image (it needs the artist’s AI image allowance; '
       + 'with none, nothing is painted and it says why), and the paint inside the area only. The canvas’s outline wins: nothing outside the area changes. '
+      + 'For something that is not in the painting yet, use paint_with_asset when it is offered; give `place` either way. '
       + 'Use this, never make_asset, for an image the artist attached; the image is never placed as a layer. When it says a question or the viewer is open, stop; '
       + 'after an area question, call it again with the same arguments once the artist has answered. The repainted area is finished paint: end the move after it; '
       + 'passes that read the goal are refused there.',

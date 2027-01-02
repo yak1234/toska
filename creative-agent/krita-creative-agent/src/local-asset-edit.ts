@@ -42,7 +42,10 @@ export const SHARPEN_ABOVE = 2;
 export const WIDE_FINISH_SHARE = 0.35;
 
 /** `part`: where it goes. `subject`: what is painted there (the element's name), when the two differ. */
-export type LocalAssetEditRequest = { part: string; subject?: string; instruction: string; assetIds: string[]; entry: 'chat' | 'folder' | 'command'; existingSelection?: Rect | null };
+export type LocalAssetEditRequest = { part: string; subject?: string; instruction: string; assetIds: string[]; entry: 'chat' | 'folder' | 'command'; existingSelection?: Rect | null;
+  /** Where the painter puts something that is not in the painting yet, canvas pixels: there is nothing for the Finder to find. */ place?: Rect | null };
+/** Nothing was found, and the painter is there to say where: it calls again with `place` instead of the artist being asked. */
+export class PlaceNeeded extends Error {}
 export type LocalAssetEditState = { id: string; stage: 'allowance' | 'region' | 'preview'; request: LocalAssetEditRequest; roughBox: Rect | null; crop: Rect | null;
   editImagePath?: string; editSize?: [number, number]; maskMode: MaskMode; maskPath?: string; maskBounds?: Rect; maskShare?: number; driftWarning?: string | null;
   /** The image model's picture as the chat keeps it (a reference the passes read). */
@@ -72,6 +75,8 @@ export interface LocalAssetEditHost {
   proposedBox?(): Rect | null;
   /** The Finder's box for the part or spot (hierarchicalBoxLocator), canvas pixels, or null. */
   locateBox(part: string, signal?: AbortSignal): Promise<Rect | null>;
+  /** True while the painter can still choose the place itself (Auto-approve): with no box it is asked, not the artist. */
+  painterPlaces?(): boolean;
   /** The canvas over `crop`, at any size with the crop's proportions. */
   cropCanvas(crop: Rect, signal?: AbortSignal): Promise<Rgba>;
   /** The image model's picture of the crop (spends one AI image), kept as a chat reference. */
@@ -177,9 +182,11 @@ async function region(host: LocalAssetEditHost, state: LocalAssetEditState, sign
     try { element = host.lookupElement(part); } catch { element = null; }          // an unreadable registry: the Finder looks
     if (element) roughBox = [...element.bounds] as Rect;
   }
-  // The registry wins; then the Finder; then, only when both found nothing, a box the host proposes (the artist's pinned
+  // The registry wins; then the painter's place for something new; then the Finder; then, only when both found nothing, a box the host proposes (the artist's pinned
   // area: shown in the viewer, never used unseen, and never for a part it was not pinned for when something else found it).
+  if (!roughBox && state.request.place) roughBox = state.request.place;
   if (!roughBox && part.trim()) roughBox = await host.locateBox(part, signal).catch(() => { signal?.throwIfAborted(); return null; });
+  if (!roughBox && host.painterPlaces?.()) throw new PlaceNeeded(`${part.trim() || 'The part'} was not found on the canvas. If it is not in the painting yet, look at the canvas, choose where it goes and call this again with \`place\` = [x, y, width, height] in canvas pixels around the whole of it. Do not ask the artist where.`);
   if (!roughBox) { try { roughBox = host.proposedBox?.() ?? null; } catch { roughBox = null; } }
   const next: LocalAssetEditState = { ...state, stage: 'region', roughBox };
   await host.openViewerStage1(next);
