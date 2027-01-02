@@ -130,7 +130,10 @@ test('Study folder images Off: no study, file names only', { timeout: 30000 }, a
 });
 
 test('a folder of more than 20 images asks first; the choice is remembered for the folder; Let me pick studies the picked; Stop ends a run', { timeout: 30000 }, async () => {
-  const { asked, read } = reader({ delay: 20 });
+  // The reads of Study all are held until Stop is pressed, so a busy machine cannot finish the folder before it.
+  let release, held = null;
+  const { asked, read: answer } = reader();
+  const read = async request => { const result = answer(request); await held; return result; };
   const h = await harness(() => ({ content: 'Hello.' }), { studyReader: read });
   const root = await projectFolder(21);
   try {
@@ -148,9 +151,10 @@ test('a folder of more than 20 images asks first; the choice is remembered for t
     assert.equal(study.images['assets/03-part-3.png'], 'studied'); assert.equal(study.images['assets/01-part-1.png'], 'not_studied');
     assert.deepEqual(h.runtime.study.folder.study.picked, ['assets/03-part-3.png', 'assets/07-part-7.png'], 'remembered with the chat\'s folder');
     // Study all, stopped at once: what was studied stays, the rest is not studied.
+    const before = asked.length; held = new Promise(resolve => { release = resolve; });
     await h.runtime.folderStudyCommand({ action: 'choose', choice: 'all' });
-    await new Promise(resolve => setTimeout(resolve, 30));
-    await h.runtime.folderStudyCommand({ action: 'stop' });
+    while (asked.length === before) await new Promise(resolve => setTimeout(resolve, 5));
+    await h.runtime.folderStudyCommand({ action: 'stop' }); release();
     await settle(h);
     study = lastStudy(h);
     assert.equal(study.state, 'stopped');
