@@ -41,8 +41,9 @@ source_sha="$(git rev-parse HEAD)"
 if [ "$(git branch --show-current)" = codex/openspec-publication ]; then
     git merge-base --is-ancestor 1cc0e145bc4b33b588965474518f1a311e80154f "$source_sha" \
         || problems+=("Missing the approved split history")
-elif [ "$source_sha" != "$(git rev-parse --verify refs/heads/krita-agent 2>/dev/null)" ]; then
-    problems+=("HEAD must match krita-agent or the approved OpenSpec integration branch")
+elif ! public_main="$(git rev-parse -q --verify refs/remotes/public/main)" \
+        || ! git merge-base --is-ancestor "$public_main" "$source_sha"; then
+    problems+=("HEAD must contain public main (git fetch public main) or be the approved OpenSpec integration branch")
 fi
 "$python" -IB agent/check_dev_release.py --preflight || problems+=("rebuild and launch Toska Dev at the release commit")
 command -v uv >/dev/null || problems+=("uv is required for the live Dev suite")
